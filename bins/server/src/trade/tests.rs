@@ -662,8 +662,9 @@ async fn tickets_expire_and_plans_are_validated() {
     assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
     // Another day's plan is kept and answered as it is.
     t.trade.put_plan(MON.add_days(1), vec![PlanItem { market: A.into(), mode: ItemMode::Auto, product: ItemProduct::Swing }]).await.unwrap();
-    t.trade.flush().await;
+    // Read back at once, and without today's previous-day figures: that day has its own.
     let v = t.trade.plan_view(MON.add_days(1)).await;
+    assert!(v["items"][0]["state"]["pdh"].is_null());
     assert_eq!(v["date"], "2026-12-15");
     assert_eq!(keys(&v["items"][0]), sorted(&["market", "symbol", "mode", "product", "mtf", "state"]));
     assert_eq!(keys(&v["items"][0]["state"]), sorted(&["pdh", "ltp", "distPct", "rvol", "dayLow", "atrDaily", "status", "reason", "entries"]));
@@ -3396,4 +3397,25 @@ async fn the_regime_on_a_position_survives_a_restart() {
     let after = t.position(A);
     assert_eq!(after["regime"], before["regime"], "{after}");
     assert_eq!(after["qty"], 1090);
+}
+
+/// A list made in the evening for the next session is the day's own plan when it
+/// starts, however long (up to the limit), and the evening's own day keeps its list.
+#[tokio::test]
+async fn a_list_made_the_evening_before_is_there_in_the_morning() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    let item = |m: String| PlanItem { market: m, mode: ItemMode::Inherit, product: ItemProduct::Auto };
+    let many: Vec<PlanItem> = (0..super::service::MAX_ITEMS).map(|i| item(format!("index:S{i}_NS"))).collect();
+    t.trade.put_plan(MON, vec![item(A.into())]).await.unwrap();
+    t.trade.put_plan(MON.add_days(1), many.clone()).await.unwrap();
+    assert_eq!(t.trade.plan_of(MON).await.items.len(), 1);
+    // By the server's own calendar: today with its close, and the next session.
+    assert_eq!(t.trade.plan_view(MON).await["sessions"], json!({ "days": ["2026-12-14", "2026-12-15"], "close": ms(MON, 15, 30, 0) }));
+    let over = many.iter().cloned().chain([item(A.into())]).collect();
+    assert_eq!(t.trade.put_plan(MON.add_days(1), over).await.unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    // Midnight, with the save not waited for.
+    t.day = MON.add_days(1);
+    t.timer(0, 0, 0).await;
+    assert_eq!(t.trade.plan_of(MON.add_days(1)).await.items.len(), super::service::MAX_ITEMS);
+    assert_eq!(t.trade.with(|i| i.markets()).len(), super::service::MAX_ITEMS);
 }

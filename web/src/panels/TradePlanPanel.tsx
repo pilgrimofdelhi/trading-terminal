@@ -1,10 +1,11 @@
 /**
- * Trade Plan (Phase C, PAPER only): today's shortlist and what the rules see
+ * Trade Plan (Phase C, PAPER only): the shortlist of today or, from the
+ * close on, of the next session (lib/plan-day), and what the rules see
  * in each name, the paper positions, the risk limits, and the 15:00 carry
  * review. Orders go to Stonky's paper broker, never to Dhan. See lib/trade
  * and docs/trading-rulebook.md.
  */
-import { createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from 'solid-js';
 import { Confirm, nseStocks, PaperBadge } from '../components/OrderTicket';
 import { PaperResetButton } from '../components/PaperReset';
 import { RegimeSize } from '../components/RegimeSize';
@@ -19,6 +20,7 @@ import {
   mergePlan,
   type Mode,
   nseFinder,
+  otherPlan,
   overrideOpen,
   paperCashText,
   parseShortlist,
@@ -41,12 +43,14 @@ import {
   savePlan,
   setManualTicket,
   settings,
+  showPlanOf,
   statusText,
   stopProblem,
   troubleOfLoad,
   valueOf,
   watchTrade,
 } from '../lib/trade';
+import { dayLabel, daysBefore, planDays, shownDay } from '../lib/plan-day';
 import type { TradePlanPanelState } from '../workspace/model';
 import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { toast } from '../lib/toasts';
@@ -66,6 +70,9 @@ const CHECK_LABEL: Record<Check, string> = {
   margin: 'Margin OK',
 };
 
+/** The day picked for the shortlist, the same in every Trade Plan panel: they show one plan. */
+const [picked, setPicked] = createSignal<{ day: string; first: string } | null>(null);
+
 interface Ask {
   title: string;
   body: JSX.Element;
@@ -81,10 +88,16 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
   onCleanup(() => clearInterval(clock));
 
   const s = () => valueOf(settings());
-  const items = () => valueOf(plan())?.items ?? [];
   const pos = () => valueOf(positions()) ?? [];
-  const date = () => istDate(now());
-  const trouble = () => troubleOfLoad(plan()) ?? troubleOfLoad(settings());
+  const days = createMemo(() => planDays(now(), valueOf(plan())?.sessions), undefined, { equals: (a, b) => a.first === b.first && a.days.join() === b.days.join() });
+  const date = createMemo(() => shownDay(days(), picked()));
+  createEffect(() => showPlanOf(date()));
+  /** The list of the day shown; none while it is another day's that is still held. */
+  const items = () => {
+    const p = [valueOf(plan()), valueOf(otherPlan())].find((x) => x?.date === date());
+    return p ? p.items : null;
+  };
+  const trouble = () => troubleOfLoad(plan()) ?? (date() === istDate(now()) ? null : troubleOfLoad(otherPlan())) ?? troubleOfLoad(settings());
   const blocked = () => {
     const t = trouble();
     return t && (t.kind === 'signed-out' || t.kind === 'not-owner' || t.kind === 'not-found') ? t : null;
@@ -164,7 +177,7 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
     <div class="panelcol tp">
       <div class="toolbar tp-bar">
         <b class="tp-date" data-tip="Today in Mumbai">
-          {date()}
+          {istDate(now())}
         </b>
         <div class="tp-modes" role="radiogroup" aria-label="Trading mode for today">
           <For each={MODES}>
@@ -205,7 +218,7 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
         <Show when={trouble() ?? (modeError() ? { text: modeError()! } : null)}>{(t) => <div class="tp-notice">{t().text}</div>}</Show>
         <div class="tp-body">
           <RiskBar />
-          <Shortlist items={items()} date={date()} onOpen={open} />
+          <Shortlist items={items()} date={date()} days={days().days} now={now()} onPick={(day) => setPicked({ day, first: days().first })} onOpen={open} />
           <Positions rows={pos()} onOpen={open} ask={question} />
           <Show when={reviewShown(now(), valueOf(review())?.length ?? 0, s()?.reviewAt)}>
             <Review now={now()} ask={question} />
@@ -278,41 +291,74 @@ function RiskBar() {
 
 // ---------------------------------------------------------------- shortlist
 
-function Shortlist(props: { items: PlanItem[]; date: string; onOpen(m: string): void }) {
+function Shortlist(props: { items: PlanItem[] | null; date: string; days: string[]; now: number; onPick(day: string): void; onOpen(m: string): void }) {
+  const items = () => props.items ?? [];
+  /** Today's list is the one the rules trade; the next session's waits for its day. */
+  const live = () => props.date === istDate(props.now);
   const [pasting, setPasting] = createSignal(false);
   const [text, setText] = createSignal('');
   const [unmatched, setUnmatched] = createSignal<string[]>([]);
   const [error, setError] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
 
-  const save = async (next: { market: string; mode: ItemMode; product: ItemProduct }[]) => {
+  const save = async (next: { market: string; mode: ItemMode; product: ItemProduct }[], date = props.date) => {
     setSaving(true);
     setError(null);
-    const got = await savePlan(props.date, next);
+    const got = await savePlan(date, next);
     setSaving(false);
     if (!got.ok) setError(got.trouble.text);
     return got.ok;
   };
   const paste = async (replace: boolean) => {
+    const date = props.date;
     const find = nseFinder(await nseStocks());
     const got = parseShortlist(text(), find);
     setUnmatched(got.unmatched);
     if (!got.markets.length) return setError(got.unmatched.length ? 'None of these names matched an NSE stock.' : 'Paste some symbols first.');
-    if (await save(mergePlan(props.items, got.markets, replace))) {
+    // Added to the list as the server has it now, not to one still loading here.
+    const kept = await api.plan(date);
+    if (!kept.ok) return setError(kept.trouble.text);
+    if (await save(mergePlan(kept.value.items, got.markets, replace), date)) {
       setText('');
       if (!got.unmatched.length) setPasting(false);
     }
   };
   const change = (market: string, patch: Partial<{ mode: ItemMode; product: ItemProduct }>) =>
-    void save(props.items.map((i) => ({ market: i.market, mode: i.mode, product: i.product, ...(i.market === market ? patch : {}) })));
-  const remove = (market: string) => void save(props.items.filter((i) => i.market !== market).map((i) => ({ market: i.market, mode: i.mode, product: i.product })));
+    void save(items().map((i) => ({ market: i.market, mode: i.mode, product: i.product, ...(i.market === market ? patch : {}) })));
+  const remove = (market: string) => void save(items().filter((i) => i.market !== market).map((i) => ({ market: i.market, mode: i.mode, product: i.product })));
+
+  // An empty day offers the last list there was, with its modes and products.
+  const [last, setLast] = createSignal<{ of: string; date: string; items: PlanItem[] } | null>(null);
+  createEffect(() => {
+    const date = props.date;
+    if (props.items?.length !== 0 || last()?.of === date) return;
+    void (async () => {
+      for (const day of daysBefore(date)) {
+        const got = await api.plan(day);
+        if (!got.ok || props.date !== date) return;
+        if (got.value.items.length) return setLast({ of: date, date: day, items: got.value.items });
+      }
+      setLast({ of: date, date, items: [] });
+    })();
+  });
+  const earlier = () => (last()?.of === props.date && last()!.items.length ? last() : null);
+  const plain = (list: readonly PlanItem[]) => list.map((i) => ({ market: i.market, mode: i.mode, product: i.product }));
 
   return (
     <section class="tp-sec">
       <header class="tp-sec-head">
         <h3>
-          Shortlist <i class="dim">{props.items.length}</i>
+          Shortlist <i class="dim">{props.items?.length ?? '…'}</i>
         </h3>
+        <div class="tp-modes" role="radiogroup" aria-label="Day this shortlist is for">
+          <For each={props.days}>
+            {(d) => (
+              <button role="radio" aria-checked={props.date === d} classList={{ on: props.date === d }} disabled={saving()} data-tip={d === istDate(props.now) ? 'The list the rules trade from today' : 'The list for the next trading day: it is there when that day starts'} onClick={() => props.onPick(d)}>
+                {dayLabel(d, props.now)}
+              </button>
+            )}
+          </For>
+        </div>
         <span class="spacer" />
         <button class="tp-btn" classList={{ on: pasting() }} onClick={() => setPasting(!pasting())}>
           Paste shortlist
@@ -322,10 +368,10 @@ function Shortlist(props: { items: PlanItem[]; date: string; onOpen(m: string): 
         <div class="tp-paste">
           <textarea class="tp-text" rows={3} placeholder={'RELIANCE, M&M, BAJAJ-AUTO\nor one per line, NSE:TCS works too'} value={text()} onInput={(e) => setText(e.currentTarget.value)} />
           <div class="tp-paste-actions">
-            <button class="tp-btn tp-primary" disabled={saving()} onClick={() => void paste(false)} data-tip="Add these to today’s shortlist">
+            <button class="tp-btn tp-primary" disabled={saving()} onClick={() => void paste(false)} data-tip={`Add these to the list of ${dayLabel(props.date, props.now)}`}>
               {saving() ? 'Saving…' : 'Add'}
             </button>
-            <button class="tp-btn" disabled={saving()} onClick={() => void paste(true)} data-tip="Today’s shortlist becomes exactly these names">
+            <button class="tp-btn" disabled={saving()} onClick={() => void paste(true)} data-tip={`The list of ${dayLabel(props.date, props.now)} becomes exactly these names`}>
               Replace list
             </button>
             <Show when={unmatched().length}>
@@ -335,7 +381,26 @@ function Shortlist(props: { items: PlanItem[]; date: string; onOpen(m: string): 
         </div>
       </Show>
       <Show when={error()}>{(e) => <div class="tp-notice">{e()}</div>}</Show>
-      <Show when={props.items.length} fallback={<p class="dim tp-pad">No stocks planned for today. Paste your shortlist (10–15 names) to start.</p>}>
+      <Show when={!live() && items().length}>
+        <p class="dim tp-pad">Saved for {dayLabel(props.date, props.now)}. Prices, PDH and RVol fill in on that day.</p>
+      </Show>
+      <Show
+        when={items().length}
+        fallback={
+          <Show when={props.items} fallback={<p class="dim tp-pad">Loading the list…</p>}>
+            <p class="dim tp-pad">No stocks planned for {dayLabel(props.date, props.now)}. Paste your shortlist to start, 200 stocks at most.</p>
+            <Show when={earlier()}>
+              {(l) => (
+                <div class="tp-pad">
+                  <button class="tp-btn" disabled={saving()} data-tip="The same stocks, each with its mode and product as they were" onClick={() => void save(plain(l().items))}>
+                    Use the list of {dayLabel(l().date, props.now)} ({l().items.length} stock{l().items.length === 1 ? '' : 's'})
+                  </button>
+                </div>
+              )}
+            </Show>
+          </Show>
+        }
+      >
         <div class="tp-scroll">
           <div class="tp-table tp-list">
             <div class="tp-row tp-head">
@@ -351,7 +416,7 @@ function Shortlist(props: { items: PlanItem[]; date: string; onOpen(m: string): 
               <span class="r" data-tip="Entries today">#</span>
               <span />
             </div>
-            <Index each={props.items}>
+            <Index each={items()}>
               {(i) => (
                 <div class="tp-row" classList={{ [`tp-st-${i().state.status}`]: true }}>
                   <button class="tp-sym" onClick={() => props.onOpen(i().market)} data-tip="Open on the chart">
@@ -362,13 +427,13 @@ function Shortlist(props: { items: PlanItem[]; date: string; onOpen(m: string): 
                       {i().mtf.eligible ? '✓' : '✗'}
                     </span>
                   </span>
-                  <select value={i().mode} onChange={(e) => change(i().market, { mode: e.currentTarget.value as ItemMode })} aria-label={`Mode for ${i().symbol}`}>
+                  <select disabled={saving()} value={i().mode} onChange={(e) => change(i().market, { mode: e.currentTarget.value as ItemMode })} aria-label={`Mode for ${i().symbol}`}>
                     <option value="inherit">Day’s mode</option>
                     <option value="confirm">Confirm</option>
                     <option value="auto">Auto</option>
                     <option value="off">Off</option>
                   </select>
-                  <select value={i().product} onChange={(e) => change(i().market, { product: e.currentTarget.value as ItemProduct })} aria-label={`Product for ${i().symbol}`}>
+                  <select disabled={saving()} value={i().product} onChange={(e) => change(i().market, { product: e.currentTarget.value as ItemProduct })} aria-label={`Product for ${i().symbol}`}>
                     <option value="auto">Auto</option>
                     <option value="mis">MIS only</option>
                     <option value="swing">Swing</option>
@@ -381,12 +446,14 @@ function Shortlist(props: { items: PlanItem[]; date: string; onOpen(m: string): 
                   <span class="num r" classList={{ 'tp-rvol-hi': (i().state.rvol ?? 0) >= 2 }}>
                     {i().state.rvol === null ? '–' : `${i().state.rvol!.toFixed(1)}×`}
                   </span>
+                  <Show when={live()} fallback={<span class="tp-status dim">planned</span>}>
                   <span class="tp-status" data-tip={statusText(i().state)}>
                     <i class={`tp-chip tp-${i().state.status}`}>{i().state.status.replace('-', ' ')}</i>
                     <span class="tp-why">{statusText(i().state).split(' · ').slice(1).join(' · ')}</span>
                   </span>
+                  </Show>
                   <span class="num r">{i().state.entries}</span>
-                  <button class="tp-x" aria-label={`Remove ${i().symbol}`} data-tip="Remove from today’s shortlist" onClick={() => remove(i().market)}>
+                  <button class="tp-x" aria-label={`Remove ${i().symbol}`} data-tip="Remove from this list" disabled={saving()} onClick={() => remove(i().market)}>
                     ✕
                   </button>
                 </div>

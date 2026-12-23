@@ -113,9 +113,16 @@ export interface PlanItem {
   state: PlanState;
 }
 
+/** The sessions a list can be made for, today's (when there is one) and the next, and today's close; by the server's calendar. */
+export interface Sessions {
+  days: string[];
+  close: number | null;
+}
+
 export interface Plan {
   date: string;
   items: PlanItem[];
+  sessions?: Sessions;
 }
 
 /** What the market regime did to an entry's size (the server's audit trail): which, how likely, by how much, and the rules' shares before it. */
@@ -420,6 +427,7 @@ export function parsePlan(raw: unknown): Plan | null {
   if (!isObj(raw)) return null;
   return {
     date: text(raw.date),
+    ...(isObj(raw.sessions) && Array.isArray(raw.sessions.days) ? { sessions: { days: raw.sessions.days.filter((d) => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d)), close: typeof raw.sessions.close === 'number' ? raw.sessions.close : null } } : {}),
     items: list(raw.items, (o) => {
       const s = isObj(o.state) ? o.state : {};
       const m = isObj(o.mtf) ? o.mtf : {};
@@ -1217,15 +1225,44 @@ export async function loadSettings(): Promise<void> {
 let loadsAsked = 0;
 let loadShown = 0;
 
+/**
+ * Another day's plan, while a panel shows one (lib/plan-day). Today's stays in
+ * `plan`: the ticket's stop is worked out from today's figures.
+ */
+const [otherPlan, setOtherPlan] = createSignal<Loaded<Plan>>({ kind: 'loading' });
+export { otherPlan };
+let otherDay: string | null = null;
+/** Show another day's plan beside today's; today's own needs no asking. */
+export function showPlanOf(date: string): void {
+  const next = date === istDate(Date.now()) ? null : date;
+  if (next === otherDay) return;
+  otherDay = next;
+  if (next) void readPlan(next);
+}
+/** Goes up with every save, before it is sent and once it is answered: a read begun before is of the old list. */
+let planSaves = 0;
+async function readPlan(date: string): Promise<void> {
+  const saves = planSaves;
+  takePlan(date, saves, await api.plan(date));
+}
+/** A day's plan as read, dropped when it was saved since or its day is no longer shown. */
+function takePlan(date: string, saves: number, got: Result<Plan>): void {
+  if (saves !== planSaves) return;
+  if (date === otherDay) setOtherPlan((x) => nextLoad(x, got));
+  else if (date === istDate(Date.now())) setPlan((x) => nextLoad(x, got));
+}
+
 /** Everything the panel shows, asked at once. */
 export async function loadAll(date = istDate(Date.now())): Promise<void> {
+  if (otherDay) void readPlan(otherDay);
+  const saves = planSaves;
   const n = ++loadsAsked;
   const [s, p, pos, r, rv, tk] = await Promise.all([api.settings(), api.plan(date), api.positions(), api.risk(), api.review(), api.tickets()]);
   // A poll asked before an exit or the kill switch can answer after the load that followed it: not shown over it.
   if (n < loadShown) return;
   loadShown = n;
   setSettings((x) => nextLoad(x, s));
-  setPlan((x) => nextLoad(x, p));
+  if (saves === planSaves) setPlan((x) => nextLoad(x, p));
   setPositions((x) => nextLoad(x, pos));
   setRisk((x) => nextLoad(x, r));
   setReview((x) => nextLoad(x, rv));
@@ -1269,8 +1306,10 @@ export async function resetPaper(o: { capital?: number; force?: boolean }): Prom
 
 /** Save the plan and show what the server now holds. */
 export async function savePlan(date: string, items: { market: string; mode: ItemMode; product: ItemProduct }[]): Promise<Result<Plan>> {
+  planSaves++;
   const got = await api.savePlan(date, items);
-  if (got.ok) await api.plan(date).then((p) => setPlan((x) => nextLoad(x, p)));
+  planSaves++;
+  if (got.ok) await readPlan(date);
   return got;
 }
 
@@ -1305,6 +1344,7 @@ export function watchTrade(): () => void {
     if (--panels === 0) {
       stopPanelPoll?.();
       stopPanelPoll = null;
+      otherDay = null;
     }
   };
 }

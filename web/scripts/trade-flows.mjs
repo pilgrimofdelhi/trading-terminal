@@ -105,6 +105,9 @@
  *   right-click menu, kept after a reload; paper outlined; in the saved picture; signed out, from the browser
  *   (--trades-shot DIR keeps pictures).
  *
+ * - Plan day: a shortlist pasted in the evening is the next session's and there in the morning; the last list
+ *   can be used again (--plan-shot FILE).
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -284,6 +287,51 @@ async function chartTicketTimeout(browser) {
   check('chart ticket timeout: the earlier order is said to be the one placed', (await page.locator('.toast', { hasText: 'Already placed' }).count()) > 0);
   check('chart ticket timeout: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
+}
+
+/** A shortlist pasted in the evening is the next session's, and there in the morning; the day before's can be used again. */
+async function planDay(browser) {
+  const kept = { '2026-12-21': ['OLDCO_NS', 'MACPOWER_NS'] };
+  const row = (sym) => ({ market: `index:${sym}`, symbol: sym.replace('_NS', ''), mode: 'inherit', product: 'auto', mtf: { eligible: true, leverage: 4 }, state: { pdh: null, ltp: null, distPct: null, rvol: null, dayLow: null, atrDaily: null, status: 'waiting', reason: null, entries: 0 } });
+  const at = async (ist, step) => {
+    const { context, page, errors } = await open(browser, { type: 'tradeplan' }, async () => null, undefined, async (ctx) => {
+      await ctx.clock.setFixedTime(new Date(`${ist}:00+05:30`));
+      await ctx.route('**/api/trade/plan**', async (route) => {
+        const req = route.request();
+        let date = new URL(req.url()).searchParams.get('date');
+        if (req.method() === 'PUT') {
+          const b = req.postDataJSON();
+          date = b.date;
+          kept[date] = b.items.map((i) => i.market.replace('index:', ''));
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ date, items: (kept[date] ?? []).map(row) }) });
+      });
+    });
+    await step(page);
+    check(`plan day: no page errors (${ist})`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  };
+  const day = (page) => page.locator('.tp-sec-head [role=radio][aria-checked=true]').textContent();
+  const names = (page) => page.locator('.tp-list .tp-sym').allTextContents();
+  await at('2026-12-22T21:00', async (page) => {
+    check('plan day: in the evening the next session is shown', (await day(page)) === 'Tomorrow · Wed 23 Dec', await day(page));
+    await page.locator('.tp-btn', { hasText: 'Paste shortlist' }).click();
+    await page.locator('.tp-paste textarea').fill('MACPOWER');
+    await page.locator('.tp-paste .tp-primary').click();
+    await page.waitForSelector('.tp-list .tp-sym', { timeout: 4000 });
+    check('plan day: it is saved for that session', kept['2026-12-23']?.join() === 'MACPOWER_NS' && !kept['2026-12-22'], JSON.stringify(kept));
+    const i = args.indexOf('--plan-shot');
+    if (i >= 0) await page.screenshot({ path: args[i + 1] });
+    await page.locator('.tp-sec-head [role=radio]', { hasText: 'Today' }).click();
+    await page.waitForSelector('.tp-btn:has-text("Use the list of")', { timeout: 4000 });
+    check("plan day: today's list is its own, and offers the last one", (await names(page)).length === 0 && (await page.locator('.tp-btn', { hasText: 'Use the list of' }).textContent()).includes('Mon 21 Dec (2 stocks)'));
+    await page.locator('.tp-btn', { hasText: 'Use the list of' }).click();
+    await page.waitForSelector('.tp-list .tp-sym', { timeout: 4000 });
+    check('plan day: the last list is used again', (await names(page)).map((n) => n.trim()).join() === 'OLDCO,MACPOWER' && kept['2026-12-23'].length === 1, (await names(page)).join());
+  });
+  await at('2026-12-23T08:45', async (page) => {
+    check('plan day: in the morning the list made in the evening is there', (await day(page)) === 'Today · Wed 23 Dec' && (await names(page)).map((n) => n.trim()).join() === 'MACPOWER', `${await day(page)}: ${(await names(page)).join()}`);
+  });
 }
 
 async function manualTicket(browser) {
@@ -4350,7 +4398,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

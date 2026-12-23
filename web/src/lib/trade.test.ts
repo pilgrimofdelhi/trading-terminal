@@ -456,3 +456,39 @@ Deno.test('an older load answering after a newer one is not shown over it', asyn
     globalThis.fetch = real;
   }
 });
+
+Deno.test('a list read before a save is not shown over it; another day’s list leaves today’s alone', async () => {
+  const { otherPlan, plan, savePlan, showPlanOf } = await import('./trade.ts');
+  const real = globalThis.fetch;
+  const [today, next] = [istDate(Date.now()), istDate(Date.now() + 86_400_000)];
+  const kept: Record<string, string[]> = { [today]: ['A_NS'], [next]: ['A_NS'] };
+  let hold: ((go: () => void) => void) | null = null;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://x');
+    if (!url.pathname.endsWith('/plan')) return Promise.resolve(new Response('[]', { status: 200 }));
+    const body = init?.method === 'PUT' ? JSON.parse(String(init.body)) : null;
+    if (body) kept[body.date] = body.items.map((i: { market: string }) => i.market.slice(6));
+    const date = body?.date ?? url.searchParams.get('date');
+    const res = new Response(JSON.stringify({ date, items: kept[date].map((s) => ({ market: `index:${s}` })) }), { status: 200 });
+    const h = hold;
+    return h && !body ? new Promise<Response>((r) => h(() => r(res))) : Promise.resolve(res);
+  }) as typeof fetch;
+  const names = (l: ReturnType<typeof plan>) => (l.kind === 'ok' ? l.value.items.map((i) => i.market) : []);
+  const item = (market: string) => ({ market, mode: 'inherit' as const, product: 'auto' as const });
+  try {
+    const gates: (() => void)[] = [];
+    hold = (go) => gates.push(go);
+    showPlanOf(next);
+    const poll = loadAll();
+    hold = null;
+    await savePlan(next, [item('index:A_NS'), item('index:B_NS')]);
+    gates.forEach((g) => g());
+    await poll;
+    assertEquals(names(otherPlan()), ['index:A_NS', 'index:B_NS'], 'the older answer is dropped');
+    await loadAll();
+    assertEquals(names(plan()), ['index:A_NS'], 'today’s list is the ticket’s still');
+  } finally {
+    showPlanOf(today);
+    globalThis.fetch = real;
+  }
+});

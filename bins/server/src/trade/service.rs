@@ -38,8 +38,8 @@ use crate::live::{Clock, LiveEvent, LiveHub};
 pub const DEFAULT_TICK: f64 = 0.05;
 /// The most market-order slippage a paper account may be reset with, basis points.
 pub const MAX_SLIPPAGE_BPS: f64 = 100.0;
-/// The most items a day's plan may hold.
-pub const MAX_ITEMS: usize = 50;
+/// The most items a day's plan may hold: as many as one relative volume request answers.
+pub const MAX_ITEMS: usize = crate::rvol::MAX_MARKETS;
 /// The state is written at least this often while anything moves (prices, MAE/MFE).
 const SAVE_EVERY_MS: i64 = 30_000;
 /// The day's close routine (interest, roll) runs this long after the close.
@@ -467,6 +467,8 @@ pub struct Trade {
     info: Arc<dyn MarketInfo>,
     store: Store,
     inner: Mutex<Inner>,
+    /// Held while the markets' daily figures are read: one reading at a time.
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 /// What a step needs besides the state.
@@ -760,11 +762,12 @@ impl Inner {
     /// The markets the hub should stream: the plan's, the open positions' and
     /// the paper account's other holdings' (their risk is counted).
     pub fn markets(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.plan.items.iter().map(|i| i.market.clone()).collect();
+        // What is held comes first: a feed with room for fewer (the depth recorder's) keeps it.
+        let mut v: Vec<String> = Vec::new();
         let held = self.broker.positions_detail().into_iter().filter(|b| b.qty != 0).map(|b| b.market);
         // Manual entries working or armed: their prices and 5-min bars.
         let entries = self.st.pending.iter().map(|e| e.market.clone()).chain(self.st.breakouts.iter().filter(|b| matches!(b.status, EntryStatus::Armed | EntryStatus::Working)).map(|b| b.market.clone())).collect::<Vec<_>>();
-        for m in self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.market.clone()).chain(held).chain(entries) {
+        for m in self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.market.clone()).chain(held).chain(entries).chain(self.plan.items.iter().map(|i| i.market.clone())) {
             if !v.contains(&m) {
                 v.push(m);
             }
@@ -2671,7 +2674,7 @@ impl Trade {
             inner.reconcile(&env);
             inner.book_costs();
         }
-        let me = Arc::new(Self { now, clock, hub, info, store, inner: Mutex::new(inner) });
+        let me = Arc::new(Self { now, clock, hub, info, store, inner: Mutex::new(inner), refreshing: tokio::sync::Mutex::new(()) });
         me.sync_markets();
         {
             let mut inner = me.lock();
@@ -2778,13 +2781,19 @@ impl Trade {
     /// Every figure is of the previous trading day ([`NseClock`]), never an
     /// older one's.
     pub async fn refresh_daily(&self) {
+        let turn = self.refreshing.lock().await;
+        self.read_daily(&turn).await;
+    }
+
+    async fn read_daily(&self, _turn: &tokio::sync::MutexGuard<'_, ()>) {
         let now = (self.now)();
         let today = IstDate::of_ms(now);
         let prev = self.clock.prev_trading_day(today);
         let retry = |d: &Daily| d.missing.is_some() && now - d.read_at >= DAILY_RETRY_MS;
         let (markets, nifty_due) = {
             let inner = self.lock();
-            let m: Vec<String> = inner.markets().into_iter().filter(|m| inner.daily.get(m).is_none_or(|d| d.date != Some(today) || retry(d))).collect();
+            // With what was read earlier today, for one whose last daily bar was not in.
+            let m: Vec<(String, Option<Daily>)> = inner.markets().into_iter().filter(|m| inner.daily.get(m).is_none_or(|d| d.date != Some(today) || retry(d))).map(|m| (m.clone(), inner.daily.get(&m).filter(|d| d.date == Some(today)).cloned())).collect();
             let nifty_due = inner.nifty.as_ref().is_none_or(|(d, c)| *d != today || (c.is_empty() && inner.daily_retry.is_some_and(|r| now >= r)));
             (m, nifty_due)
         };
@@ -2793,17 +2802,22 @@ impl Trade {
         }
         let info = self.info.clone();
         let read = tokio::task::spawn_blocking(move || {
+            let mut events = info.events_of(&markets.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>(), today);
             let daily: Vec<(String, Daily)> = markets
                 .into_iter()
-                .map(|m| {
+                .map(|(m, held)| {
                     let bars = info.daily(&m, today);
                     let fresh = bars.last().is_some_and(|c| Some(IstDate::of_ms(c.open_time)) == prev);
+                    if let Some(d) = held.filter(|_| !fresh) {
+                        // Still not in: the rest was read already.
+                        return (m, Daily { read_at: now, ..d });
+                    }
                     let d = if fresh {
                         Daily { date: Some(today), pdh: bars.last().map(|c| c.high), atr: Atr::last_of(&bars, 14), prev_low: bars.last().map(|c| c.low), missing: None, ..Daily::default() }
                     } else {
                         Daily { date: Some(today), missing: prev, ..Daily::default() }
                     };
-                    let d = Daily { recent_5m: info.recent_5m(&m, today), events: info.events(&m, today), mtf: info.mtf(&m), read_at: now, ..d };
+                    let d = Daily { recent_5m: info.recent_5m(&m, today), events: events.remove(&m).unwrap_or_default(), mtf: info.mtf(&m), read_at: now, ..d };
                     (m, d)
                 })
                 .collect();
@@ -2911,6 +2925,8 @@ impl Trade {
         let today = IstDate::of_ms(now);
         let new_day = self.lock().st.day != Some(today);
         if new_day {
+            // A list saved a moment before midnight is on disk first.
+            self.store.flush().await;
             let path = self.store.plan_path(today);
             let plan = tokio::task::spawn_blocking(move || Store::read(&path).and_then(|b| serde_json::from_slice::<Plan>(&b).ok())).await.ok().flatten();
             {
@@ -2923,8 +2939,11 @@ impl Trade {
             }
             self.refresh_daily().await;
         }
-        // A new market (a manual buy's), or a retry of what was missing; nothing to read: nothing done.
-        self.refresh_daily().await;
+        // A new market (a manual buy's), or a retry of what was missing; nothing to read: nothing
+        // done. While a pasted list is being read already, the ticks and stops do not wait for it.
+        if let Ok(turn) = self.refreshing.try_lock() {
+            self.read_daily(&turn).await;
+        }
         self.sync_regime();
         let env = self.env();
         let mut inner = self.lock();
@@ -3005,6 +3024,9 @@ impl Trade {
                 self.after(&mut inner);
             }
             self.refresh_daily().await;
+        } else {
+            // Read back from its file, by the answer to this very request.
+            self.store.flush().await;
         }
         Ok(plan)
     }
@@ -3031,6 +3053,8 @@ impl Trade {
                 let mtf = d.and_then(|d| d.mtf).or_else(|| self.info.mtf(&i.market));
                 let it = if live { inner.st.items.get(&i.market).cloned().unwrap_or_default() } else { ItemDay::default() };
                 let (day, last) = if live { env.day(&i.market) } else { (None, None) };
+                // The figures held are for today's entries: another day has its own previous day.
+                let d = d.filter(|_| live);
                 let pdh = d.and_then(|d| d.pdh);
                 let status = if !live {
                     ItemStatus::Waiting
@@ -3061,7 +3085,11 @@ impl Trade {
                 })
             })
             .collect();
-        json!({ "date": date.to_string(), "items": items })
+        // The days a list can be made for, by this server's calendar: today's session and the next.
+        let open_today = self.clock.is_trading_day(today);
+        let days: Vec<String> = open_today.then_some(today).into_iter().chain(self.clock.next_trading_day(today)).map(|d| d.to_string()).collect();
+        let sessions = json!({ "days": days, "close": self.clock.session_close_ms(today).filter(|_| open_today) });
+        json!({ "date": date.to_string(), "items": items, "sessions": sessions })
     }
 
     pub fn tickets_view(&self) -> Value {
