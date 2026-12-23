@@ -2740,8 +2740,8 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-meter-top b.tp-amber { color: var(--warn); }
 .tp-meter-top b.tp-red { color: var(--bear); }
 .tp-sec { border-bottom: 1px solid var(--border); }
-.tp-sec-head { display: flex; align-items: center; gap: 8px; padding: 5px 10px 3px; }
-.tp-sec-head h3 { margin: 0; font-size: .625rem; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.tp-sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 10px 3px; }
+.tp-sec-head h3 { margin: 0; font-size: .625rem; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; color: var(--dim); }
 .tp-sec-head h3 i { font-style: normal; letter-spacing: 0; text-transform: none; }
 .tp-paste { padding: 0 10px 6px; }
 .tp-text { width: 100%; box-sizing: border-box; padding: 4px 6px; font: inherit; font-size: .75rem; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); resize: vertical; }
@@ -2757,10 +2757,19 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-row .r { text-align: right; }
 .tp-row select { height: 18px; font-size: .625rem; }
 .tp-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
-.tp-list .tp-row { grid-template-columns: minmax(84px, 1fr) 28px 100px 86px 66px 66px 54px 44px minmax(220px, 3fr) 20px 18px; }
+.tp-list .tp-row { grid-template-columns: minmax(84px, 1fr) 62px 28px 100px 86px 66px 66px 54px 44px minmax(200px, 3fr) 20px 44px 18px; }
 .tp-pos .tp-row { grid-template-columns: minmax(84px, 1fr) 8ch 44px 66px 96px 66px 13ch 48px 6ch 6ch 110px 54px; }
 .tp-sym { padding: 0; font-weight: 600; color: var(--text); text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .tp-sym:hover { color: var(--primary); text-decoration: underline; }
+/* "Keep strongest": the strength column, the bench under those trading. */
+.tp-keep { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 2px 10px 5px; }
+.tp-keep-n { width: 44px; text-align: right; }
+.tp-said { flex-basis: 100%; color: var(--text); }
+.tp-sort { padding: 0; color: inherit; }
+.tp-sort:hover, .tp-sort.on { color: var(--primary); }
+.tp-far { margin-right: 3px; font-style: normal; font-size: .5rem; color: var(--warn-ink); }
+.tp-bench { padding: 0 4px; font-size: .625rem; text-align: center; }
+.tp-bench-head { padding: 4px 10px; font-size: .625rem; color: var(--muted); background: var(--surface-2); border-block: 1px solid var(--border); }
 .tp-mtf { display: inline-block; min-width: 16px; text-align: center; font-weight: 700; color: var(--dim); }
 .tp-mtf.on { color: var(--bull); }
 .tp-rvol-hi { color: var(--bull); font-weight: 700; }
@@ -2774,7 +2783,7 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-chip.tp-blocked { color: var(--bear-ink); border-color: color-mix(in oklab, var(--bear) 45%, transparent); background: color-mix(in oklab, var(--bear) 10%, transparent); }
 /* Done, skipped and closed rows step back in the faint grey, not by opacity: at .45–.6 even the grey went under 3:1. */
 .tp-st-done, .tp-st-skipped { color: var(--muted); }
-:is(.tp-st-done, .tp-st-skipped, .tp-closed) :is(span, b, button, select, i):not(.bull, .bear, .pos, .neg, .tp-chip, .tp-badge) { color: var(--dim); }
+:is(.tp-st-done, .tp-st-skipped, .tp-closed, .tp-benched) :is(span, b, button, select, i):not(.bull, .bear, .pos, .neg, .tp-chip, .tp-badge, .tp-bench) { color: var(--dim); }
 .tp-x { color: var(--dim); }
 .tp-x:hover { color: var(--bear); }
 .tp-badge { display: inline-block; padding: 0 4px; font-size: .5625rem; color: var(--muted); border: 1px solid var(--border); background: var(--surface-2); }
@@ -2799,23 +2808,27 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-reasons { margin: 3px 0 0; font-size: .625rem; line-height: 1.4; color: var(--muted); }
 @container (max-width: 520px) { .tp-modes button { padding: 1px 5px; } .tp-why { display: none; } }
 /* Narrower panels (the section drawer is 720px) drop the columns read least, keeping Symbol, LTP, Status and P&L:
-   the shortlist its PDH and entry count, then MTF and RVol, then its two selects; positions their partial, trail
-   and MAE / MFE, then qty, entry and product. Each step sets the tracks again, as a hidden cell takes no track. */
+   the shortlist its PDH, entry count and MTF, then RVol and the distance to PDH, then its two selects; positions
+   their partial, trail and MAE / MFE, then qty, entry and product. Each step sets the tracks again, as a hidden cell takes no track. */
 @container (max-width: 900px) {
-  .tp-list .tp-row { grid-template-columns: minmax(76px, 1fr) 28px 96px 82px 66px 54px 44px minmax(110px, 3fr) 18px; }
-  .tp-list .tp-row > :is(:nth-child(5), :nth-child(10)) { display: none; }
+  .tp-list .tp-row { grid-template-columns: minmax(76px, 1fr) 62px 96px 82px 66px 54px 44px minmax(80px, 3fr) 44px 18px; }
+  .tp-list .tp-row > :is(:nth-child(3), :nth-child(6), :nth-child(11)) { display: none; }
   .tp-pos .tp-row { grid-template-columns: minmax(76px, 1fr) 8ch 44px 66px 96px 66px 13ch 48px 54px; }
   .tp-pos .tp-row > :is(:nth-child(9), :nth-child(10), :nth-child(11)) { display: none; }
 }
 @container (max-width: 660px) {
-  .tp-list .tp-row { grid-template-columns: minmax(12ch, 1fr) 92px 78px 66px 54px minmax(90px, 2fr) 18px; }
-  .tp-list .tp-row > :is(:nth-child(2), :nth-child(8)) { display: none; }
+  .tp-list .tp-row { grid-template-columns: minmax(12ch, 1fr) 62px 92px 78px 66px minmax(80px, 2fr) 44px 18px; }
+  .tp-list .tp-row > :is(:nth-child(8), :nth-child(9)) { display: none; }
   .tp-pos .tp-row { grid-template-columns: minmax(12ch, 1fr) 96px 66px 13ch 48px 54px; }
   .tp-pos .tp-row > :is(:nth-child(2), :nth-child(3), :nth-child(4)) { display: none; }
 }
+@container (max-width: 600px) {
+  .tp-list .tp-row { grid-template-columns: minmax(12ch, 1fr) 62px 92px 66px minmax(74px, 2fr) 44px 18px; }
+  .tp-list .tp-row > :nth-child(5) { display: none; }
+}
 @container (max-width: 480px) {
-  .tp-list .tp-row { grid-template-columns: minmax(12ch, 1fr) 66px 54px minmax(80px, 2fr) 18px; }
-  .tp-list .tp-row > :is(:nth-child(3), :nth-child(4)) { display: none; }
+  .tp-list .tp-row { gap: 0 6px; grid-template-columns: minmax(10ch, 1fr) 62px 60px minmax(64px, 1fr) 42px 14px; }
+  .tp-list .tp-row > :nth-child(4) { display: none; }
   .tp-pos .tp-row { grid-template-columns: minmax(10ch, 1fr) 88px 62px 12ch 44px 48px; }
 }
 /* Order tickets (paper): the pop-up for the rules' tickets, the manual ticket and the questions before anything final. */

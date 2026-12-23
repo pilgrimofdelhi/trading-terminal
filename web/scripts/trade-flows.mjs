@@ -108,6 +108,11 @@
  * - Plan day: a shortlist pasted in the evening is the next session's and there in the morning; the last list
  *   can be used again (--plan-shot FILE).
  *
+ * - Keep strongest: forty stocks for the next session ranked; nothing is benched until the click, then the
+ *   strongest stay with their modes and the rest go to the bench, dimmed and counted; sorted by strength, one
+ *   brought back and one benched by hand, a stock pasted afterwards trades, Keep all undoes it, a list used again
+ *   comes whole, and a day later the bench is as it was left (--keep-shot DIR).
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -331,6 +336,94 @@ async function planDay(browser) {
   });
   await at('2026-12-23T08:45', async (page) => {
     check('plan day: in the morning the list made in the evening is there', (await day(page)) === 'Today · Wed 23 Dec' && (await names(page)).map((n) => n.trim()).join() === 'MACPOWER', `${await day(page)}: ${(await names(page)).join()}`);
+  });
+}
+
+/** "Keep strongest": only on the click, the rest benched and not lost, the bench kept with the day's list. */
+async function keepStrongest(browser) {
+  const names = Array.from({ length: 40 }, (_, i) => `STK${String(i + 1).padStart(2, '0')}_NS`);
+  const entry = (sym, i) => ({ market: `index:${sym}`, mode: i % 5 === 0 ? 'auto' : 'inherit', product: i % 7 === 0 ? 'swing' : 'auto', benched: false });
+  const kept = { '2026-12-23': names.map(entry) };
+  const puts = [];
+  let asked = 0;
+  // STK02 the strongest, then STK03 and on; STK01 has too little history.
+  const place = (m) => (m.includes('STK01') ? 0 : Number(/\d+/.exec(m)?.[0] ?? 90) - 1);
+  const strength = (date) => {
+    const list = (kept[date] ?? []).map((i) => i.market);
+    const ranked = list.filter(place).sort((a, b) => place(a) - place(b));
+    return { date, asOf: '2026-12-22', expected: '2026-12-22', ranked: ranked.length, rows: list.map((market) => (place(market) ? { market, order: ranked.indexOf(market) + 1, score: 100 - ranked.indexOf(market) * 2.5, ranks: [90, 80, 70], returns: [3.1, 8.2, 24.5], atrs: place(market) === 1 ? 8.1 : 2, stretched: place(market) === 1 } : { market, order: list.length, unranked: 'Too little history: traded on 30 of the last 64 trading days' })) };
+  };
+  const row = (i) => ({ ...i, symbol: i.market.replace('index:', '').replace('_NS', ''), mtf: { eligible: true, leverage: 4 }, state: { pdh: null, ltp: null, distPct: null, rvol: null, dayLow: null, atrDaily: null, status: 'waiting', reason: null, entries: 0 } });
+  const at = async (ist, step) => {
+    const { context, page, errors } = await open(browser, { type: 'tradeplan' }, async () => null, undefined, async (ctx) => {
+      await ctx.clock.setFixedTime(new Date(`${ist}:00+05:30`));
+      const json = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      await ctx.route('**/api/trade/strength**', (route) => (asked++, json(route, strength(new URL(route.request().url()).searchParams.get('date')))));
+      await ctx.route('**/api/trade/plan**', (route) => {
+        const req = route.request();
+        let date = new URL(req.url()).searchParams.get('date');
+        if (req.method() === 'PUT') {
+          const b = req.postDataJSON();
+          puts.push(b);
+          date = b.date;
+          kept[date] = b.items;
+        }
+        return json(route, { date, items: (kept[date] ?? []).map(row) });
+      });
+    });
+    await page.waitForSelector('.tp-sec-head', { timeout: 6000 });
+    await step(page);
+    check(`keep strongest: no page errors (${ist})`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  };
+  const list = (page, sel = '.tp-list .tp-row:not(.tp-head)') => page.locator(`${sel} .tp-sym`).allTextContents().then((t) => t.map((n) => n.trim()));
+  const benched = () => kept['2026-12-23'].filter((i) => i.benched).length;
+  const shot = async (page, name) => {
+    const i = args.indexOf('--keep-shot');
+    if (i >= 0) await page.screenshot({ path: `${args[i + 1]}/${name}.png` });
+  };
+  await at('2026-12-22T21:00', async (page) => {
+    await page.waitForSelector('.tp-list .tp-far', { timeout: 6000 });
+    check('keep strongest: ranked in one request, nothing benched by itself', asked === 1 && puts.length === 0 && (await page.locator('.tp-benched').count()) === 0, `${asked} asked, ${puts.length} saved`);
+    check('keep strongest: says which close', (await page.locator('.tp-keep').textContent()).includes('close of Tue 22 Dec'));
+    await page.locator('.tp-keep-n').fill('12');
+    await page.locator('.tp-keep-n').press('Enter');
+    await page.waitForSelector('.tp-benched', { timeout: 4000 });
+    const on = kept['2026-12-23'].filter((i) => !i.benched).map((i) => i.market.slice(6, 11));
+    check('keep strongest: the twelve strongest stay, the rest benched in one save', puts.length === 1 && on.join() === names.slice(1, 13).map((n) => n.slice(0, 5)).join() && benched() === 28, `${puts.length} saves: ${on.join()}`);
+    check('keep strongest: modes and products as they were', JSON.stringify(kept['2026-12-23'].map(({ benched: _, ...i }) => i)) === JSON.stringify(names.map(entry).map(({ benched: _, ...i }) => i)));
+    check('keep strongest: counted and said', /40 · 12 trading · 28 on the bench/.test(await page.locator('.tp-sec-head h3', { hasText: 'Shortlist' }).innerText()) && (await page.locator('.tp-said').textContent()).includes('Kept the strongest 12 of 40; 28 on the bench. 1 has no rank'), await page.locator('.tp-said').textContent());
+    check('keep strongest: the benched are still there, under the rest', (await list(page)).length === 40 && (await page.locator('.tp-benched').count()) === 28);
+    await page.locator('.tp-sort').click();
+    await page.waitForTimeout(150);
+    const by = await list(page);
+    check('keep strongest: sorted strongest first, no rank last', by[0] === 'STK02' && by[12] === 'STK14' && by[39] === 'STK01', by.join());
+    await shot(page, 'kept');
+    // One brought back by hand, one benched.
+    await page.locator('.tp-row', { hasText: 'STK40' }).locator('.tp-bench').click();
+    await page.waitForFunction(() => document.querySelectorAll('.tp-benched').length === 27);
+    await page.locator('.tp-row', { hasText: 'STK02' }).locator('.tp-bench').click();
+    await page.waitForFunction(() => document.querySelectorAll('.tp-benched').length === 28);
+    const of = (s) => kept['2026-12-23'].find((i) => i.market.includes(s));
+    check('keep strongest: brought back and benched by hand', of('STK40').benched === false && of('STK02').benched === true);
+    // A stock pasted afterwards trades; pasted again, a benched one stays.
+    await page.locator('.tp-btn', { hasText: 'Paste shortlist' }).click();
+    await page.locator('.tp-paste textarea').fill('MACPOWER');
+    await page.locator('.tp-paste .tp-primary').click();
+    await page.waitForSelector('.tp-list .tp-row:has-text("MACPOWER")', { timeout: 4000 });
+    check('keep strongest: a stock pasted afterwards is not benched', of('MACPOWER').benched === false && benched() === 28);
+  });
+  await at('2026-12-23T08:45', async (page) => {
+    await page.waitForSelector('.tp-benched', { timeout: 6000 });
+    check('keep strongest: in the morning the bench is as it was left', (await page.locator('.tp-benched').count()) === 28);
+    await page.locator('.tp-keep button', { hasText: 'Keep all' }).click();
+    await page.waitForFunction(() => !document.querySelector('.tp-benched'));
+    check('keep strongest: Keep all brings everyone back', benched() === 0 && kept['2026-12-23'].length === 41);
+    kept['2026-12-23'][3].benched = true;
+    await page.locator('.tp-sec-head [role=radio]', { hasText: 'Tomorrow' }).click();
+    await page.locator('.tp-btn', { hasText: 'Use the list of' }).click();
+    await page.waitForSelector('.tp-list .tp-sym', { timeout: 4000 });
+    check('keep strongest: a list used again comes whole', kept['2026-12-24'].length === 41 && kept['2026-12-24'].every((i) => i.benched === false));
   });
 }
 
@@ -4398,7 +4491,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['keep strongest', keepStrongest], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

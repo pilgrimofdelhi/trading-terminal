@@ -22,10 +22,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tradoor_core::Candle;
-use tradoor_engine::Atr;
+use tradoor_engine::{Atr, strength};
 use tradoor_screens::{Bar, Fundamentals, Listed};
 
-use crate::config::{RunConfig, UNIVERSE_ROW};
+use crate::config::{Part, RunConfig, UNIVERSE_ROW};
 use crate::data::{DataSource, Day, DayBar, Quarter, StockInfo};
 use crate::prepare::Calendar;
 
@@ -62,7 +62,8 @@ pub struct Facts {
 /// The lists of one run.
 #[derive(Clone, Debug, Default)]
 pub struct Lists {
-    /// The screens, in the run's order (`universe` included when chosen).
+    /// The matrix's rows, in the run's order: the screens (`universe` included when chosen), and
+    /// with `strongest` set each one's strongest and weakest names ([`crate::config::ListRow`]).
     pub screens: Vec<String>,
     /// Per calendar day (by index): per screen, its stocks as of that day's close, best first;
     /// `None` outside the days the run trades on (and the day before its first).
@@ -74,6 +75,9 @@ pub struct Lists {
     pub stats: Vec<(usize, usize)>,
     /// Per calendar day: every stock on some list, sorted.
     pub union: Vec<Vec<u32>>,
+    /// With `strongest` set, per screen and calendar day: more of the list had a rank than are kept,
+    /// so the strongest, the whole and the weakest differ. Empty otherwise.
+    pub pruned: Vec<Vec<bool>>,
 }
 
 impl Lists {
@@ -85,6 +89,11 @@ impl Lists {
     /// Whether `stock` is on any list for trading on calendar day `cal`.
     pub fn on_any(&self, cal: usize, stock: u32) -> bool {
         cal.checked_sub(1).and_then(|p| self.union.get(p)).is_some_and(|u| u.binary_search(&stock).is_ok())
+    }
+
+    /// Whether screen `s`'s list for trading on calendar day `cal` was longer than what is kept of it.
+    pub fn was_pruned(&self, cal: usize, s: usize) -> bool {
+        cal.checked_sub(1).and_then(|p| self.pruned.get(s)?.get(p).copied()).unwrap_or(false)
     }
 
     pub fn facts_for_trading(&self, cal: usize, stock: u32) -> Option<&Facts> {
@@ -216,13 +225,60 @@ fn join_all<T>(handles: Vec<std::thread::ScopedJoinHandle<'_, Vec<T>>>) -> Vec<T
     out
 }
 
+/// One day's lists ranked by strength, each against itself, as the Trade Plan ranks a pasted list
+/// ([`tradoor_engine::strength`]): from the closes up to the last of `sessions` only.
+struct Ranker<'a> {
+    sessions: &'a [Day],
+    stocks: &'a [StockInfo],
+    bars: &'a [Vec<DayBar>],
+}
+
+impl<'a> Ranker<'a> {
+    fn new(sessions: &'a [Day], stocks: &'a [StockInfo], bars: &'a [Vec<DayBar>]) -> Self {
+        Self { sessions, stocks, bars }
+    }
+
+    fn of(&self, lists: &[Vec<u32>]) -> Vec<strength::Ranked> {
+        let day = self.sessions.last().copied().unwrap_or(Day::MIN);
+        // A stock on several lists is measured once.
+        let mut moves: HashMap<u32, Option<strength::Moves>> = HashMap::new();
+        lists
+            .iter()
+            .map(|l| {
+                let list: Vec<_> = l
+                    .iter()
+                    .map(|&s| {
+                        let m = *moves.entry(s).or_insert_with(|| {
+                            let bars = &self.bars[s as usize];
+                            let bars = &bars[..bars.partition_point(|b| b.day <= day)];
+                            let closes: Vec<(i64, f64)> = bars[bars.len().saturating_sub(strength::SESSIONS + 1)..].iter().map(|b| (b.day, b.close)).collect();
+                            strength::moves(self.sessions, &closes).ok()
+                        });
+                        (self.stocks[s as usize].symbol.as_str(), m)
+                    })
+                    .collect();
+                strength::rank(&list)
+            })
+            .collect()
+    }
+}
+
 /// Every chosen screen's list for each calendar day in `[first, last]` (by
 /// index), and the facts of the stocks on them (`facts`: whether any model needs them).
 #[allow(clippy::too_many_arguments)]
 pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calendar: &Calendar, first: usize, last: usize, facts: bool, cancel: &AtomicBool, tick: &dyn Fn(usize, usize)) -> Option<Lists> {
     let screens = cfg.shortlist.screens.clone();
+    let rows = cfg.shortlist.rows();
+    let keep = cfg.shortlist.strongest.map(|n| n as usize);
     let n_cal = calendar.days.len();
-    let mut out = Lists { screens: screens.clone(), by_day: vec![None; n_cal], facts: vec![Vec::new(); n_cal], stats: vec![(0, 0); screens.len()], union: vec![Vec::new(); n_cal] };
+    let mut out = Lists {
+        screens: rows.iter().map(|r| r.id.clone()).collect(),
+        by_day: vec![None; n_cal],
+        facts: vec![Vec::new(); n_cal],
+        stats: vec![(0, 0); rows.len()],
+        union: vec![Vec::new(); n_cal],
+        pruned: if keep.is_some() { vec![vec![false; n_cal]; screens.len()] } else { Vec::new() },
+    };
     if first > last || last >= n_cal {
         return Some(out);
     }
@@ -274,10 +330,10 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
         let shots: Vec<Vec<Bar>> = chunk.iter().map(|b| b.iter().map(bar).collect()).collect();
         let days: Vec<usize> = (c0..=c1).collect();
         #[allow(clippy::type_complexity)]
-        let results: Vec<(usize, Vec<Vec<u32>>, Vec<(u32, Facts)>)> = std::thread::scope(|scope| {
+        let results: Vec<(usize, Vec<Vec<u32>>, Vec<bool>, Vec<(u32, Facts)>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers)
                 .map(|w| {
-                    let days = &days;
+                    let (days, rows) = (&days, &rows);
                     let (chunk, shots, fins, delivery, bench, industries, sectors, which, nifty_close) = (&chunk, &shots, &fins, &delivery, &bench, &industries, &sectors, &which, &nifty_close);
                     scope.spawn(move || {
                         let mut out = Vec::new();
@@ -351,6 +407,23 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
                                     local.into_iter().filter(|&k| floor[k]).map(|k| ids[k]).collect()
                                 })
                                 .collect();
+                            // Each list's strongest and weakest names, as of the same close.
+                            let mut pruned = Vec::new();
+                            let lists = match keep {
+                                None => lists,
+                                Some(n) => {
+                                    let by = Ranker::new(&calendar.days[(p + 1).saturating_sub(strength::SESSIONS)..=p], stocks, chunk).of(&lists);
+                                    pruned = by.iter().map(|r| r.ranked > n).collect();
+                                    let part = |l: &[u32], at: Vec<usize>| at.into_iter().map(|i| l[i]).collect();
+                                    rows.iter()
+                                        .map(|r| match r.part {
+                                            Part::Whole => lists[r.screen].clone(),
+                                            Part::Strongest => part(&lists[r.screen], by[r.screen].strongest(n)),
+                                            Part::Weakest => part(&lists[r.screen], by[r.screen].weakest(n)),
+                                        })
+                                        .collect()
+                                }
+                            };
                             let mut fx: Vec<(u32, Facts)> = Vec::new();
                             if facts {
                                 // Each group's strength placed among the day's stocks with one.
@@ -371,7 +444,7 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
                                     })
                                     .collect();
                             }
-                            out.push((p, lists, fx));
+                            out.push((p, lists, pruned, fx));
                         }
                         out
                     })
@@ -382,7 +455,10 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        for (p, lists, fx) in results {
+        for (p, lists, pruned, fx) in results {
+            for (s, on) in pruned.into_iter().enumerate() {
+                out.pruned[s][p] = on;
+            }
             for (k, l) in lists.iter().enumerate() {
                 if !l.is_empty() {
                     out.stats[k].0 += 1;

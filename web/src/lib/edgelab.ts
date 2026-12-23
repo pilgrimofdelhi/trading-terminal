@@ -7,7 +7,7 @@
  */
 import { NSE_HOLIDAYS } from './market-clock';
 import { authHeaders } from './owner';
-import { mergePlan, reasonOf, troubleOf, type ItemMode, type ItemProduct, type PlanItem, type Result } from './trade';
+import { mergePlan, reasonOf, troubleOf, type PlanEntry, type Result } from './trade';
 import { pictureOf, type TradePicture } from './trade-journal';
 
 // ---------------------------------------------------------------- shapes
@@ -86,6 +86,8 @@ export interface ShortlistConfig {
   models: ModelSpec[];
   minTrades: number;
   familyAlpha: number;
+  /** Each screen also run as this many of its day's strongest names, and its weakest; none: whole lists only. */
+  strongest?: number | null;
 }
 
 export type MomentumScore = 'twelveOne' | 'volAdjusted';
@@ -276,6 +278,44 @@ export interface RowInfo {
   group: string;
   daysWithNames: number;
   avgNames: number;
+  /** A run that tested strength: the screen, and the part of its list this row trades. */
+  screen?: string;
+  part?: 'whole' | 'strongest' | 'weakest';
+}
+
+/** A list traded one way over the days compared: whole, its strongest or its weakest. */
+export interface StrengthSide {
+  trades: number;
+  expectancyR: number;
+  winRate: number;
+  profitFactor: number | null;
+  net: number;
+  maxDdPct: number;
+  maxDdR: number;
+}
+
+/** A screen × entry's strongest names against its whole list and its weakest. */
+export interface StrengthPair {
+  row: number;
+  col: number;
+  /** Sessions whose list was longer than what is kept, of those with any name. */
+  days: number;
+  listDays: number;
+  strongest: StrengthSide;
+  whole: StrengthSide;
+  weakest: StrengthSide;
+  diffR: number;
+  ci90: [number, number] | null;
+  oosDiffR: number | null;
+  pValue: number | null;
+  holm: boolean;
+  verdict: Verdict;
+}
+
+export interface StrengthReport {
+  keep: number;
+  verdict: Verdict;
+  pairs: StrengthPair[];
 }
 
 export interface ColInfo {
@@ -320,6 +360,8 @@ export interface Matrix {
   naiveEdges: number;
   edges: number;
   method: string;
+  /** Whether strength ordered the trades, where the run tested it. */
+  strength?: StrengthReport | null;
 }
 
 // ---- the momentum mode
@@ -671,8 +713,11 @@ export function columnsOf(models: readonly ModelSpec[]): { id: string; label: st
   return out;
 }
 
-/** Screen × column pairs a run would test. */
-export const pairCount = (screens: number, models: readonly ModelSpec[]): number => screens * columnsOf(models).length;
+/** Screen × column pairs a run would test: three for each screen when its strongest and weakest names run too. */
+export const pairCount = (screens: number, models: readonly ModelSpec[], strongest = false): number => screens * (strongest ? 3 : 1) * columnsOf(models).length;
+
+/** The strength test's verdict, in a word or two. */
+export const STRENGTH_WORD: Record<string, string> = { edge: 'Strength helps', noEdge: 'No help', decays: 'Did not hold', inconclusive: 'Not proven', insufficient: 'Too thin' };
 
 /** Pairs with no edge whose 90% interval still clears zero, on average: 5% of those tested. */
 export const expectedFalse = (pairs: number): number => 0.05 * pairs;
@@ -823,10 +868,10 @@ export const todayFor = (q: TodayQuery, t: Today): boolean => t.list.variant ===
 
 /**
  * The Trade Plan's items with `markets` added: names already there keep their
- * mode and product; new ones come in as **confirm** (a ticket asks before
+ * mode, product and place on the bench; new ones come in as **confirm** (a ticket asks before
  * anything is bought, whatever the day's default mode), product auto.
  */
-export function planWithPicks(current: readonly PlanItem[], markets: readonly string[]): { market: string; mode: ItemMode; product: ItemProduct }[] {
+export function planWithPicks(current: readonly PlanEntry[], markets: readonly string[]): PlanEntry[] {
   const had = new Set(current.map((i) => i.market));
   return mergePlan(current, markets, false).map((i) => (had.has(i.market) ? i : { ...i, mode: 'confirm' as const }));
 }

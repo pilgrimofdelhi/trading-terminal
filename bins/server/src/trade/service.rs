@@ -60,6 +60,10 @@ pub struct PlanItem {
     pub mode: ItemMode,
     #[serde(default)]
     pub product: ItemProduct,
+    /// On the bench ("Keep strongest", or by hand): no new entry of the rules' own, whatever its mode;
+    /// its mode and product wait unchanged for when it is brought back.
+    #[serde(default)]
+    pub benched: bool,
 }
 
 /// A day's plan, as kept in `plan/{YYYYMMDD}.json`.
@@ -469,7 +473,24 @@ pub struct Trade {
     inner: Mutex<Inner>,
     /// Held while the markets' daily figures are read: one reading at a time.
     refreshing: tokio::sync::Mutex<()>,
+    /// The daily bars the shortlist is ranked on, apart from `inner`: ranking never keeps a tick waiting.
+    strength: tokio::sync::Mutex<StrengthBars>,
 }
+
+/// Daily bars kept for the strength ranking, all of days before `before`.
+#[derive(Default)]
+struct StrengthBars {
+    before: Option<IstDate>,
+    /// By market: when they were read, and the bars.
+    by: HashMap<String, (i64, Arc<Vec<Candle>>)>,
+}
+
+/// The daily bars the ranking keeps a stock: its 64 closes, with enough before them for a settled ATR(14).
+const STRENGTH_BARS: usize = 200;
+/// The ranking's bars are read again after this (a split's adjustment, a corrected close)...
+const STRENGTH_KEPT_MS: i64 = 30 * MINUTE;
+/// ...and after this while the latest close is not in.
+const STRENGTH_RETRY_MS: i64 = 60_000;
 
 /// What a step needs besides the state.
 struct Env<'a> {
@@ -525,6 +546,11 @@ fn role_name(r: OrderRole) -> &'static str {
 
 fn is_open(s: OrderStatus) -> bool {
     matches!(s, OrderStatus::Open | OrderStatus::Pending | OrderStatus::PartiallyFilled)
+}
+
+/// Why a stock whose mode is off takes no entry.
+fn off_word(item: &PlanItem) -> &'static str {
+    if item.benched { "On the bench" } else { "Mode off" }
 }
 
 /// `RELIANCE` of `index:RELIANCE_NS`.
@@ -595,7 +621,7 @@ impl Inner {
     }
 
     fn mode_of(&self, env: &Env, item: &PlanItem) -> Mode {
-        if self.st.mode_off == Some(env.today()) {
+        if item.benched || self.st.mode_off == Some(env.today()) {
             return Mode::Off;
         }
         item.mode.effective(&self.settings)
@@ -767,7 +793,9 @@ impl Inner {
         let held = self.broker.positions_detail().into_iter().filter(|b| b.qty != 0).map(|b| b.market);
         // Manual entries working or armed: their prices and 5-min bars.
         let entries = self.st.pending.iter().map(|e| e.market.clone()).chain(self.st.breakouts.iter().filter(|b| matches!(b.status, EntryStatus::Armed | EntryStatus::Working)).map(|b| b.market.clone())).collect::<Vec<_>>();
-        for m in self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.market.clone()).chain(held).chain(entries).chain(self.plan.items.iter().map(|i| i.market.clone())) {
+        // The benched ones last: they are only watched.
+        let planned = self.plan.items.iter().filter(|i| !i.benched).chain(self.plan.items.iter().filter(|i| i.benched)).map(|i| i.market.clone());
+        for m in self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.market.clone()).chain(held).chain(entries).chain(planned) {
             if !v.contains(&m) {
                 v.push(m);
             }
@@ -1876,7 +1904,7 @@ impl Inner {
         let market = item.market.clone();
         let mode = self.mode_of(env, item);
         if mode == Mode::Off {
-            self.set_status(&market, ItemStatus::Skipped, Some(format!("Mode off: signal not taken ({})", sig.reason)));
+            self.set_status(&market, ItemStatus::Skipped, Some(format!("{}: signal not taken ({})", off_word(item), sig.reason)));
             return;
         }
         let s = self.settings.clone();
@@ -1989,7 +2017,7 @@ impl Inner {
                 let status = ev.item_status();
                 let reason = ev.reason().to_string();
                 let status = if self.mode_of(env, &item) == Mode::Off && status == ItemStatus::Armed { ItemStatus::Skipped } else { status };
-                let reason = if status == ItemStatus::Skipped && ev.item_status() == ItemStatus::Armed { format!("Mode off: {reason}") } else { reason };
+                let reason = if status == ItemStatus::Skipped && ev.item_status() == ItemStatus::Armed { format!("{}: {reason}", off_word(&item)) } else { reason };
                 self.set_status(market, status, Some(reason));
             }
         }
@@ -2072,6 +2100,30 @@ impl Inner {
                 }
                 self.mark();
             }
+        }
+    }
+
+    /// The benched stocks' new entries stopped: a ticket not confirmed yet is withdrawn, and the rules' own
+    /// entry order still unfilled is cancelled. What filled already is a position, managed to its exit as any
+    /// other, and the owner's manual orders are the owner's.
+    fn bench(&mut self, env: &Env) {
+        let benched: BTreeSet<String> = self.plan.items.iter().filter(|i| i.benched).map(|i| i.market.clone()).collect();
+        let (gone, kept): (Vec<Ticket>, Vec<Ticket>) = std::mem::take(&mut self.st.tickets).into_iter().partition(|t| benched.contains(&t.market));
+        self.st.tickets = kept;
+        for t in gone {
+            self.journal_value(env, json!({ "type": "ticketWithdrawn", "ts": env.now, "market": t.market, "ticketId": t.id }));
+            self.set_status(&t.market, ItemStatus::Skipped, Some("On the bench: its ticket was withdrawn".into()));
+        }
+        let working: Vec<PendingEntry> = self.st.pending.iter().filter(|e| !e.manual && benched.contains(&e.market)).cloned().collect();
+        for e in working {
+            let oid = OrderId(e.order_id.clone());
+            // Filled, or already ended: `expire` sees to it.
+            if !self.broker.order(&oid).is_ok_and(|st| is_open(st.status)) || self.broker.cancel_order(&oid).is_err() {
+                continue;
+            }
+            self.st.pending.retain(|p| p.order_id != e.order_id);
+            self.journal_value(env, json!({ "type": "entryCancelled", "ts": env.now, "market": e.market, "positionId": e.pos_id, "late": false, "benched": true }));
+            self.set_status(&e.market, ItemStatus::Skipped, Some("On the bench: its unfilled entry was cancelled".into()));
         }
     }
 
@@ -2674,7 +2726,7 @@ impl Trade {
             inner.reconcile(&env);
             inner.book_costs();
         }
-        let me = Arc::new(Self { now, clock, hub, info, store, inner: Mutex::new(inner), refreshing: tokio::sync::Mutex::new(()) });
+        let me = Arc::new(Self { now, clock, hub, info, store, inner: Mutex::new(inner), refreshing: tokio::sync::Mutex::new(()), strength: tokio::sync::Mutex::default() });
         me.sync_markets();
         {
             let mut inner = me.lock();
@@ -3020,6 +3072,7 @@ impl Trade {
                 inner.plan = plan.clone();
                 let keep: BTreeSet<String> = plan.items.iter().map(|i| i.market.clone()).collect();
                 inner.st.tickets.retain(|t| keep.contains(&t.market));
+                inner.bench(&self.env());
                 inner.mark();
                 self.after(&mut inner);
             }
@@ -3070,6 +3123,7 @@ impl Trade {
                     "symbol": symbol(&i.market),
                     "mode": i.mode,
                     "product": i.product,
+                    "benched": i.benched,
                     "mtf": { "eligible": mtf.is_some(), "leverage": mtf.flatten() },
                     "state": {
                         "pdh": pdh,
@@ -3090,6 +3144,71 @@ impl Trade {
         let days: Vec<String> = open_today.then_some(today).into_iter().chain(self.clock.next_trading_day(today)).map(|d| d.to_string()).collect();
         let sessions = json!({ "days": days, "close": self.clock.session_close_ms(today).filter(|_| open_today) });
         json!({ "date": date.to_string(), "items": items, "sessions": sessions })
+    }
+
+    /// `GET /api/trade/strength`'s answer: `date`'s list ranked against itself (tradoor_engine::strength),
+    /// at the last completed close before that day. Read-only: what is benched is the owner's own click.
+    pub async fn strength_view(&self, date: IstDate) -> Value {
+        use tradoor_engine::strength::{self, Unranked, SESSIONS, STRETCHED_ATRS};
+        let markets: Vec<String> = self.plan_of(date).await.items.into_iter().map(|i| i.market).collect();
+        let now = (self.now)();
+        let today = IstDate::of_ms(now);
+        // Never a bar of the day itself, nor of a session still trading.
+        let over = self.clock.session_close_ms(today).is_none_or(|c| now >= c);
+        let before = date.min(if over { today.add_days(1) } else { today });
+        let expected = self.clock.prev_trading_day(before);
+        let mut kept = self.strength.lock().await;
+        if kept.before != Some(before) {
+            *kept = StrengthBars { before: Some(before), by: HashMap::new() };
+        }
+        let last_day = |b: &[Candle]| b.last().map(|c| IstDate::of_ms(c.open_time));
+        let due: Vec<String> = markets.iter().filter(|m| kept.by.get(*m).is_none_or(|(at, b)| now - at >= if last_day(b) == expected { STRENGTH_KEPT_MS } else { STRENGTH_RETRY_MS })).cloned().collect();
+        if !due.is_empty() {
+            let info = self.info.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                due.into_iter()
+                    .map(|m| {
+                        let mut bars = info.daily(&m, before);
+                        bars.drain(..bars.len().saturating_sub(STRENGTH_BARS));
+                        (m, bars)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            if kept.by.len() > 2 * MAX_ITEMS {
+                kept.by.retain(|m, _| markets.contains(m));
+            }
+            kept.by.extend(read.into_iter().map(|(m, b)| (m, (now, Arc::new(b)))));
+        }
+        let bars: Vec<Arc<Vec<Candle>>> = markets.iter().map(|m| kept.by.get(m).map(|k| k.1.clone()).unwrap_or_default()).collect();
+        drop(kept);
+        let day = |c: &Candle| IstDate::of_ms(c.open_time).0;
+        let sessions = strength::sessions_of(&bars.iter().map(|b| b.iter().map(day).collect()).collect::<Vec<_>>());
+        let as_of = sessions.last().map(|d| IstDate(*d));
+        let moves: Vec<_> = bars.iter().map(|b| strength::moves(&sessions, &b.iter().map(|c| (day(c), c.close)).collect::<Vec<_>>())).collect();
+        let ranked = strength::rank(&markets.iter().zip(&moves).map(|(m, x)| (m.as_str(), x.ok())).collect::<Vec<_>>());
+        let to = |x: f64, d: f64| (x * d).round() / d;
+        let rows: Vec<Value> = (0..markets.len())
+            .map(|i| {
+                let mut row = json!({ "market": markets[i], "order": ranked.order[i] });
+                match (&moves[i], ranked.ranks[i]) {
+                    (Ok(m), Some(r)) => {
+                        let upto = bars[i].partition_point(|c| Some(IstDate(day(c))) <= as_of);
+                        let atrs = strength::atrs_above_50d(&bars[i][..upto]);
+                        row["score"] = json!(to(r.score, 10.0));
+                        row["ranks"] = json!(r.ranks.map(|x| to(x, 10.0)));
+                        row["returns"] = json!(m.pct.map(|x| to(x, 100.0)));
+                        row["atrs"] = json!(atrs.map(|a| to(a, 10.0)));
+                        row["stretched"] = json!(atrs.is_some_and(|a| a >= STRETCHED_ATRS));
+                    }
+                    (Err(Unranked::Short(n)), _) => row["unranked"] = json!(format!("Too little history: traded on {n} of the last {SESSIONS} trading days")),
+                    _ => row["unranked"] = json!(as_of.map_or("No daily closes kept".to_string(), |d| format!("No close on {d}"))),
+                }
+                row
+            })
+            .collect();
+        json!({ "date": date.to_string(), "asOf": as_of.map(|d| d.to_string()), "expected": expected.map(|d| d.to_string()), "ranked": ranked.ranked, "rows": rows })
     }
 
     pub fn tickets_view(&self) -> Value {

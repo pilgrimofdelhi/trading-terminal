@@ -164,18 +164,29 @@ pub fn bootstrap_grouped(groups: &[(f64, usize)], iterations: u32, seed: u64) ->
     if groups.len() < 2 || items < 2 || iterations == 0 {
         return None;
     }
+    bootstrap_days(groups.len(), iterations, seed, |picked| {
+        let (sum, n) = picked.iter().fold((0.0, 0usize), |(sum, n), &i| (sum + groups[i].0, n + groups[i].1));
+        Some(sum / n.max(1) as f64)
+    })
+}
+
+/// The bootstrap 90% interval and standard error of any figure worked out from whole days: `of` is given the
+/// days drawn (`days` of them, by index, with replacement), and is none for a draw that has no such figure.
+pub fn bootstrap_days(days: usize, iterations: u32, seed: u64, of: impl Fn(&[usize]) -> Option<f64>) -> Option<([f64; 2], f64)> {
+    if days < 2 || iterations == 0 {
+        return None;
+    }
     let mut rng = Rng(seed | 1);
+    let mut picked = vec![0; days];
     let mut means: Vec<f64> = (0..iterations)
-        .map(|_| {
-            let (mut sum, mut n) = (0.0, 0usize);
-            for _ in 0..groups.len() {
-                let g = groups[rng.below(groups.len())];
-                sum += g.0;
-                n += g.1;
-            }
-            sum / n.max(1) as f64
+        .filter_map(|_| {
+            picked.iter_mut().for_each(|p| *p = rng.below(days));
+            of(&picked)
         })
         .collect();
+    if means.len() < 2 {
+        return None;
+    }
     means.sort_by(f64::total_cmp);
     let m = mean(&means);
     let sd = (means.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (means.len().max(2) - 1) as f64).sqrt();
@@ -382,7 +393,7 @@ pub fn split_day(days: &[Day], fraction: f64) -> Option<Day> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sim::EntryMeta;
 

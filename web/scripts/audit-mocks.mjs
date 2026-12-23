@@ -499,7 +499,10 @@ export function answer(path, q) {
     case '/api/trade/settings':
       return { capital: 10_00_000, mode: 'confirm', paper: true };
     case '/api/trade/plan':
-      return { date: q.get('date') ?? '2026-12-15', items: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, mode: ['inherit', 'off', 'confirm', 'auto'][i % 4], product: ['auto', 'mis', 'swing'][i % 3], mtf: { eligible: i % 2 === 0, leverage: 4.5 }, state: { pdh: 2_400.55, ltp: 2_480.4, distPct: i % 2 ? -0.42 : 1.3, rvol: 2.4, dayLow: 2_350, atrDaily: 84.3, status: ['waiting', 'armed', 'ticket', 'in-trade', 'done', 'skipped', 'blocked', 'waiting'][i], reason: i === 6 ? 'daily loss limit hit — no new entries until tomorrow' : 'waiting for a 5-min close above PDH', entries: i % 2 } })) };
+      return { date: q.get('date') ?? '2026-12-15', items: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, mode: ['inherit', 'off', 'confirm', 'auto'][i % 4], product: ['auto', 'mis', 'swing'][i % 3], benched: i > 4, mtf: { eligible: i % 2 === 0, leverage: 4.5 }, state: { pdh: 2_400.55, ltp: 2_480.4, distPct: i % 2 ? -0.42 : 1.3, rvol: 2.4, dayLow: 2_350, atrDaily: 84.3, status: ['waiting', 'armed', 'ticket', 'in-trade', 'done', 'skipped', 'blocked', 'waiting'][i], reason: i === 6 ? 'daily loss limit hit — no new entries until tomorrow' : 'waiting for a 5-min close above PDH', entries: i % 2 } })) };
+    // The list ranked against itself (lib/plan-strength): one stretched, one with too little history.
+    case '/api/trade/strength':
+      return { date: q.get('date') ?? '2026-12-15', asOf: '2026-12-14', expected: '2026-12-15', ranked: 7, rows: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, order: i + 1, ...(i === 7 ? { unranked: 'Too little history: traded on 30 of the last 64 trading days' } : { score: 100 - i * 15.2, ranks: [100 - i * 12, 95 - i * 14, 90 - i * 10], returns: [4.2 - i, 12.5 - i * 3, 31.8 - i * 9], atrs: 8.3 - i, stretched: i === 0 }) })) };
     case '/api/trade/tickets':
       return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000, regime: { state: 'choppy', probability: 0.66, multiplier: 0.6, fullQty: 2_066 } }];
     case '/api/trade/positions':
@@ -628,6 +631,13 @@ const EL_MATRIX = {
   cells: EL_SCREENS.flatMap((_, r) => EL_COLS.map((__, c) => EL_CELL(r, c))),
   pairs: 98, judged: 87, minTrades: 50, familyAlpha: 0.05, expectedFalse: 4.35, naiveEdges: 11, edges: 3,
   method: 'Each pair with at least 50 trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm’s step-down over the 87 judged pairs keeps the chance of any false edge at 5%; the corrected interval is Bonferroni’s (±3.25 standard errors); an edge also needs at least 15 out-of-sample trades with a positive expectancy.',
+};
+// The strongest of each list against the whole of it and its weakest: every verdict.
+const EL_SIDE = (e, trades) => ({ trades, expectancyR: e, winRate: 41.7, profitFactor: e > 0 ? 1.42 : 0.81, net: e * 12_34_567, maxDdPct: 12.3, maxDdR: 14.7 });
+EL_MATRIX.strength = {
+  keep: 30,
+  verdict: { kind: 'inconclusive', text: 'Could be luck: the strongest 30 made +0.12R a trade, the whole list +0.04R, the weakest 30 -0.07R; the gap of +0.19R (90% interval +0.02R…+0.36R) is not enough after testing 87 pairs and 5 strength comparisons together.' },
+  pairs: ['edge', 'noEdge', 'decays', 'inconclusive', 'insufficient'].map((kind, i) => ({ row: i, col: 0, days: 612 - i * 100, listDays: 1_234, strongest: EL_SIDE(0.21 - i * 0.1, 1_234), whole: EL_SIDE(0.05, 2_345), weakest: EL_SIDE(-0.12, 987), diffR: 0.33 - i * 0.1, ci90: [0.12 - i * 0.1, 0.54 - i * 0.1], oosDiffR: kind === 'decays' ? -0.08 : 0.27, pValue: 0.002, holm: kind === 'edge', verdict: { kind, text: `${kind}: a sentence that says what the three made and whether it stands.` } })),
 };
 const EL_SL_CONFIG = { ...EL_CONFIG, stress: { fill: 'stopFirst', slippageMult: 2 }, mode: 'shortlists', shortlist: { screens: EL_SCREENS.map((s) => s[0]), models: [], minTrades: 50, familyAlpha: 0.05 } };
 const EL_SL_RUN = { ...EL_RUN, id: '20261217-061500-b2c3d4', mode: 'shortlists', pairs: 98, judged: 87, edges: 3, variants: [] };
