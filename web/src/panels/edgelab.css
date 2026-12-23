@@ -96,6 +96,21 @@
 .el-tabs2 button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 2px 7px; cursor: pointer; font: inherit; }
 .el-tabs2 button.on { color: var(--text); border-bottom-color: var(--info); }
 .el-funnel { font-size: .6875rem; line-height: 1.4; }
+/* Swing plans */
+.sp { max-width: 1100px; }
+/* Only its edge has the verdict's colour. */
+.el .sp-head { color: var(--text); }
+.sp-note { margin: 0; line-height: 1.45; max-width: 80ch; }
+.sp-run .sp-go { padding: 6px 14px; font-weight: 600; }
+.sp-first { margin: 0 0 4px; font-weight: 600; font-size: .8125rem; }
+.sp-said, .sp-hints ul, .sp-notes { margin: 0; padding-left: 20px; line-height: 1.5; display: flex; flex-direction: column; gap: 3px; }
+.sp-hints p { margin: 0; }
+.el-fold summary { cursor: pointer; font-weight: 600; }
+.sp .el-table th[scope='row'] { text-align: left; font-weight: normal; color: var(--text); border-bottom: 1px solid var(--grid); }
+.sp .el-table tr.sp-control th, .sp .el-table tr.sp-control td { background: var(--surface-2); }
+.sp .el-field { flex-wrap: wrap; max-width: 100%; }
+.sp .sp-checked { width: auto; }
+
 .el-notes { color: var(--muted); }
 .el-notes summary { cursor: pointer; }
 .el-notes p { margin: 4px 0; line-height: 1.4; }

@@ -5,7 +5,8 @@
  * variants side by side, in- vs out-of-sample, the equity curve, the R
  * spread and every breakdown), Trades (each one, opened on a chart), Today
  * (the next session's A+ list, added to the Trade Plan by hand) and Coverage
- * (what data there is). See lib/edgelab and docs/edgelab/design.md.
+ * (what data there is). Its first mode, Swing plans, is one button: every entry, exit
+ * and way of buying on every stock (panels/SwingPlans shows what came of it). See lib/edgelab and docs/edgelab/design.md.
  */
 import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import {
@@ -53,13 +54,15 @@ import { api as tradeApi, istDate, type Loaded, nextLoad, troubleOfLoad, valueOf
 import { everyVisible } from '../lib/visible-poll';
 import { setShownPattern, setShownTrades } from '../app/ui';
 import { activate, tabsOf, type ChartPanelState, type EdgeLabPanelState } from '../workspace/model';
-import { doc, focusPanel, marketOf, setLinkMarket, setPanelMarket, setPanelTimeframe, targetChart, update } from '../workspace/store';
+import { doc, focusPanel, marketOf, patchPanel, setLinkMarket, setPanelMarket, setPanelTimeframe, targetChart, update } from '../workspace/store';
 import { MatrixView, MomentumForm, MomentumView, shortlistBody, shortlistDefaults, type ShortlistChoice, ShortlistForm, StrengthView, TodayPairsView } from './edgelab-modes';
 import './edgelab.css';
 import { lazy } from '../lib/lazy';
 
 /** The setup-quality check (panels/QualityFilter): its own chunk, loaded when its view is opened. */
 const QualityFilter = lazy(() => import('./QualityFilter'));
+/** The swing plans' results and their file: a chunk of their own, loaded with the first of them looked at. */
+const SwingPlans = lazy(() => import('./SwingPlans'));
 
 type Tab = EdgeLabPanelState['tab'];
 
@@ -75,20 +78,15 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
   /** Results: the backtest's, or the setup-quality check's. */
   const [qview, setQview] = createSignal(false);
   const tab = () => props.panel.tab;
-  const setTab = (t: Tab) => update((d) => {
-    const p = d.panels[props.panel.id];
-    if (p?.type === 'edgelab') p.tab = t;
-  });
+  // In the layout, or in the drawer the top bar's More opens it in.
+  const setTab = (t: Tab) => patchPanel(props.panel.id, { tab: t });
   const [setups, setSetups] = createSignal<Loaded<Setups>>({ kind: 'loading' });
   const [runs, setRuns] = createSignal<Loaded<RunMeta[]>>({ kind: 'loading' });
   const [runId, setRunIdNow] = createSignal<string | null>(props.panel.runId ?? null);
   /** The run shown, kept with the panel so it opens on it again. */
   const setRunId = (id: string | null) => {
     setRunIdNow(id);
-    update((d) => {
-      const p = d.panels[props.panel.id];
-      if (p?.type === 'edgelab') p.runId = id ?? undefined;
-    });
+    patchPanel(props.panel.id, { runId: id ?? undefined });
   };
   const [run, setRun] = createSignal<Loaded<RunFile> | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
@@ -119,6 +117,8 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
   }
   // The 1.5 s poll can have two questions on their way: only the latest one's answer is drawn.
   let runAsked = 0;
+  /** The run just started from here: one the server had the answer of already is done at once. */
+  let begun: string | null = null;
   async function loadRun() {
     const id = runId();
     const n = ++runAsked;
@@ -128,10 +128,11 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
     const prev = run();
     setRun(nextLoad(prev ?? { kind: 'loading' }, got));
     const was = prev && valueOf(prev)?.status;
-    if (got.ok && was === 'running' && got.value.status !== 'running') {
+    if (got.ok && (was === 'running' || begun === id) && got.value.status !== 'running') {
       void loadRuns();
       if (got.value.status === 'done') setTab('results');
     }
+    if (got.ok) begun = null;
   }
   onMount(() => {
     void edgeApi.setups().then((g) => setSetups((x) => nextLoad(x, g)));
@@ -159,10 +160,13 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
     setStarting(true);
     const got = await edgeApi.start(cfg).finally(() => setStarting(false));
     if (!got.ok) return setNote(got.trouble.text);
+    begun = got.value;
+    const same = runId() === got.value;
     batch(() => {
       setRun({ kind: 'loading' });
       setRunId(got.value);
     });
+    if (same) void loadRun();
     void loadRuns();
   }
   async function cancel() {
@@ -230,7 +234,11 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
             <Show when={result()} fallback={<Empty file={file()} />}>
               {(r) => (
                 <Show when={r().mode === 'shortlists' && r().matrix} fallback={
-                  <Show when={r().mode === 'momentum' && r().momentum} fallback={<Results file={file()!} result={r()} />}>
+                  <Show when={r().mode === 'momentum' && r().momentum} fallback={
+                    <Show when={r().mode === 'plans' && r().plans} fallback={<Results file={file()!} result={r()} />}>
+                      {(p) => <Suspense fallback={<div class="el-empty">Reading the results…</div>}><SwingPlans p={p()} /></Suspense>}
+                    </Show>
+                  }>
                     {(m) => <MomentumResults file={file()!} result={r()}>{<MomentumView r={m()} />}</MomentumResults>}
                   </Show>
                 }>
@@ -271,7 +279,7 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
         <Show when={tab() === 'trades'}>
           <Show when={result()} fallback={<Empty file={file()} />}>
             {(r) => (
-              <Show when={r().mode === 'shortlists'} fallback={<Show when={r().variants.length} fallback={<div class="el-empty">A momentum run has no trades list: its portfolios are on the Results tab.</div>}><Trades panel={props.panel} variants={r().variants} /></Show>}>
+              <Show when={r().mode === 'shortlists'} fallback={<Show when={r().variants.length} fallback={<div class="el-empty">This run has no trades list: what it found is on the Results tab.</div>}><Trades panel={props.panel} variants={r().variants} /></Show>}>
                 <Show when={pair() && valueOf(pair()!)} fallback={<div class="el-empty">Pick a pair in the matrix on the Results tab to see its trades.</div>}>
                   {(v) => <Trades panel={props.panel} variants={[v()]} />}
                 </Show>
@@ -292,7 +300,7 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
 
 function runLabel(r: RunMeta): string {
   const when = new Date(r.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
-  const v = r.mode === 'shortlists' ? `shortlists${r.pairs != null ? ` · ${r.pairs} pairs · ${r.edges ?? 0} edges` : ''}` : r.mode === 'momentum' ? 'momentum' : r.variants.map((x) => x.id).join('/');
+  const v = r.mode === 'shortlists' ? `shortlists${r.pairs != null ? ` · ${r.pairs} pairs · ${r.edges ?? 0} edges` : ''}` : r.mode === 'momentum' ? 'momentum' : r.mode === 'plans' ? 'swing plans' : r.variants.map((x) => x.id).join('/');
   return `${when} · ${v}${r.status === 'done' ? '' : ` · ${r.status}`}`;
 }
 
@@ -358,6 +366,16 @@ function Field(props: { label: string; tip: string; children: JSX.Element }) {
   );
 }
 
+function ProgressBar(props: { p: RunFile['progress'] }) {
+  const pct = () => progressFrac(props.p) * 100;
+  return (
+    <div class="el-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct())}>
+      <div class="el-progress-bar" style={{ width: `${pct().toFixed(1)}%` }} />
+      <span>{progressTxt(props.p)}</span>
+    </div>
+  );
+}
+
 function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFile | null; running: boolean; starting: boolean; onStart: (cfg: Record<string, unknown>) => void; onCancel: () => void; onOpen: (id: string) => void; onDelete: (id: string) => void }) {
   const d = () => props.setups?.defaults;
   const [choices, setChoices] = createSignal<Choices>({ ...DEFAULT_CHOICES });
@@ -378,11 +396,22 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
   /** The setup picked (WT-21): the first until another is chosen. */
   const [setupId, setSetupId] = createSignal<string | null>(null);
   const setup = () => props.setups?.setups.find((s) => s.id === setupId()) ?? props.setups?.setups[0];
-  const [mode, setMode] = createSignal<Mode>('universe');
+  const [mode, setMode] = createSignal<Mode>('plans');
+  const [planCapital, setPlanCapital] = createSignal('');
+  const [planRisk, setPlanRisk] = createSignal('');
   const [sl, setSl] = createSignal<ShortlistChoice | null>(null);
   const shortlist = () => sl() ?? shortlistDefaults(props.setups);
   const [mom, setMom] = createSignal<MomentumConfig | null>(null);
   const momentum = (): MomentumConfig => mom() ?? props.setups?.momentum ?? { scores: ['twelveOne', 'volAdjusted'], months: 1, universe: 300, topN: 25, buffer: 1.5, regime: true, slippagePct: 0.1, rfPct: 6 };
+
+  /** The swing plans: everything is fixed but the account's money and risk. */
+  function runPlans() {
+    const [capital, risk] = [planCapital().trim() ? numIn(planCapital(), 10_000, 1e12) : undefined, planRisk().trim() ? numIn(planRisk(), 0.1, 5) : undefined];
+    if (capital === null) return setProblem('Capital must be a number from 10,000');
+    if (risk === null) return setProblem('Risk % must be a number from 0.1 to 5');
+    setProblem(null);
+    props.onStart({ mode: 'plans', plans: { capital: capital ?? 1_000_000, riskPct: risk ?? 1 } });
+  }
 
   function submit() {
     const cfg: Record<string, unknown> = { mode: mode(), setup: setup()?.id ?? 'pdh-breakout', variants: variants(), carry: carry() };
@@ -427,6 +456,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
     <div class="el-run">
       <div class="el-seg el-modes" role="radiogroup" aria-label="What to test">
         <For each={[
+          { id: 'plans' as Mode, l: 'Swing plans', tip: 'Which entry, exit and way of buying would have paid, on every NSE stock: one button, no settings' },
           { id: 'universe' as Mode, l: 'Whole universe', tip: 'A setup and its growth variants on every liquid stock: the rule alone' },
           { id: 'shortlists' as Mode, l: 'Shortlists', tip: "Each screen's list every day as a shortlist, crossed with entry models: which pair has an edge?" },
           { id: 'momentum' as Mode, l: 'Momentum portfolio', tip: 'The strongest stocks held for a month at a time, against NIFTY bought and held' },
@@ -438,6 +468,44 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
           )}
         </For>
       </div>
+      <Show when={mode() === 'plans'}>
+        <section class="el-box sp-run">
+          <h3>Swing plans · which entry, exit and way of buying would have paid, on every NSE stock</h3>
+          <p class="sp-note">
+            It buys every stock by four fixed entries, sells by fourteen fixed exits, tries buying back after a stop and five ways to put the money in, picks the best on the first years and checks that one on the later ones. It then trades it as an account of ₹10 lakh against NIFTY 50. There is nothing to choose; it takes some minutes and never places an order.
+          </p>
+          <div class="el-row">
+            <Show when={props.running} fallback={<button class="el-btn primary sp-go" disabled={!props.setups || props.starting} onClick={runPlans}>{props.starting ? 'Starting…' : 'Run the whole-market test'}</button>}>
+              <button class="el-btn" onClick={() => props.onCancel()}>Stop</button>
+            </Show>
+            <Show when={!props.running && props.runs.find((r) => r.mode === 'plans' && r.status === 'done')}>
+              {(r) => (
+                <button class="el-btn" data-tip="The latest finished one" onClick={() => props.onOpen(r().id)}>
+                  See the last result
+                </button>
+              )}
+            </Show>
+          </div>
+          <Show when={problem()}>
+            <div class="el-warn">{problem()}</div>
+          </Show>
+          <Show when={props.running && props.current}>{(f) => <ProgressBar p={f().progress} />}</Show>
+          <Show when={!props.running && props.current?.mode === 'plans' && props.current?.status === 'failed'}>
+            <div class="el-warn">The last one stopped: {props.current?.error ?? 'unknown error'}</div>
+          </Show>
+          <details class="el-notes">
+            <summary>Settings</summary>
+            <div class="el-row">
+              <Field label="Capital ₹" tip="What the account starts with. Blank: 10,00,000">
+                <input class="el-in" inputmode="decimal" placeholder="1000000" value={planCapital()} onInput={(e) => setPlanCapital(e.currentTarget.value)} />
+              </Field>
+              <Field label="Risk %" tip="Part of the account lost if a position's first exit is hit. Blank: 1">
+                <input class="el-in" inputmode="decimal" placeholder="1" value={planRisk()} onInput={(e) => setPlanRisk(e.currentTarget.value)} />
+              </Field>
+            </div>
+          </details>
+        </section>
+      </Show>
       <Show when={mode() === 'shortlists'}>
         <ShortlistForm setups={props.setups} choice={shortlist()} onChange={setSl} />
       </Show>
@@ -479,6 +547,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
         </div>
       </section>
       </Show>
+      <Show when={mode() !== 'plans'}>
       <section class="el-box">
         <h3>Period and money · blank is the Trade Plan's figure</h3>
         <div class="el-grid">
@@ -519,15 +588,9 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
         <Show when={problem()}>
           <div class="el-warn">{problem()}</div>
         </Show>
-        <Show when={props.running && props.current}>
-          {(f) => (
-            <div class="el-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progressFrac(f().progress) * 100)}>
-              <div class="el-progress-bar" style={{ width: `${(progressFrac(f().progress) * 100).toFixed(1)}%` }} />
-              <span>{progressTxt(f().progress)}</span>
-            </div>
-          )}
-        </Show>
+        <Show when={props.running && props.current}>{(f) => <ProgressBar p={f().progress} />}</Show>
       </section>
+      </Show>
       <section class="el-box">
         <h3>Runs</h3>
         <Show when={props.runs.length} fallback={<div class="el-dim">None yet.</div>}>
@@ -559,7 +622,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
                     <td>{runLabel(r).split(' · ')[0]}</td>
                     <td>{r.from && r.to ? `${r.from} → ${r.to}` : '–'}</td>
                     <td class="el-left">
-                      <Show when={r.mode === 'shortlists'} fallback={<For each={r.variants}>{(v) => <span class={`el-vchip ${VERDICT_TONE[v.verdict] ?? ''}`} data-tip={v.label}>{r.mode === 'momentum' ? `${v.id} CAGR ${pctTxt(v.expectancyR, 1, true)}` : `${v.id} ${v.trades} ${rTxt(v.expectancyR)}`}</span>}</For>}>
+                      <Show when={r.mode === 'shortlists'} fallback={<For each={r.variants}>{(v) => <span class={`el-vchip ${VERDICT_TONE[v.verdict] ?? ''}`} data-tip={v.label}>{r.mode === 'momentum' || r.mode === 'plans' ? `${v.id} CAGR ${pctTxt(v.expectancyR, 1, true)}` : `${v.id} ${v.trades} ${rTxt(v.expectancyR)}`}</span>}</For>}>
                         <span class={`el-vchip ${r.edges ? 'pos' : ''}`} data-tip={r.variants.map((v) => `${v.id} ${v.trades} ${rTxt(v.expectancyR)}`).join(' · ') || 'No pair passed'}>{r.pairs != null ? `${r.pairs} pairs · ${r.judged ?? 0} judged · ${r.edges ?? 0} edges` : 'shortlists'}</span>
                       </Show>
                     </td>

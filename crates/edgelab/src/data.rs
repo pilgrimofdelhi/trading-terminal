@@ -104,6 +104,26 @@ pub trait DataSource: Send + Sync {
     fn delivery(&self) -> std::collections::HashMap<String, Vec<(Day, f64, f64)>> {
         std::collections::HashMap::new()
     }
+    /// The companies listed now, funds left out: what a test of every company reads.
+    fn companies(&self) -> Vec<StockInfo> {
+        self.stocks()
+    }
+    /// The companies that have stopped trading since the store's first day, each with its days. Slow: read off every
+    /// day's file. Fewer or none once `cancel` is set.
+    fn gone(&self, _cancel: &std::sync::atomic::AtomicBool) -> Vec<(StockInfo, Vec<DayBar>)> {
+        Vec::new()
+    }
+    /// A stock's days with the broker's older ones before them, and NIFTY 50's; the store's own where there are none.
+    fn joined(&self, symbol: &str) -> Vec<DayBar> {
+        self.daily(symbol)
+    }
+    fn index_joined(&self) -> Vec<DayBar> {
+        self.index_daily()
+    }
+    /// What the data is of, in a few characters: the same, and a whole run on it would say the same again.
+    fn stamp(&self) -> Option<String> {
+        None
+    }
     /// Another index's daily bars, by its store name (`NIFTY_200_NSEI`); empty where none are kept.
     fn benchmark_daily(&self, _name: &str) -> Vec<DayBar> {
         Vec::new()

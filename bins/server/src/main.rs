@@ -522,7 +522,17 @@ async fn main() -> anyhow::Result<()> {
                 });
                 let actions: edgelab::Actions = Arc::new(move |symbol: &str| indices_for_actions.daily_of(symbol));
                 let delivery: edgelab::Delivery = Arc::new(move || indices_for_delivery.nse_stocks().map(|b| b.delivery_history()).unwrap_or_default());
-                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_delivery(delivery.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
+                let day_bar = |b: &tradoor_core::Candle| tradoor_edgelab::DayBar { day: b.open_time.div_euclid(tradoor_core::time::DAY), open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume };
+                let (of_listed, of_gone, of_joined) = (indices.clone(), indices.clone(), indices.clone());
+                let companies = Arc::new(edgelab::Companies {
+                    listed: Box::new(move || of_listed.nse_stocks().map(|b| b.symbols().into_iter().filter(|s| s.2.starts_with("INE")).map(|s| s.0).collect()).unwrap_or_default()),
+                    gone: Box::new(move |cancel| {
+                        let gone = of_gone.nse_stocks().map(|b| b.gone(cancel)).unwrap_or_default();
+                        gone.into_iter().map(|(t, b)| (t, b.into_iter().map(|b| tradoor_edgelab::DayBar { day: b.day, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }).collect())).collect()
+                    }),
+                    joined: Box::new(move |symbol| of_joined.days_of(symbol).iter().map(day_bar).collect()),
+                });
+                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_delivery(delivery.clone()).with_companies(companies.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
                 let (trade_settings, charges_path) = (trade.clone(), cli.data_dir.join("journal").join("charges.json"));
                 let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
                 edgelab::EdgeLab::open(&cli.data_dir, sources, defaults)

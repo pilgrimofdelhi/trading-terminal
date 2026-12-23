@@ -112,6 +112,17 @@ pub type Actions = Arc<dyn Fn(&str) -> Daily + Send + Sync>;
 /// Every kept day's delivery by NSE ticker (bhavcopy.rs's delivery files).
 pub type Delivery = Arc<dyn Fn() -> HashMap<String, Vec<(i64, f64, f64)>> + Send + Sync>;
 
+/// What only a test of every company reads (Edge Lab's swing plans).
+pub struct Companies {
+    /// The companies listed now, by symbol: no funds.
+    pub listed: Box<dyn Fn() -> std::collections::HashSet<String> + Send + Sync>,
+    /// Those that have stopped trading, by ticker, with their days (bhavcopy.rs `gone`).
+    #[allow(clippy::type_complexity)]
+    pub gone: Box<dyn Fn(&AtomicBool) -> Vec<(String, Vec<DayBar>)> + Send + Sync>,
+    /// A stock's days, or NIFTY 50's, the broker's older ones before them.
+    pub joined: Box<dyn Fn(&str) -> Vec<DayBar> + Send + Sync>,
+}
+
 /// The server's stores as Edge Lab reads them. One per run (its caches are the run's).
 pub struct ServerSource {
     series: DataDir,
@@ -122,6 +133,7 @@ pub struct ServerSource {
     files: Mutex<Lru>,
     daily_of: Mutex<HashMap<String, Arc<Daily>>>,
     delivery: Option<Delivery>,
+    companies: Option<Arc<Companies>>,
 }
 
 fn market(symbol: &str) -> Option<MarketRef> {
@@ -145,7 +157,14 @@ impl ServerSource {
             files: Mutex::new(Lru::default()),
             daily_of: Mutex::new(HashMap::new()),
             delivery: None,
+            companies: None,
         }
+    }
+
+    /// With every company there is and was, for the swing plans.
+    pub fn with_companies(mut self, c: Arc<Companies>) -> Self {
+        self.companies = Some(c);
+        self
     }
 
     /// With the delivery files' history, for the delivery screens.
@@ -266,6 +285,37 @@ impl DataSource for ServerSource {
         self.tickers.iter().filter_map(|(symbol, ticker)| by_ticker.get(ticker).map(|v| (symbol.clone(), v.clone()))).collect()
     }
 
+    fn companies(&self) -> Vec<StockInfo> {
+        let all = self.stocks();
+        match &self.companies {
+            Some(c) => {
+                let listed = (c.listed)();
+                all.into_iter().filter(|s| listed.contains(&s.symbol)).collect()
+            }
+            None => all,
+        }
+    }
+
+    fn gone(&self, cancel: &AtomicBool) -> Vec<(StockInfo, Vec<DayBar>)> {
+        let Some(c) = &self.companies else { return Vec::new() };
+        // A ticker may be another company's by now: a name of its own.
+        (c.gone)(cancel).into_iter().enumerate().map(|(i, (ticker, bars))| (StockInfo { symbol: format!("{ticker}#{i}"), ticker, sector: None, industry: None }, bars)).collect()
+    }
+
+    fn joined(&self, symbol: &str) -> Vec<DayBar> {
+        self.companies.as_ref().map_or_else(|| self.day_bars(symbol), |c| (c.joined)(symbol))
+    }
+
+    fn index_joined(&self) -> Vec<DayBar> {
+        self.joined(NIFTY)
+    }
+
+    fn stamp(&self) -> Option<String> {
+        // NIFTY's own days are built with the stocks'.
+        let nifty = self.index_daily();
+        nifty.first().zip(nifty.last()).map(|(a, b)| format!("{}|{}|{}|{}", nifty.len(), day_str(a.day), day_str(b.day), b.close))
+    }
+
     fn benchmark_daily(&self, name: &str) -> Vec<DayBar> {
         if name.ends_with("_NSEI") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { self.day_bars(name) } else { Vec::new() }
     }
@@ -326,6 +376,9 @@ pub struct RunMeta {
     pub judged: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edges: Option<usize>,
+    /// Swing plans: the days it was worked out from; the same days and settings, and it is the answer again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -406,6 +459,8 @@ fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option
             // A shortlist run lists its edges (the matrix holds the rest).
             (Mode::Shortlists, Some(r)) => r.matrix.iter().flat_map(|m| m.cells.iter().filter(|c| c.verdict.kind == "edge").take(12).map(|c| VariantMeta { id: c.pair.clone(), label: c.pair.clone(), trades: c.trades, expectancy_r: c.expectancy_r, verdict: c.verdict.kind.clone() })).collect(),
             (Mode::Momentum, Some(r)) => r.momentum.iter().flat_map(|m| m.portfolios.iter().map(|p| VariantMeta { id: p.id.clone(), label: p.label.clone(), trades: p.rebalances, expectancy_r: p.metrics.cagr_pct, verdict: String::new() })).collect(),
+            // The accounts over the later part, percent a year; the choice's own verdict.
+            (Mode::Plans, Some(r)) => r.plans.iter().flat_map(|p| p.accounts.iter().map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades, expectancy_r: a.later.figures.a_year, verdict: if a.id == "chosen" { p.choice.as_ref().map(|c| c.verdict.clone()).unwrap_or_default() } else { String::new() } })).collect(),
             _ => Vec::new(),
         },
         error,
@@ -413,6 +468,7 @@ fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option
         pairs: result.and_then(|r| r.matrix.as_ref()).map(|m| m.pairs),
         judged: result.and_then(|r| r.matrix.as_ref()).map(|m| m.judged),
         edges: result.and_then(|r| r.matrix.as_ref()).map(|m| m.edges),
+        stamp: None,
     }
 }
 
@@ -555,6 +611,14 @@ impl EdgeLab {
         if let Some(j) = job.as_ref() {
             return Err(ApiError(StatusCode::CONFLICT, format!("run {} is still running: one at a time", j.id)));
         }
+        // The swing plans on the same days with the same account: the answer there is.
+        let stamp = if cfg.mode == Mode::Plans { (self.source)().stamp().map(|s| format!("{}|{s}", tradoor_edgelab::plans::VERSION)) } else { None };
+        if stamp.is_some() {
+            let same = |f: &RunFile| f.config.plans == cfg.plans && f.config.charges == cfg.charges;
+            if let Some(f) = self.metas().into_iter().filter(|m| m.status == "done" && m.mode == Mode::Plans && m.stamp == stamp).filter_map(|m| self.load(&m.id)).find(same) {
+                return Ok(f.meta.id);
+            }
+        }
         let now = now_ms();
         let id = new_id(now);
         let file = RunFile { meta: meta_of(&id, "running", now, &cfg, None, None), config: cfg.clone(), result: None };
@@ -599,7 +663,7 @@ impl EdgeLab {
             if let Some(r) = result.as_mut() {
                 me.save_pairs(&run_id, r);
             }
-            let file = RunFile { meta: meta_of(&run_id, status, now, &cfg, result.as_ref(), error), config: cfg, result };
+            let file = RunFile { meta: RunMeta { stamp, ..meta_of(&run_id, status, now, &cfg, result.as_ref(), error) }, config: cfg, result };
             me.save(&file);
             *me.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
         });

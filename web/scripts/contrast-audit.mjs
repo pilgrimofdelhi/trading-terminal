@@ -142,6 +142,7 @@ const PANELS = [
   ['edgelab-today', { type: 'edgelab', tab: 'today' }],
   ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
+  ['edgelab-plans', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['financials', { type: 'financials' }],
@@ -181,6 +182,11 @@ function workspaceWith({ _doc, _signedIn, _prefs, ...panel }, theme) {
 const click = (sel, wait = 1200) => async (page) => {
   await page.locator(sel).first().click({ timeout: 4000 });
   await page.waitForTimeout(wait);
+};
+const unfold = async (page) => {
+  await page.locator('.el-fold').first().waitFor({ timeout: 8000 });
+  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+  await page.waitForTimeout(500);
 };
 const menuItem = (label) => async (page) => {
   await click('.tsb .layout-at .tsb-btn', 600)(page);
@@ -401,6 +407,9 @@ const SCENES = [
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
   // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
+  // The swing plans' results, every table unfolded; and the form of a mode with settings (the first has none).
+  ['edgelab-plans-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }, unfold],
+  ['edgelab-universe', '.el-run', { type: 'edgelab', tab: 'run' }, click('.el-modes button:nth-child(2)', 600)],
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
   ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
   // Holdings → Analytics' Export: what the file holds, over the panel.

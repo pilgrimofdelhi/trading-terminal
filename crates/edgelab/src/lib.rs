@@ -27,6 +27,7 @@ pub mod fundamentals;
 pub mod lists;
 pub mod matrix;
 pub mod momentum;
+pub mod plans;
 pub mod prepare;
 pub mod rsi_weeks;
 pub mod uptrends;

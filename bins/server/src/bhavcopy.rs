@@ -1305,6 +1305,36 @@ impl Bhavcopy {
         Ok(listing)
     }
 
+    /// The companies this history holds that no longer trade (delisted, merged away, long suspended), each with its
+    /// ticker and its days, adjusted as a listed one's are. Their bars are kept nowhere else: every day's file is
+    /// read twice, for a run that can wait (Edge Lab's swing plans). None once `cancel` is set.
+    pub fn gone(&self, cancel: &AtomicBool) -> Vec<(String, Vec<screens::Bar>)> {
+        let days = self.kept_days();
+        let mut chains = Chains { known: self.known_actions(), known_by_isin: self.exch == Exch::Bse, ..Chains::default() };
+        let mut bars: HashMap<usize, Vec<screens::Bar>> = HashMap::new();
+        for second in [false, true] {
+            let listed = if second { chains.listed(days.last().copied().unwrap_or(0), self.exch.suffix()) } else { HashMap::new() };
+            for &day in &days {
+                if cancel.load(Ordering::Relaxed) {
+                    return Vec::new();
+                }
+                let Ok(rows) = self.read_day(day) else { continue };
+                if second {
+                    for (key, bar) in chains.adjusted(day, &rows) {
+                        if !listed.contains_key(&key) && chains.chains[key].isin.starts_with("INE") {
+                            bars.entry(key).or_default().push(bar);
+                        }
+                    }
+                } else {
+                    chains.add_day(day, &rows);
+                }
+            }
+        }
+        let mut out: Vec<(usize, Vec<screens::Bar>)> = bars.into_iter().collect();
+        out.sort_unstable_by_key(|x| x.0);
+        out.into_iter().map(|(k, b)| (chains.chains[k].ticker.clone(), b)).collect()
+    }
+
     /// What the build made of the corporate actions, kept as `adjustments.json` for a look:
     /// each applied, each known one the prices did not show, and each large move nothing explains.
     fn report_adjustments(&self, report: &Adjustments) {
@@ -2633,6 +2663,11 @@ pub(crate) mod tests {
         b.bars.lock().unwrap().clear();
     }
 
+    /// The stocks built from what is kept.
+    pub(crate) fn build(b: &Bhavcopy) {
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+    }
+
     /// A day's file (a CSV's text) kept, nothing built.
     pub(crate) fn put_day(b: &Bhavcopy, day: i64, text: &str) {
         let path = b.day_path(day, "csv");
@@ -2735,6 +2770,30 @@ pub(crate) mod tests {
         let listed: HashSet<&str> = ["BIG", "BUSY", "ONCE", "QUIET"].into_iter().collect();
         // BUSY 50,000 a day, BIG 10,000, ONCE 150,000 over two sessions is 75,000; GONE is not listed.
         assert_eq!(by_turnover(&sessions, &listed), ["ONCE", "BUSY", "BIG", "QUIET"]);
+    }
+
+    #[test]
+    fn companies_that_stopped_trading_are_read_off_the_kept_days() {
+        let root = std::env::temp_dir().join(format!("stonky-gone-{}-{}", std::process::id(), now_ms()));
+        let b = Bhavcopy::open(&root, Exch::Nse, "2020-01-01").unwrap();
+        let day = days_from_civil(2020, 1, 1);
+        for i in 0..60 {
+            let mut rows = vec![("STAYS", "INE000A01011", 100.0, 100.0)];
+            // Split 1 for 2 on its tenth day; gone after the twentieth. A fund gone too.
+            if i < 20 {
+                rows.push(("LEFT", "INE000B01011", if i < 10 { 200.0 } else { 90.0 }, if i <= 10 { 200.0 / if i == 10 { 2.0 } else { 1.0 } } else { 90.0 }));
+                rows.push(("SOMEETF", "INF000C01011", 10.0, 10.0));
+            }
+            let (y, m, d) = civil_from_days(day + i);
+            let head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n";
+            let line = |(symbol, isin, close, prev): &(&str, &str, f64, f64)| format!("{symbol},EQ,{close},{close},{close},{close},{close},{prev},1000,1000,{d:02}-{}-{y},10,{isin},\n", MONTHS[m as usize - 1]);
+            keep_day(&b, day + i, &rows.iter().map(line).fold(head.to_string(), |a, l| a + &l));
+        }
+        let gone = b.gone(&AtomicBool::new(false));
+        assert_eq!(gone.iter().map(|g| (g.0.as_str(), g.1.len())).collect::<Vec<_>>(), [("LEFT", 20)]);
+        assert_eq!([gone[0].1[0].close, gone[0].1[19].close, gone[0].1[0].volume], [100.0, 90.0, 2000.0]);
+        assert!(b.gone(&AtomicBool::new(true)).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

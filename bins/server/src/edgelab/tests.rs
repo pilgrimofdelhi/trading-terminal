@@ -445,3 +445,195 @@ fn a_strongest_pair_s_names_today_are_the_strongest_of_its_list() {
     let names = |id: &str| today["pairs"].as_array().unwrap().iter().find(|p| p["pair"] == id).map(|p| p["names"].as_array().unwrap().len());
     assert_eq!((names("universe-top9~pdh.close"), names("universe~pdh.close")), (Some(9), Some(40)), "{today}");
 }
+
+/// A market as the server really holds it, not as a test would like it: NSE's own daily files (raw prices, splits by
+/// their previous close, a rename, funds, new listings, companies that left, halts) read by the Bhavcopy, and the
+/// broker's years before them, which begin before NIFTY's.
+fn real_shaped(dir: &Path, stocks: usize, days: usize, older: usize) -> Arc<EdgeLab> {
+    use crate::bhavcopy::{Bhavcopy, Exch};
+    use crate::dhan_daily::DhanDaily;
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let first = tradoor_core::time::days_from_civil(2018, 1, 1);
+    // Weekdays either side of the first file.
+    let weekday = |d: &i64| (d + 3).rem_euclid(7) < 5;
+    let mut dates: Vec<i64> = (1..).map(|i| first - i).filter(weekday).take(older).collect();
+    dates.reverse();
+    dates.extend((first..).filter(weekday).take(days));
+    let mut s = 0x1234_5678_9abc_def1u64;
+    let mut unit = move || {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        (s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let common: Vec<f64> = (0..dates.len()).map(|_| 0.0005 + (unit() - 0.5) * 0.02).collect();
+    let series = DataDir::new(dir.join("series"));
+    let dhan = DhanDaily::open(dir);
+    let paise = |v: f64| ((v * 100.0).round() / 100.0).max(0.05);
+    let mut files: Vec<String> = dates[older..].iter().map(|_| "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n".to_string()).collect();
+    // NIFTY from its own first day, a third into the broker's years; one day of it with no open.
+    let mut px = 2_000.0;
+    let nifty: Vec<(i64, [f64; 4], f64)> = dates.iter().zip(&common).enumerate().map(|(i, (d, r))| {
+        let open = px;
+        px *= 1.0 + r;
+        (d * DAY, [if i == older + 30 { 0.0 } else { open }, open.max(px), open.min(px), px], 0.0)
+    }).collect();
+    series.merge_write(&MarketRef::new(Venue::Index, NIFTY).unwrap(), Interval::D1, &crate::bhavcopy::ticks_of(&nifty[older..]).unwrap(), now_ms()).unwrap();
+    let candle = |r: &(i64, [f64; 4], f64)| Candle { open_time: r.0, open: r.1[0], high: r.1[1], low: r.1[2], close: r.1[3], volume: r.2, ..Default::default() };
+    dhan.write(NIFTY, &nifty[older / 3..(older + 30).min(nifty.len())].iter().map(candle).collect::<Vec<_>>()).unwrap();
+    for k in 0..stocks {
+        let kind = k % 20;
+        // Listed later, or gone early (one in ten each).
+        let from = if kind < 2 { older + (unit() * days as f64 * 0.6) as usize } else if older > 0 { (unit() * older as f64 * 0.5) as usize } else { 0 };
+        let to = if kind == 2 || kind == 3 { older + (days as f64 * (0.4 + 0.5 * unit())) as usize } else { dates.len() };
+        let split = (kind == 4).then(|| older + (days as f64 * (0.3 + 0.6 * unit())) as usize);
+        let traded = 10f64.powf(6.5 + unit() * 3.5);
+        let (mut px, mut up, mut rest) = (50.0 + unit() * 900.0, unit() > 0.5, (unit() * 300.0) as usize);
+        let mut old: Vec<Candle> = Vec::new();
+        for i in from..to {
+            if rest == 0 {
+                (up, rest) = (!up, 100 + (unit() * 300.0) as usize);
+            }
+            rest -= 1;
+            let mut prev = paise(px);
+            if split == Some(i) {
+                px /= 5.0;
+                prev = paise(px);
+            }
+            let open = px * (1.0 + (unit() - 0.5) * 0.01);
+            px = (px * (1.0 + common[i] + if up { 0.0012 } else { -0.0012 } + (unit() - 0.5) * 0.05)).max(1.0);
+            // Away for two months.
+            if kind == 5 && (older + days / 2..older + days / 2 + 40).contains(&i) {
+                continue;
+            }
+            let (open, close) = (paise(open), paise(px));
+            let locked = unit() < 0.004;
+            let (open, high, low) = if locked { (close, close, close) } else { (open, paise(open.max(close) * 1.01), paise(open.min(close) * 0.99)) };
+            let volume = (traded / close * (0.5 + unit())).round();
+            // The broker's prices are of today: every split since already in them.
+            if i < older + 40 {
+                let f = if split.is_some() { 0.2 } else { 1.0 };
+                old.push(Candle { open_time: dates[i] * DAY, open: open * f, high: high * f, low: low * f, close: close * f, volume, ..Default::default() });
+            }
+            if i >= older {
+                let (y, m, d) = tradoor_core::time::civil_from_days(dates[i]);
+                let isin = if kind == 6 { format!("INF{k:06}1011") } else { format!("INE{k:06}1011") };
+                let name = if kind == 7 && i < older + days / 2 { format!("OLD{k}") } else { format!("CO{k}") };
+                use std::fmt::Write;
+                let _ = writeln!(files[i - older], "{name},EQ,{open},{high},{low},{close},{close},{prev},{volume},{},{d:02}-{}-{y},100,{isin},", close * volume, MONTHS[m as usize - 1]);
+            }
+        }
+        // As the broker does, nothing for a company that has left.
+        if older > 0 && to == dates.len() {
+            let _ = dhan.write(&format!("CO{k}_NS"), &old);
+        }
+    }
+    let nse = Arc::new(Bhavcopy::open(dir, Exch::Nse, "2018-01-01").unwrap());
+    for (d, text) in dates[older..].iter().zip(&files) {
+        crate::bhavcopy::tests::put_day(&nse, *d, text);
+    }
+    crate::bhavcopy::tests::build(&nse);
+    let (a, b, c, root) = (nse.clone(), nse.clone(), nse.clone(), dir.to_path_buf());
+    let day_bar = |c: &Candle| DayBar { day: c.open_time.div_euclid(DAY), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume };
+    let companies = Arc::new(Companies {
+        listed: Box::new(move || a.symbols().into_iter().filter(|s| s.2.starts_with("INE")).map(|s| s.0).collect()),
+        gone: Box::new(move |cancel| b.gone(cancel).into_iter().map(|(t, b)| (t, b.into_iter().map(|b| DayBar { day: b.day, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }).collect())).collect()),
+        joined: Box::new(move |symbol| {
+            if symbol == NIFTY {
+                let series = DataDir::new(root.join("series"));
+                let own = series.read_range(&MarketRef::new(Venue::Index, NIFTY).unwrap(), Interval::D1, 0, i64::MAX / 4).unwrap().unwrap();
+                return crate::dhan_daily::joined_days(&own, &dhan.read(NIFTY), |_| None).unwrap_or(own).to_candles().iter().map(day_bar).collect();
+            }
+            c.bars_joined(symbol, Interval::D1, None, None, usize::MAX, &dhan).iter().map(day_bar).collect()
+        }),
+    });
+    let (intraday, data) = (Intraday::open(dir), dir.to_path_buf());
+    let source: Sources = Arc::new(move || {
+        let listing: Listing = Arc::new(HashMap::new);
+        Arc::new(ServerSource::new(&data, intraday.clone(), &listing, Arc::new(|_: &str| Daily::default())).with_companies(companies.clone())) as Arc<dyn DataSource>
+    });
+    EdgeLab::open(dir, source, Arc::new(RunConfig::default)).unpaused()
+}
+
+fn finished(lab: &Arc<EdgeLab>, id: &str) -> Value {
+    for _ in 0..60_000 {
+        let v = lab.get(id).unwrap();
+        if v["status"] != "running" {
+            return v;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("still running")
+}
+
+/// Every key in a JSON value by its path, a list's items as one.
+fn keys(v: &Value, at: String, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::Object(m) => m.iter().for_each(|(k, v)| {
+            let at = format!("{at}.{k}");
+            out.insert(at.clone());
+            keys(v, at, out);
+        }),
+        Value::Array(l) => l.iter().for_each(|v| keys(v, format!("{at}[]"), out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn swing_plans_on_the_files_as_the_server_keeps_them() {
+    let dir = temp_dir("plans");
+    let _gone = Gone(dir.clone());
+    let lab = real_shaped(&dir, 100, 1_000, 1_100);
+    let cfg = RunConfig { mode: Mode::Plans, ..RunConfig::default() };
+    let id = lab.start(cfg.clone()).unwrap();
+    let v = finished(&lab, &id);
+    assert_eq!(v["status"], "done", "{}", v["error"]);
+    let p = &v["result"]["plans"];
+    // One in twenty is a fund; two in twenty have left, and are read with the rest.
+    assert_eq!((p["stocks"].as_u64(), p["gone"].as_u64()), (Some(95), Some(10)));
+    assert_eq!((p["from"].as_str(), p["sessions"].as_u64()), (Some("2018-01-01"), Some(1_000)));
+    assert!(p["entries"].as_array().unwrap().iter().any(|e| e["gone"].as_u64() > Some(0)), "bought before it left");
+    assert_eq!(p["accounts"].as_array().unwrap().len(), 3, "{}", p["choice"]);
+    assert!(p["earlier"]["entries"][0]["n"].as_u64() > Some(0), "{}", p["earlier"]);
+    assert!(p["earlier"]["to"].as_str() < Some("2018-01-01"));
+    // The page's mock has the shape sent here: every key of either is the other's.
+    let mock: Value = serde_json::from_str(include_str!("../../../../web/scripts/mock-plans.json")).unwrap();
+    let (mut ours, mut theirs) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    keys(&v, String::new(), &mut ours);
+    keys(&mock, String::new(), &mut theirs);
+    assert_eq!(ours.symmetric_difference(&theirs).collect::<Vec<_>>(), Vec::<&String>::new());
+    // The same days again: the answer there is. Another account: worked out anew.
+    assert_eq!(lab.start(cfg.clone()).unwrap(), id);
+    let mut other = cfg;
+    other.plans.risk_pct = 2.0;
+    let again = lab.start(other).unwrap();
+    assert_ne!(again, id);
+    assert!(lab.cancel(&again));
+    assert_eq!(finished(&lab, &again)["status"], "cancelled");
+}
+
+/// How long the whole market takes from its files, and its answer for the page: `PLANS_JSON=/some/file cargo test --release
+/// -p tradoor-server time_the_swing_plans -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn time_the_swing_plans() {
+    for older in [0, 4_000] {
+        let dir = temp_dir("plans-time");
+        let _gone = Gone(dir.clone());
+        let lab = real_shaped(&dir, 2_300, 2_000, older);
+        let started = std::time::Instant::now();
+        (lab.source)().gone(&AtomicBool::new(false));
+        let left = started.elapsed();
+        // The most memory from here on: making the market took its own.
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
+        let started = std::time::Instant::now();
+        let id = lab.start(RunConfig { mode: Mode::Plans, ..RunConfig::default() }).unwrap();
+        let v = finished(&lab, &id);
+        assert_eq!(v["status"], "done", "{}", v["error"]);
+        let peak = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default().to_string();
+        println!("2,300 stocks x {} days: {:?}, of it {left:?} reading those that left; {peak}; {} bytes", 2_000 + older, started.elapsed(), v.to_string().len());
+        if let Ok(path) = std::env::var("PLANS_JSON") {
+            std::fs::write(path, v.to_string()).unwrap();
+        }
+    }
+}

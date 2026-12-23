@@ -112,6 +112,10 @@
  *
  * - Favourites bar: over a chart; gone while a section is open or a tab with no chart is shown, and back after.
  *
+ * - Swing plans: Edge Lab from the bar's More menu, opened on its one button: no settings asked, one post, the progress in
+ *   words, Stop; done, the answer first and the tables folded, each unfolded and read against the run's own figures; the
+ *   file saved; a run the server had already done opened at once; a failure said (--plans-shot DIR).
+ *
  * - Exit test: Holdings → Analytics → Exit test: asked for only when opened, his rules' figures against the mock's own
  *   positions, both readings, a rule's positions, the verdicts in words; the weekly RSI table over each span, an episode
  *   opened on a weekly chart; the ways to build a position on both sets of days, how long uptrends last by both of its
@@ -144,6 +148,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
+import { MOCK_PLANS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
@@ -623,12 +628,15 @@ async function edgeLab(browser) {
     }
     return null;
   });
+  await page.locator('.el-modes button', { hasText: 'Whole universe' }).click();
   const run = page.locator('.el-run .el-btn.primary');
   await run.waitFor({ timeout: 6000 });
   await run.click();
   await run.click({ force: true }).catch(() => undefined);
   await page.waitForTimeout(1200);
   check('edge lab: a double click starts one run', (sent['/api/edgelab/runs'] ?? []).length === 1, `${(sent['/api/edgelab/runs'] ?? []).length} posts`);
+  // The run came back done at once: its results opened.
+  await page.locator('.el-tabs button', { hasText: 'Run' }).click();
   const x = page.locator('.el-run .el-x').first();
   await x.click();
   await page.waitForTimeout(300);
@@ -641,6 +649,83 @@ async function edgeLab(browser) {
   await context.close();
 }
 
+
+/** Edge Lab's swing plans, from the bar's More menu to the saved file, on the server's own answer (mock-plans.json). */
+async function swingPlans(browser) {
+  const dir = args.includes('--plans-shot') ? args[args.indexOf('--plans-shot') + 1] : null;
+  const ID = MOCK_PLANS.id;
+  const plans = MOCK_PLANS.result.plans;
+  let state = 'none';
+  const posts = [];
+  const { context, page, errors } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/runs**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST' && url.endsWith('/cancel')) return (state = 'cancelled'), json({});
+      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = state === 'done' ? 'done' : 'running'), json({ id: ID }, 202);
+      const { result, config, ...meta } = MOCK_PLANS;
+      const now = { ...meta, status: state, error: state === 'failed' ? 'the server log names the place' : null };
+      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
+      return json(state === 'done' ? MOCK_PLANS : { ...now, config, result: null, progress: { phase: 'exits', done: 460, total: 2300, day: null, trades: 0 } });
+    });
+  });
+  await page.locator('.tsb .layout-at .tsb-btn').click();
+  await page.locator('.tsb-menu button', { hasText: 'Edge Lab' }).click();
+  const go = page.locator('.sp-go');
+  await go.waitFor({ timeout: 8000 });
+  check('swing plans: More opens Edge Lab on its one button', (await go.textContent()) === 'Run the whole-market test' && (await page.locator('.el-modes button').first().getAttribute('aria-checked')) === 'true' && (await page.locator('.el-run input:visible').count()) === 0);
+  if (dir) await page.screenshot({ path: `${dir}/run.png` });
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  check('swing plans: one post, nothing to set', posts.length === 1 && JSON.stringify(posts[0]) === '{"mode":"plans","plans":{"capital":1000000,"riskPct":1}}', JSON.stringify(posts));
+  check('swing plans: its progress in words', (await page.locator('.el-progress').innerText()).includes('Trying the exits: 460 of 2300 stocks') && (await page.locator('.el-progress').getAttribute('aria-valuenow')) === '46');
+  await page.locator('.sp-run .el-btn', { hasText: 'Stop' }).click();
+  await go.waitFor({ timeout: 6000 });
+  check('swing plans: stopped, and it can be run again', state === 'cancelled');
+  state = 'failed';
+  await page.waitForTimeout(100);
+  state = 'none';
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  state = 'done';
+  await page.waitForSelector('.sp-first', { timeout: 8000 });
+  check('swing plans: done, the answer opens by itself', /^One plan held up: buy a new uptrend, all on day one, and sell under the 50-day average/.test(await page.locator('.sp-first').innerText()) && (await page.locator('.sp-said li').count()) === 5);
+  const hints = await page.locator('.sp-hints li').allInnerTexts();
+  check('swing plans: at most four suggestions, each with a figure', hints.length > 0 && hints.length <= 4 && hints.every((h) => /\d/.test(h)), hints.join(' | '));
+  check('swing plans: the tables are folded', (await page.locator('.el-fold').count()) === 8 && (await page.locator('.el-fold[open]').count()) === 0);
+  if (dir) await page.screenshot({ path: `${dir}/answer.png` });
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const signed = (v) => `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`;
+  for (const f of await page.locator('.el-fold > summary').all()) await f.click();
+  let t = await rows('.sp > details:first-of-type .sp-entries');
+  check('swing plans: the entries over six months, against random stocks', t.length === 5 && t.every((r, i) => r[1] === String(plans.entries[i].spans[1].n) && r[2] === `${signed(plans.entries[i].spans[1].ret)}%`) && t[4][7] === '–', t.map((r) => r.join(' ')).join(' | '));
+  await page.locator('.el-fold').first().locator('button', { hasText: '12 months' }).click();
+  t = await rows('.sp > details:first-of-type .sp-entries');
+  check('swing plans: and over twelve', t[0][1] === String(plans.entries[0].spans[2].n));
+  t = await rows('.sp-exits');
+  const step = (l, id) => l.find((s) => s.entry === id).rows;
+  check('swing plans: fourteen exits after the entry chosen', t.length === 14 && t.every((r, i) => r[6] === signed(step(plans.exits, plans.choice.entry)[i].aYear)), t.map((r) => `${r[0]} ${r[6]}`).join(' | '));
+  await page.locator('.el-fold', { has: page.locator('.sp-exits') }).locator('select').selectOption('doubled');
+  t = await rows('.sp-exits');
+  check('swing plans: and after another', t.every((r, i) => r[1] === String(step(plans.exits, 'doubled')[i].n)));
+  check('swing plans: buying back, building, the choice', (await rows('.sp-backs')).length === 8 && (await rows('.sp-builds')).length === 5 && (await rows('.sp-choice')).length === 3 && (await rows('.sp-checked')).length === 2);
+  t = await rows('.sp-accounts');
+  const later = t.map((r) => r[1]);
+  await page.locator('.el-fold button', { hasText: 'All years' }).click();
+  t = await rows('.sp-accounts');
+  check('swing plans: the accounts beside the index, later years first', t.length === 4 && later[0] === `${signed(plans.accounts[0].later.aYear)}%` && t[0][1] === `${signed(plans.accounts[0].whole.aYear)}%` && t[3][0] === 'NIFTY 50', later.join(' '));
+  if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('swing plans: the file, with the answer and every table', file.suggestedFilename() === `stonky-swing-plans-${plans.to}.md` && ['entries', 'exits', 'buying_back', 'building', 'choice', 'accounts', 'years'].every((n) => text.includes(`csv ${n}\n`)) && text.includes('One plan held up'), `${file.suggestedFilename()} ${text.length}`);
+  // Again, on the same day's prices: the server answers with the run it has, and it opens at once.
+  await page.locator('.el-tabs button', { hasText: 'Run' }).click();
+  await go.click();
+  await page.waitForSelector('.sp-first', { timeout: 6000 });
+  check('swing plans: the same day again is the same answer, at once', posts.length === 3);
+  check('swing plans: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
 
 /** A layout of `panels` side by side, each its own group; the first is `p0`. */
 const layout = (...panels) => ({
@@ -5260,7 +5345,7 @@ async function realisedGains(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
