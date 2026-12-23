@@ -1,5 +1,6 @@
 /** Trades grouped and figured by hand. Invented trades only. Run with `deno task test`. */
-import { ENOUGH, figuresOf, findingsOf, gapOf, groupBy, inPeriod, isWorth, likelyMean, marketFinder, monthsBefore, monthsOf, pick, readContext, roundsOf, runningOf, SETUP_RULES, SPLITS, spreadOf, stockKeys, wilson, type Context, type Entry, type Round } from './trade-analytics.ts';
+import { ENOUGH, figuresOf, findingsOf, gapOf, groupBy, inPeriod, isWorth, likelyMean, marketFinder, monthsBefore, monthsOf, pick, roundsOf, runningOf, SETUP_RULES, SPLITS, spreadOf, wilson, type Round } from './trade-analytics.ts';
+import { readContext, stockKeys, type Context, type Entry } from './trade-context.ts';
 import { analyse, type Trade } from './tradebook.ts';
 import { Isins } from './trade-marks.ts';
 
@@ -38,11 +39,56 @@ Deno.test('bought more and sold in parts is one trade, from flat to flat', () =>
   eq(closedOf([...list, t('2026-03-02', 'B', 10, 60), t('2026-03-03', 'S', 10, 61)]).map((x) => x.net), [1150, 10]);
 });
 
-Deno.test('an open remainder is no closed trade', () => {
+Deno.test('what was sold of a position still open is a trade so far, the shares left none', () => {
   // 100 at 10 and 100 at 12; 150 sold at 15: booked 100×5 + 50×3; 50 left at 12.
   const r = roundsOf([t('2026-01-05', 'B', 100, 10), t('2026-01-06', 'B', 100, 12), t('2026-02-02', 'S', 150, 15)], null);
-  eq([r.closed.length, r.unknown.length], [0, 0]);
+  eq(r.closed.map((x) => [x.cost, x.got, x.net, x.entry, x.exit, x.days, x.partial]), [[1600, 2250, 650, '2026-01-05', '2026-02-02', 28, { sold: 150, of: 200 }]]);
+  eq([r.unknown.length, figuresOf(r.closed).partial], [0, 1]);
   eq(r.open, [{ key: KEY, symbol: 'AAA', entry: '2026-01-05', qty: 50, cost: 600, booked: 650 }]);
+});
+
+Deno.test('80% sold, then the rest: a part, then one full trade in its place', () => {
+  // 100 at 50; 80 at 75: +2,000 on 4,000. The last 20 at 40: +1,800 on 5,000.
+  const most = [t('2026-01-05', 'B', 100, 50), t('2026-02-02', 'S', 80, 75)];
+  const [part, ...none] = closedOf(most);
+  eq([none.length, part!.net, part!.pct, part!.partial], [0, 2000, 50, { sold: 80, of: 100 }]);
+  const [full, ...more] = closedOf([...most, t('2026-03-02', 'S', 20, 40)]);
+  eq([more.length, full!.net, full!.pct, full!.exit, full!.partial ?? null], [0, 1800, 36, '2026-03-02', null]);
+  // Two part sales are one trade so far, ended by the latest: 40×25 and 40×(−5).
+  const two = closedOf([t('2026-01-05', 'B', 100, 50), t('2026-02-02', 'S', 40, 75), t('2026-02-09', 'S', 40, 45)]);
+  eq(two.map((x) => [x.net, x.exit, x.partial!.sold]), [[800, '2026-02-09', 80]]);
+  // And one at a loss is a loss: 50 of 100 at 40.
+  const f = figuresOf(closedOf([t('2026-01-05', 'B', 100, 50), t('2026-02-02', 'S', 50, 40)]));
+  eq([f.losses, f.net, f.avgLossPct], [1, -500, -20]);
+});
+
+Deno.test('a part sold carries its share of the charges', () => {
+  // 100 at 50, ₹30 to buy; 80 sold, ₹20 to sell: 20 + 30 × 80%.
+  const days = { '2026-01-05': { charges: [0, 30, 0] as [number, number, number] }, '2026-02-02': { charges: [0, 0, 20] as [number, number, number] } };
+  const [r] = closedOf([t('2026-01-05', 'B', 100, 50), t('2026-02-02', 'S', 80, 75)], ctx([], days));
+  eq([r!.charges, r!.net], [44, 1956]);
+});
+
+Deno.test('a part sold on either side of a split, or before a demerger', () => {
+  // 10 at 1,000, 4 sold at 1,100; 1 for 5; 20 of the 30 left sold at 210. Cost 4,000 + 4,000, got 4,400 + 4,200.
+  const r = roundsOf([t('2026-01-05', 'B', 10, 1000), t('2026-01-12', 'S', 4, 1100), t('2026-03-02', 'S', 20, 210)], ctx([['2026-02-10', 0.2, 'split']]));
+  eq(r.closed.map((x) => [x.cost, x.got, x.net, x.split, x.partial]), [[8000, 8600, 600, true, { sold: 40, of: 50 }]]);
+  eq(r.open.map((o) => [o.qty, o.cost, o.booked]), [[10, 2000, 600]]);
+  // A 1:1 bonus, then half sold: 10 of the 20 at 60 against half of 1,000. Its economic result: +100.
+  const b = roundsOf([t('2026-01-05', 'B', 10, 100), t('2026-03-02', 'S', 10, 60)], ctx([['2026-02-10', 0.5, 'bonus']]));
+  eq([b.closed.map((x) => [x.cost, x.net]), b.open[0]!.cost], [[[500, 100]], 500]);
+  // What was sold before a demerger is in no doubt; what was sold after it is.
+  const parted = (exit: string) => {
+    const x = roundsOf([t('2026-01-05', 'B', 10, 1000), t(exit, 'S', 8, 900)], ctx([['2026-02-10', 0.6, 'other']]));
+    return [x.closed.length, x.doubted.map((d) => [d.doubt, !!d.partial])];
+  };
+  eq(parted('2026-02-02'), [1, []]);
+  eq(parted('2026-03-02'), [0, [['action', true]]]);
+  // With no prices here, a part sold at half its cost may be a split too; and a part of money parked is parked.
+  eq(roundsOf([t('2026-01-05', 'B', 10, 1000), t('2026-02-02', 'S', 8, 500)], null).doubted.map((d) => d.doubt), ['unknown']);
+  const liquid = { symbol: 'LIQUIDBEES', isin: 'INF732E01037' };
+  const p = roundsOf([t('2026-01-05', 'B', 10, 1000, liquid), t('2026-02-02', 'S', 8, 1000, liquid)], null);
+  eq([p.closed.length, p.parked.length], [0, 1]);
 });
 
 Deno.test('shares sold but never bought here are left out and counted', () => {

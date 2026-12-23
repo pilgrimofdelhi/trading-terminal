@@ -1129,12 +1129,34 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .gn-row.active { background: var(--surface-3); }
 .gn-row .r, .gn-lot .r, .rc-row .r { text-align: right; }
 .gn-sub { margin-top: 6px; padding: 4px 10px; font-size: .625rem; color: var(--muted); background: var(--surface-2); }
-.gn-sub.warn { color: var(--warn); }
-.gn-lot { display: grid; grid-template-columns: minmax(80px, 1fr) 70px 54px 150px 150px 92px; white-space: nowrap; gap: 0 8px; align-items: center; padding: 2px 10px; font-size: .6875rem; color: var(--muted); cursor: pointer; }
+.gn-sub.warn { color: var(--warn-ink); }
+.gn-lot { display: grid; grid-template-columns: minmax(80px, 1fr) 74px 54px 150px 150px 92px; white-space: nowrap; gap: 0 8px; align-items: center; padding: 2px 10px; font-size: .6875rem; color: var(--muted); cursor: pointer; }
 .gn-lot:hover { background: var(--raise); }
 .gn-lot .name, .rc-row .name { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
 .gn-kind.long { color: var(--bull); }
 .gn-kind.intraday { color: var(--warn); }
+/* In a narrow panel each on two lines, so what a sale made is seen without scrolling. */
+@container (max-width: 640px) {
+  .gn-lot { grid-template: 'name qty gain' auto 'kind bought sold' auto / minmax(72px, 1fr) minmax(0, 2fr) minmax(0, 2fr); padding-block: 4px; border-bottom: 1px solid var(--grid); }
+  .gn-lot > :nth-child(1) { grid-area: name; }
+  .gn-lot > :nth-child(2) { grid-area: kind; }
+  .gn-lot > :nth-child(3) { grid-area: qty; }
+  .gn-lot > :nth-child(4) { grid-area: bought; font-size: .625rem; white-space: normal; }
+  .gn-lot > :nth-child(5) { grid-area: sold; font-size: .625rem; white-space: normal; }
+  .gn-lot > :nth-child(6) { grid-area: gain; }
+}
+.gn-about { white-space: normal; }
+.gn-tog { width: 16px; margin-right: 2px; padding: 0; color: var(--muted); font: inherit; background: none; border: 0; cursor: pointer; }
+.gn-tog:hover { color: var(--text); }
+.gn-part { background: var(--surface-2); }
+.gn-part .name { padding-left: 18px; }
+.gn-mark { margin-left: 5px; padding: 0 5px; color: var(--muted); font-size: .5625rem; font-style: normal; background: var(--surface-3); border-radius: 8px; }
+p.gn-sub { margin: 0; line-height: 1.45; white-space: normal; }
+.gn-sub .tb, .tb-upto .tb { color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+.tb-upto { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 6px 10px 0; font-size: .6875rem; line-height: 1.5; }
+.tb-upto b { color: var(--text); font-weight: 600; }
+.tb-upto .warn { color: var(--warn-ink); }
+.ta .tb-upto { padding: 0; }
 .rc-row { display: grid; grid-template-columns: minmax(80px, 1fr) 66px 70px 72px minmax(0, 3fr); gap: 0 8px; align-items: center; padding: 2px 10px; font-size: .6875rem; color: var(--muted); }
 .rc-row.off { box-shadow: inset 2px 0 var(--warn); }
 .rc-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,7 +1,7 @@
 /**
  * An invented tradebook and what the server would say of its charts, for Holdings → Analytics: every stock, price and
  * trade here is made up. Three years of swing trades whose breakouts do better than the rest and whose extended buys do
- * worse, a few intraday ones, and one of each thing the figures leave out or adjust: a split, a demerger, a sale never
+ * worse, a few intraday ones, and one of each thing the figures leave out or adjust: a split, a bonus, a demerger, a sale never
  * bought, money parked in a liquid fund, positions still open.
  */
 
@@ -15,6 +15,7 @@ const STOCKS = [
   ['MALABARFIN', 'Financial Services'], ['TEESTACHEM', 'Chemicals'], ['GODAWIRE', 'Capital Goods'], ['SARASRAIL', 'Construction'],
 ].map(([symbol, sector], i) => ({ symbol, sector, isin: `INE9${String(10 + i)}Z01019` }));
 const SPLIT = { symbol: 'HALFWAY', sector: 'Chemicals', isin: 'INE970Z01017', after: 'INE970Z01025' };
+const BONUS = { symbol: 'BONUSCO', sector: 'Healthcare', isin: 'INE974Z01019' };
 const PARTED = { symbol: 'PARTEDCO', sector: 'Power', isin: 'INE971Z01015' };
 
 // How often an entry of each kind wins, and how many of ten entries are of it.
@@ -75,6 +76,14 @@ function build() {
   stock(SPLIT, { events: [['2025-01-22', 0.2, 'split']] });
   day(SPLIT, '2025-01-06', [0, 48, 0], chart('breakout', 1));
   day(SPLIT, '2025-02-12', [0, 0, 59.9]);
+  // 100 at 200 in two buys, a 1:1 bonus, 100 of the 200 sold at 130.
+  add(BONUS.symbol, BONUS.isin, '2025-09-01', '10:00:00', true, 60, 200);
+  add(BONUS.symbol, BONUS.isin, '2025-09-02', '10:00:00', true, 40, 200);
+  add(BONUS.symbol, BONUS.isin, '2025-11-03', '10:00:00', false, 100, 130);
+  stock(BONUS, { events: [['2025-10-06', 0.5, 'bonus']] });
+  day(BONUS, '2025-09-01', [0, 14.4, 0], chart('breakout', 1));
+  day(BONUS, '2025-09-02', [0, 9.6, 0], chart('breakout', 1));
+  day(BONUS, '2025-11-03', [0, 0, 30]);
   // Parted from half its business while held.
   add(PARTED.symbol, PARTED.isin, '2025-06-02', '10:00:00', true, 50, 800);
   add(PARTED.symbol, PARTED.isin, '2025-07-21', '10:00:00', false, 50, 470);

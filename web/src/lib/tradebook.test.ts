@@ -1,5 +1,7 @@
 import { assert, assertAlmostEquals, assertEquals, assertStringIncludes, assertThrows } from 'jsr:@std/assert@1';
-import { analyse, flowsOf, fyOf, isLong, mergeTrades, parseTradebook, readTradebook, xirr } from './tradebook.ts';
+import type { Context } from './trade-context.ts';
+import { closedSince } from './tradebook-upto.ts';
+import { analyse, flowsOf, fyOf, isLong, mergeTrades, parseTradebook, readTradebook, salesOf, type Trade, xirr } from './tradebook.ts';
 
 const HEAD = 'symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time\n';
 const row = (s: string, isin: string, d: string, side: string, q: number, p: number, id: number) => `${s},${isin},${d},NSE,EQ,EQ,${side},false,${q},${p},${id},1,${d}T10:00:${String(id % 60).padStart(2, '0')}`;
@@ -32,11 +34,11 @@ Deno.test('days net to intraday, the rest matches first in, first out, a rename 
   const book = analyse(parseTradebook(CSV));
   const kotak = book.closed.find((c) => c.symbol === 'KOTAKBANK')!;
   assertEquals([kotak.kind, kotak.qty, kotak.gain], ['intraday', 100, 1000]);
-  const adani = book.closed.find((c) => c.key === 'INE931S01010')!;
+  const adani = book.closed.find((c) => c.key === 'INE931S01')!;
   assertEquals([adani.symbol, adani.kind, adani.gain], ['ADANIENSOL', 'long', 31 * -1100]);
   const mac = book.closed.filter((c) => c.symbol === 'MACPOWER');
   assertEquals(mac.map((c) => [c.kind, c.qty, c.buyPrice]), [['short', 10, 1000], ['short', 2, 1200]], 'the row without an ISIN joins its stock');
-  assertEquals(book.open.get('INE155Z01011')!.qty, 8);
+  assertEquals(book.open.get('INE155Z01')!.qty, 8);
   assertEquals(book.unmatched.map((u) => [u.symbol, u.qty]), [['JYOTI-RE1', 2906]]);
   const fy25 = book.years.find((y) => y.fy === 'FY2025-26')!;
   assertEquals(Math.round(fy25.short), 10 * 500 + 2 * 300);
@@ -121,4 +123,82 @@ Deno.test('two rows of a file under the same ids at different prices are both ke
   const file = [a!, { ...a!, price: a!.price + 1 }];
   const once = mergeTrades([], file);
   assertEquals([once.length, mergeTrades(once, file).length], [2, 2]);
+});
+
+// ---------------------------------------------------------------- splits and bonuses
+
+const KEY = 'INE111A01';
+const t = (date: string, side: 'B' | 'S', qty: number, price: number, isin = 'INE111A01017'): Trade => ({ symbol: 'AAA', isin, date, time: date, exchange: 'NSE', buy: side === 'B', qty, price, id: `${date}${side}` });
+const told = (...events: Context['stocks'][string]['events']): Context => ({ left: 0, stocks: { [KEY]: { market: 'index:AAA_NS', events, days: {} } } });
+const gain = (b: ReturnType<typeof analyse>) => b.closed.reduce((a, c) => a + c.gain, 0);
+const lotsOf = (b: ReturnType<typeof analyse>) => b.closed.map((c) => [c.kind, c.qty, c.buyPrice, c.gain, c.bonus ?? false, c.split ?? false]);
+
+Deno.test('a split multiplies the lots and divides their price, under its new ISIN too', () => {
+  // 10 at 1,000, 1 for 5, 50 at 210.
+  const list = [t('2026-01-05', 'B', 10, 1000), t('2026-03-02', 'S', 50, 210, 'INE111A01025')];
+  const b = analyse(list, told(['2026-02-10', 0.2, 'split']));
+  assertEquals([lotsOf(b), b.unmatched.length, b.open.size], [[['short', 50, 200, 500, false, true]], 0, 0]);
+  // No context: the false loss the page warns of, and 40 shares of no cost.
+  const bare = analyse(list);
+  assertEquals([gain(bare), bare.unmatched.map((u) => u.qty), bare.unchecked], [-7900, [40], 0]);
+  // A stock the server has no prices of is counted.
+  assertEquals(analyse(list, { left: 0, stocks: {} }).unchecked, 1);
+  // Still held: today's shares, the same cost, and XIRR at today's price. 10,000 worth 50 × 220 a year on: 10%.
+  const held = analyse([t('2025-01-05', 'B', 10, 1000)], told(['2025-02-10', 0.2, 'split']));
+  assertEquals([held.open.get(KEY)!.qty, held.open.get(KEY)!.cost, held.open.get(KEY)!.lots[0]!.date], [50, 10_000, '2025-01-05']);
+  assertAlmostEquals(xirr(flowsOf(held, () => 220, '2026-01-05'))!, 10, 1e-6);
+});
+
+Deno.test('bonus shares are a lot at no cost from the ex-date, long-term by their own day', () => {
+  const buy = t('2025-01-06', 'B', 100, 200);
+  const bonus = told(['2025-10-06', 0.5, 'bonus']);
+  // Half sold: the lot bought, at all it cost. 100 × (130 − 200), held over a year or not.
+  const half = analyse([buy, t('2026-02-02', 'S', 100, 130)], bonus);
+  assertEquals([lotsOf(half), half.open.get(KEY)!.lots], [[['long', 100, 200, -7000, false, false]], [{ date: '2025-10-06', qty: 100, price: 0, bonus: true }]]);
+  // The rest within a year of the bonus is short-term, though the first shares were bought over a year before.
+  const all = analyse([buy, t('2026-02-02', 'S', 100, 130), t('2026-03-02', 'S', 100, 140)], bonus);
+  assertEquals(lotsOf(all).at(-1), ['short', 100, 0, 14_000, true, false]);
+  assertEquals([gain(all), all.open.size], [13_000 + 14_000 - 20_000, 0], 'sales less purchases');
+  // A split in place of it: half sold is half the cost.
+  assertEquals(gain(analyse([buy, t('2026-02-02', 'S', 100, 130)], told(['2025-10-06', 0.5, 'split']))), 3000);
+});
+
+Deno.test('a part of a share paid out in cash is no lot, and its cost is not lost', () => {
+  // A 1:2 bonus on 5: 2 more, not 2.5. 7 sold.
+  const b = analyse([t('2026-01-05', 'B', 5, 300), t('2026-03-02', 'S', 7, 220)], told(['2026-02-10', 2 / 3, 'bonus']));
+  assertEquals([Math.round(gain(b)), b.open.size, b.unmatched.length], [40, 0, 0]);
+  // Two lots of 3 and 4 made 1 for 2 (a consolidation): 3 shares at all that was paid, 700.
+  const c = analyse([t('2026-01-05', 'B', 3, 100), t('2026-01-06', 'B', 4, 100), t('2026-03-02', 'S', 3, 250)], told(['2026-02-10', 2, 'split']));
+  assertEquals([c.open.size, c.unmatched.length], [0, 0]);
+  assertAlmostEquals(gain(c), 50, 1e-9);
+});
+
+Deno.test('sales less purchases, whatever splits and bonuses came between', () => {
+  // 7 at 900 and 5 at 1,000; a 1:1 bonus; 6 sold; 1 for 10; 180 sold.
+  const list = [t('2025-01-06', 'B', 7, 900), t('2025-02-03', 'B', 5, 1000), t('2025-04-01', 'S', 6, 520), t('2025-06-02', 'S', 180, 61)];
+  const b = analyse(list, told(['2025-03-03', 0.5, 'bonus'], ['2025-05-05', 0.1, 'split']));
+  assertAlmostEquals(gain(b), 6 * 520 + 180 * 61 - 7 * 900 - 5 * 1000, 1e-6);
+  assertEquals([b.open.size, b.unmatched.length], [0, 0]);
+});
+
+Deno.test('a demerger or a fall nothing explains is marked, never adjusted', () => {
+  const doubt = (f: number, kind: 'other' | 'jump') => {
+    const [c] = analyse([t('2026-01-05', 'B', 10, 1000), t('2026-03-02', 'S', 10, 600)], told(['2026-02-10', f, kind])).closed;
+    return [c!.qty, c!.gain, c!.doubt ?? null];
+  };
+  assertEquals([doubt(0.6, 'other'), doubt(0.4, 'jump'), doubt(0.97, 'other')], [[10, -4000, 'action'], [10, -4000, 'jump'], [10, -4000, null]]);
+});
+
+Deno.test('a day’s sale of many lots is one row, its averages by shares', () => {
+  const b = analyse([t('2025-01-06', 'B', 30, 100), t('2026-01-12', 'B', 10, 140), t('2026-01-19', 'S', 40, 150), t('2026-01-20', 'B', 1, 10), t('2026-01-21', 'S', 1, 12)]);
+  const sales = salesOf(b.closed);
+  assertEquals(sales.map((s) => [s.sellDate, s.qty, s.buyPrice, s.sellPrice, s.gain, s.lots.map((c) => c.kind)]), [['2026-01-21', 1, 10, 12, 2, ['short']], ['2026-01-19', 40, 110, 150, 1600, ['long', 'short']]]);
+});
+
+Deno.test('a tradebook is behind once a trading day has closed since', () => {
+  const at = (s: string) => Date.parse(`${s}+05:30`);
+  // Friday 4 December 2026; Friday 25 December is a holiday.
+  assertEquals([closedSince('2026-12-04', at('2026-12-04T20:00')), closedSince('2026-12-04', at('2026-12-06T20:00'))], [false, false], 'the same day, the weekend');
+  assertEquals([closedSince('2026-12-04', at('2026-12-07T15:29')), closedSince('2026-12-04', at('2026-12-07T15:30'))], [false, true], 'Monday, to the close');
+  assertEquals([closedSince('2026-12-24', at('2026-12-27T20:00')), closedSince('2026-12-24', at('2026-12-28T16:00'))], [false, true], 'a holiday');
 });

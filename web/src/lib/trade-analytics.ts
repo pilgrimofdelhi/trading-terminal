@@ -2,7 +2,7 @@
  * How the owner's own trading went, out of the tradebook (lib/tradebook-store):
  * Holdings → Analytics. Pure, tested without a page; the charts behind the
  * entries, the splits and the charges are the server's (`/api/tradebook/context`,
- * bins/server tradebook/context.rs).
+ * bins/server tradebook/context.rs), read by lib/trade-context.
  *
  * **A trade** is a position from nothing held back to nothing held in one stock:
  * buying more and selling in parts are one trade, not one a lot.
@@ -10,7 +10,9 @@
  * - A stock's day is netted first, as the Realised view and the taxman do: what was
  *   both bought and sold that day is an intraday trade of its own, at the day's
  *   average prices, even beside a holding; the rest adds to or takes from the holding.
- * - Shares still held are an open position, listed apart: in no figure, whatever part was sold.
+ * - What was sold of a position still open is a trade so far (`partial`): the shares sold, first in,
+ *   first out, against what they cost, up to the latest sale. Once the rest is sold it is one full
+ *   trade in its place, never both. The shares still held are listed apart, in no figure.
  * - Shares sold that the tradebook never saw bought have no cost: left out, and counted.
  * - A split or bonus while held multiplies the shares and divides their cost. Where the price
  *   fell for a reason that is not a loss, or may not be (a demerger, a large rights issue, a
@@ -18,45 +20,8 @@
  * - Cash parked in liquid, gilt and bond funds is no trade: left out, and counted.
  */
 import { companyOf, type Isins } from './trade-marks';
+import { MOVED, stockKeys, type Context, type Entry, type NoSetup, type SetupId } from './trade-context';
 import { fyOf, type Trade } from './tradebook';
-
-// ---------------------------------------------------------------- the server's part
-
-export type SetupId = 'below200' | 'extended' | 'breakout' | 'pullback20' | 'pullback50' | 'other';
-/** Why an entry has no setup. */
-export type NoSetup = 'short' | 'none' | 'scale';
-
-export interface Entry {
-  setup: SetupId | NoSetup;
-  from50?: number;
-  from200?: number;
-  fromHigh?: number;
-  rs?: number;
-  regime?: 0 | 1 | 2;
-  dayVolume?: number;
-  dayPivot?: boolean;
-}
-
-export type EventKind = 'split' | 'other' | 'jump';
-
-export interface StockContext {
-  market?: string;
-  sector?: string;
-  events: [string, number, EventKind][];
-  /** By day: the charges of what was intraday, bought and sold, and the chart before a buy. */
-  days: Record<string, { charges: [number, number, number]; entry?: Entry }>;
-}
-
-export interface Context {
-  left: number;
-  stocks: Record<string, StockContext>;
-}
-
-/** The server's answer, or null where it is not one. */
-export function readContext(raw: unknown): Context | null {
-  const o = raw as Context | null;
-  return o && typeof o === 'object' && o.stocks && typeof o.stocks === 'object' ? { left: Number(o.left) || 0, stocks: o.stocks } : null;
-}
 
 // ---------------------------------------------------------------- trades
 
@@ -73,7 +38,7 @@ export interface Round {
   exit: string;
   /** The last sale's time where the file has one: the order trades ended in. */
   ended: string;
-  /** All that was paid for the shares, and got for them. */
+  /** All that was paid for the shares (of a part sold, for those), and got for them. */
   cost: number;
   got: number;
   charges: number;
@@ -85,6 +50,8 @@ export interface Round {
   /** Shares and cost were adjusted for a split or bonus. */
   split: boolean;
   doubt: Doubt | null;
+  /** Part sold: the figures are of the shares sold, `of` those bought, in today's shares. */
+  partial?: { sold: number; of: number };
 }
 
 export interface OpenRound {
@@ -94,7 +61,7 @@ export interface OpenRound {
   /** What is held now, at its own cost (first in, first out). */
   qty: number;
   cost: number;
-  /** Made on the part already sold, before charges. */
+  /** Made on the part already sold, before charges: a trade so far of its own. */
   booked: number;
 }
 
@@ -105,6 +72,7 @@ export interface Unknown {
 }
 
 export interface Rounds {
+  /** Trades over, and the part sold of those that are not. */
   closed: Round[];
   open: OpenRound[];
   /** Sales, or parts of them, of shares never bought in the tradebook. */
@@ -116,32 +84,12 @@ export interface Rounds {
   charged: boolean;
 }
 
-/** Each row's stock, as the server names it (context.rs `stock_keys`): rows in the order given. */
-export function stockKeys(trades: readonly Pick<Trade, 'symbol' | 'isin'>[]): string[] {
-  const isinOf = new Map<string, string>();
-  for (const t of trades) if (t.isin && !isinOf.has(t.symbol)) isinOf.set(t.symbol, t.isin);
-  const byCode = new Map<string, string>();
-  const bySymbol = new Map<string, string>();
-  return trades.map((t) => {
-    const isin = t.isin || isinOf.get(t.symbol) || '';
-    if (!isin) return t.symbol;
-    // A company's, without the serial a split changes.
-    if (isin.startsWith('INE')) return isin.slice(0, 9);
-    const key = byCode.get(isin) ?? bySymbol.get(t.symbol) ?? isin;
-    byCode.set(isin, key);
-    if (!bySymbol.has(t.symbol)) bySymbol.set(t.symbol, key);
-    return key;
-  });
-}
-
 /** Funds money waits in; a company of such a name (its ISIN says so) is none. */
 const isParked = (key: string, symbol: string): boolean => !/^IN[E9]/.test(key) && /LIQUID|CASH|GILT|GSEC|BOND|^\d+GS\d+/.test(symbol);
 
 const DAY = 86_400_000;
 /** No smaller than a share is a holding once a split or bonus has left a part of one, paid out in cash. */
 const isFlat = (qty: number, split: boolean) => qty <= (split ? 0.999 : 1e-6);
-/** A rights issue or demerger that moved the price by more than this. */
-const MOVED = 0.05;
 /** With no prices to look for a split in, a loss this deep may be one. */
 const DEEP = -0.45;
 
@@ -149,11 +97,13 @@ interface Held {
   entry: string;
   lots: { qty: number; price: number }[];
   cost: number;
-  got: number;
-  charges: number;
-  booked: number;
+  /** Charges of all bought, and of what was sold. */
+  buyCharges: number;
+  sellCharges: number;
   split: boolean;
   doubt: Doubt | null;
+  /** What was sold so far: shares, their cost and price, and as things stood at the latest sale. */
+  sold: { qty: number; cost: number; got: number; exit: string; ended: string; split: boolean; doubt: Doubt | null };
 }
 
 export function roundsOf(trades: readonly Trade[], context: Context | null): Rounds {
@@ -192,13 +142,16 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
       for (; next < events.length && events[next]![0] <= date; next += 1) {
         const [, factor, kind] = events[next]!;
         if (!held || !(factor > 0)) continue;
-        if (kind === 'split') {
+        if (kind === 'split' || kind === 'bonus') {
           held.lots = held.lots.map((l) => ({ qty: l.qty / factor, price: l.price * factor }));
+          held.sold.qty /= factor;
           held.split = true;
         } else if (kind === 'jump') held.doubt = 'jump';
         else if (Math.abs(1 - factor) > MOVED) held.doubt ??= 'action';
       }
     };
+    /** With no prices here to look for a split in, whether a loss may be one. */
+    const deep = (cost: number, got: number): Doubt | null => (!here?.market && got / cost - 1 <= DEEP ? 'unknown' : null);
     const add = (r: Omit<Round, 'id' | 'key' | 'symbol' | 'net' | 'pct' | 'days'>) =>
       all.push({ ...r, id: `${key}|${r.entry}|${r.exit}|${r.kind}`, key, symbol, net: 0, pct: 0, days: Math.round((Date.parse(r.exit) - Date.parse(r.entry)) / DAY) });
     for (const d of [...days.values()].sort((a, b) => (a.date < b.date ? -1 : 1))) {
@@ -211,10 +164,10 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
       if (both > 0) add({ kind: 'intraday', entry: d.date, exit: d.date, ended: d.ended, cost: both * buyAt, got: both * sellAt, charges: cBoth, split: false, doubt: null });
       const buying = d.bq - both;
       if (buying > 1e-9) {
-        held ??= { entry: d.date, lots: [], cost: 0, got: 0, charges: 0, booked: 0, split: false, doubt: null };
+        held ??= { entry: d.date, lots: [], cost: 0, buyCharges: 0, sellCharges: 0, split: false, doubt: null, sold: { qty: 0, cost: 0, got: 0, exit: '', ended: '', split: false, doubt: null } };
         held.lots.push({ qty: buying, price: buyAt });
         held.cost += buying * buyAt;
-        held.charges += cBuy;
+        held.buyCharges += cBuy;
       }
       const selling = d.sq - both;
       if (selling <= 1e-9) continue;
@@ -222,24 +175,31 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
       if (held) {
         for (let lot = held.lots[0]; lot && left > 1e-9; lot = held.lots[0]) {
           const take = Math.min(left, lot.qty);
-          held.booked += take * (sellAt - lot.price);
-          held.got += take * sellAt;
+          held.sold.qty += take;
+          held.sold.cost += take * lot.price;
+          held.sold.got += take * sellAt;
           lot.qty -= take;
           left -= take;
           if (lot.qty <= 1e-9) held.lots.shift();
         }
-        held.charges += cSell * ((selling - left) / selling);
+        held.sellCharges += cSell * ((selling - left) / selling);
+        // What comes after, a demerger say, is no doubt on what was sold before it.
+        Object.assign(held.sold, { exit: d.date, ended: d.ended, split: held.split, doubt: held.doubt });
         if (isFlat(qty(), held.split)) {
-          const { entry, cost, got, charges, split, doubt } = held;
-          const deep = !here?.market && got / cost - 1 <= DEEP;
-          add({ kind: 'delivery', entry, exit: d.date, ended: d.ended, cost, got, charges, split, doubt: doubt ?? (deep ? 'unknown' : null) });
+          const { entry, cost, buyCharges, sellCharges, sold } = held;
+          add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost, got: sold.got, charges: buyCharges + sellCharges, split: sold.split, doubt: sold.doubt ?? deep(cost, sold.got) });
           held = null;
         }
       }
       if (left > 1e-6) unknown.push({ symbol, date: d.date, qty: left });
     }
     adjust('9999-12-31');
-    if (held) open.push({ key, symbol, entry: (held as Held).entry, qty: qty(), cost: (held as Held).lots.reduce((a, l) => a + l.qty * l.price, 0), booked: (held as Held).booked });
+    if (!held) continue;
+    const { entry, lots, cost, buyCharges, sellCharges, sold } = held as Held;
+    const left = qty();
+    open.push({ key, symbol, entry, qty: left, cost: lots.reduce((a, l) => a + l.qty * l.price, 0), booked: sold.got - sold.cost });
+    if (sold.exit)
+      add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost: sold.cost, got: sold.got, charges: sellCharges + (cost > 0 ? buyCharges * (sold.cost / cost) : 0), split: sold.split, doubt: sold.doubt ?? deep(sold.cost, sold.got), partial: { sold: sold.qty, of: sold.qty + left } });
   }
   for (const r of all) {
     if (!charged) r.charges = 0;
@@ -286,6 +246,8 @@ export interface Figures {
   trades: number;
   wins: number;
   losses: number;
+  /** Of them, how many are the part sold of a position still open. */
+  partial: number;
   /** Ended to the paisa where they began: in the count, neither won nor lost. */
   even: number;
   winRate: number | null;
@@ -332,6 +294,7 @@ export function figuresOf(list: readonly Round[]): Figures {
     trades: list.length,
     wins: w.length,
     losses: l.length,
+    partial: list.filter((r) => r.partial).length,
     even: list.length - w.length - l.length,
     winRate: list.length ? (w.length / list.length) * 100 : null,
     avgWinPct,
@@ -428,7 +391,7 @@ export const SPLITS: readonly Split[] = [
   { id: 'pivot', name: 'Pocket pivot', about: 'Entry day: whether it closed up, above the 50-day average, on more volume than any down day of the 10 before. Known only after the close.', before: false },
   { id: 'sector', name: 'Sector', about: 'The stock’s sector as listed today.', before: true },
   { id: 'size', name: 'Position size', about: 'All you paid for the shares, your trades here cut into three equal parts by it.', before: true },
-  { id: 'hold', name: 'Time held', about: 'Calendar days from the first buy to the last sale. Known only once a trade is over: cut losses are short by nature, so this does not say how long to hold.', before: false },
+  { id: 'hold', name: 'Time held', about: 'Calendar days from the first buy to the last sale, or the latest of a part sold. Known only once it is sold: cut losses are short by nature, so this does not say how long to hold.', before: false },
   { id: 'weekday', name: 'Weekday', about: 'The weekday you first bought.', before: true },
 ];
 

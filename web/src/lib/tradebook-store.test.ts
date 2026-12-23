@@ -10,9 +10,14 @@ const line = (id: number, date = '2026-05-04') => `AAA,INE000A01011,${date},NSE,
 const file = (name: string, text: string) => new File([text], name, { type: 'text/csv' });
 
 /** A server that answers as told: `status` for every question, or `fail` on the next POST. */
-const server = { trades: [] as Trade[], status: 200, dropPosts: false, dropAfter: Infinity, posts: 0, sizes: [] as number[] };
+const server = { trades: [] as Trade[], status: 200, dropPosts: false, dropAfter: Infinity, posts: 0, sizes: [] as number[], contexts: 0, contextStatus: 200 };
 // deno-lint-ignore no-explicit-any
 (globalThis as any).fetch = async (url: string, init?: RequestInit) => {
+  if (url === '/api/tradebook/context') {
+    server.contexts += 1;
+    if (server.contextStatus !== 200) return Response.json({ error: 'the prices could not be read' }, { status: server.contextStatus });
+    return Response.json({ left: 0, stocks: { INE000A01: { market: 'index:AAA_NS', events: [], days: {} } } });
+  }
   if (url.startsWith('/api/isins')) return Response.json({ nse: { INE000A01011: 'AAA_NS' }, bse: {} });
   if (server.status !== 200) return Response.json({ error: 'no' }, { status: server.status });
   if (init?.method === 'DELETE') server.trades = [];
@@ -52,6 +57,21 @@ Deno.test({ name: 'the tradebook store', sanitizeResources: false, sanitizeOps: 
     const posts = server.posts;
     await page();
     assertEquals(server.posts, posts, 'nothing more to send');
+  });
+
+  await t.step('the charts behind it: asked once a tradebook, again when it changes or on asking', async () => {
+    const s = await page();
+    await Promise.all([s.loadContext(), s.loadContext()]);
+    assertEquals([server.contexts, s.contextAsked().state, Object.keys(s.tradebookContext()!.stocks)], [1, 'ok', ['INE000A01']]);
+    await page();
+    server.contextStatus = 500;
+    await s.loadContext();
+    assertEquals([server.contexts, s.contextAsked(), s.tradebookContext()], [2, { state: 'failed', why: 'the prices could not be read' }, null]);
+    server.contextStatus = 200;
+    await s.loadContext();
+    assertEquals(server.contexts, 2, 'a failure is not asked again by itself');
+    await s.loadContext(true);
+    assertEquals(s.contextAsked().state, 'ok');
   });
 
   await t.step('many files, each its own line, a bad one stopping none', async () => {
