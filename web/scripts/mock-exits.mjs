@@ -1,7 +1,7 @@
 /**
- * Invented answers of the exit test (`/api/tradebook/exits` and `/exits/rsi`), for the audits and trade-flows: 48 made-up
+ * Invented answers of the exit test (`/api/tradebook/exits`, `/exits/rsi` and `/exits/trends`), for the audits and trade-flows: 48 made-up
  * positions whose results under each rule add up to the rules' own figures, one rule clearly better, one clearly worse, the
- * rest within luck; and a made-up weekly RSI study with every verdict in it.
+ * rest within luck; a made-up weekly RSI study with every verdict in it, and made-up uptrends and ways to build a position.
  */
 const DAY = 86_400_000;
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
@@ -85,5 +85,52 @@ function study() {
   };
 }
 
-export const MOCK_EXITS = exits();
+/** Ways to build a position: `up` how strongly the stocks rose, which is what one buy gains by. */
+function build(cases, up) {
+  const base = { stop: [9, 14, 100, 0, 1, 1], held6: [8, 15, 100, 0, 1, 1], held12: [17, 21, 100, 0, 1, 1] };
+  const of = { once: [1, 1, 100, 0, 1, 0.24], daily: [0.72, 0.78, 100, 4.2, 40, 0.24], steps: [0.8, 0.74, 74, 6.1, 2.1, 0.18], both: [0.84, 0.87, 100, 2.6, 41, 0.24], above: [0.79, 0.76, 82, 3.4, 29, 0.2] };
+  return {
+    planned: 100_000,
+    cases,
+    readings: ['stop', 'held6', 'held12'].map((id, r) => {
+      const young = r === 1 ? 5 : 11;
+      const [ret, fall] = base[id];
+      return {
+        id, n: cases - young, young,
+        plans: Object.entries(of).map(([plan, [a, b, put, cost, orders, charges]], k) => {
+          const [made, fell] = [ret * a * up, fall * b];
+          const [gap, fallGap] = [made - ret * up, fell - fall];
+          const few = cases < 100 && r === 2;
+          return {
+            id: plan, ret: made, median: made - 4, won: Math.round((cases - young) * (0.48 + k * 0.01)), onPut: (made / put) * 100, put, cost: cost * up, fall: fell, deepest: fell * 3.1, fallOnPut: (fell / put) * 100, stopped: id === 'stop' ? Math.round((cases - young) * (0.42 - k * 0.02)) : 0, orders, charges,
+            gap: k ? gap : null, ci90: k ? [gap - 1.1, gap + 1.1] : null, halves: k ? [gap - 0.3, gap + 0.3] : [null, null], verdict: !k ? '' : few ? 'few' : k === 1 || k === 2 ? 'lower' : 'luck',
+            fallGap: k ? fallGap : null, fallCi90: k ? [fallGap - 0.8, fallGap + 0.8] : null, fallVerdict: !k ? '' : few ? 'few' : k === 3 ? 'luck' : 'smaller',
+          };
+        }),
+      };
+    }),
+  };
+}
+
+function trends() {
+  const row = (n, running, year, k, gain) => ({ n, running, alive: [Math.min(97, year * 2.1), Math.min(88, year * 1.6), year, year * 0.6, year * 0.36], middle: year > 50 ? null : Math.round(115 + year * 2.4 + k), old: Math.round(n * 0.7), gain, gainAvg: gain + 19, peak: gain + 26, peakAvg: gain + 48, half: 22 + gain, double: 9 + gain / 2 });
+  const pulls = (trends, middle, deep, last) => ({ trends, any: middle > 2 ? 98.4 : 61.2, middle, each: middle + 0.7, aYear: middle > 2 ? 5.1 : 4.2, depth: [deep, deep * 1.5, deep * 2.2], days: [18, 66], deepest: deep * 2.4, last });
+  const reading = (id, year, verdict) => ({
+    id, all: row(6_412, 640, year, 0, 9), long: pulls(2_310, 6, 8.1, 21.4), failed: pulls(3_610, 1, 8.8, 24.9), open: 492,
+    stops: [false, true].flatMap((trail) => [8, 10, 15, 20].map((pct, i) => ({ trail, pct, sold: (trail ? 97 : 52) - i * (trail ? 13 : 11), cut: (trail ? 100 : 88) - i * 5, with: -4.2 - i * 1.4, without: -11.8 }))),
+    rises: [row(3_100, 300, year + 1, 0, 8), row(1_900, 190, year - 1, 4, 10), row(1_012, 110, year - 3, 9, 9), row(400, 40, year - 9, 14, 3)],
+    years: [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026].map((y, i) => [y, { ...row(500 + i * 80, i > 4 ? (i - 4) * 160 : 0, [31, 66, 44, 40, 61, 27, 25, 0][i], i, [4, 38, 12, 9, 31, -6, -4, 1][i]), ...(i === 7 ? { alive: [70, 48, null, null, null], middle: null } : i === 6 ? { alive: [66, 45, 25, null, null] } : {}) }]),
+    year, ci90: [year - 6, year + 6], verdict,
+  });
+  const rise = (n, avg, median, over, fall, k) => ({ n, avg, median, over, fall, under: 14 + k * 3, gap: k ? over - 6.1 : null, verdict: ['', 'luck', 'luck', 'down'][k], fallGap: k ? fall[0] - 27.1 : null, fallVerdict: ['', 'luck', 'up', 'up'][k] });
+  return {
+    stocks: 2_312, known: 1_870, starts: 6_412, inside: 388, from: '2019-07-08', to: '2026-12-18',
+    readings: [reading('cross', 39, 'fewer'), reading('fall30', 44, 'unclear')],
+    rises: [rise(2_700, 18.2, 7.4, 6.1, [27.1, 49.3], 0), rise(1_610, 19.6, 6.8, 7.2, [30.4, 53.1], 1), rise(880, 17.3, 2.9, 5.4, [35.2, 58.8], 2), rise(350, 9.1, -8.2, -2.7, [43.9, 66.5], 3)],
+    build: build(6_412, 1),
+  };
+}
+
+export const MOCK_EXITS = { ...exits(), build: build(48, 0.6) };
 export const MOCK_WEEKLY_RSI = study();
+export const MOCK_TRENDS = trends();

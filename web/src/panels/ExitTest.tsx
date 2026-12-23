@@ -2,43 +2,28 @@
  * Holdings → Analytics → Exit test. First the owner's own buys, each replayed
  * with a fixed list of simple exits: at equal money and with his real money,
  * set against what he did, with what a few lucky or bad positions weigh. Then
- * his observation on weekly RSI, a second and third time at 80, put to every
- * stock the server has. The figures are the server's (lib/exit-test); this
+ * ways to build a position (./ExitTrends), then his observation on weekly RSI, a
+ * second and third time at 80, put to every stock the server has, and how long
+ * uptrends last. The figures are the server's (lib/exit-test); this
  * says them and what they cannot say.
  */
-import { createEffect, createMemo, createSignal, For, type JSX, on, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { type Exits, exitFindings, GROUPS, type Group, type Outcome, type Report, RSI_VERDICT, rsiFindings, type RsiStudy, type RsiTest, type RuleId, RULES, SPANS, VERDICT, WHY } from '../lib/exit-test';
-import { type Asked, exitsAsked, loadExitTest, studyAsked } from '../lib/exit-test-store';
+import { type Asked, exitsAsked, loadExitTest, studyAsked, trendsAsked } from '../lib/exit-test-store';
 import { tl, tlf } from '../lib/i18n';
 import { readPref, writePref } from '../lib/prefs';
-import { type Finding, signedPct } from '../lib/trade-analytics';
+import { signedPct } from '../lib/trade-analytics';
 import { money, tone } from '../lib/trade-journal';
 import { contextAsked, tradebook } from '../lib/tradebook-store';
 import { doc, marketOf as marketShown, setPanelTimeframe, targetChart } from '../workspace/store';
+import { Head, points, say, Waiting } from './exit-test-bits';
+import { Building, Uptrends } from './ExitTrends';
 import { type Column, dayText, type MarketOf, rupees, SortTable, Stock } from './trade-analytics-bits';
 
 const READING = 'trade-analytics-exit-money';
 const RULE = 'trade-analytics-exit-rule';
-const points = (v: number | null) => signedPct(v).replace('%', '');
-const say = (f: Finding) => tlf(f.text, ...f.values.map((v) => (typeof v === 'string' ? tl(v) : v)));
 const INK: Record<string, string> = { better: 'pos', worse: 'neg', luck: '', few: '', no: '' };
-
-/** An answer still on its way, or not to be had. */
-function Waiting(props: { of: Asked<unknown>; words: string }) {
-  return (
-    <Show when={(props.of as { why?: string }).why} fallback={<div class="jr-empty" role="status">{props.words}</div>}>
-      {(why) => (
-        <div class="jr-trouble ta-trouble" role="alert">
-          {tlf('This could not be worked out ({0}).', tl(why()))}{' '}
-          <button class="jr-btn" onClick={() => void loadExitTest(tradebook(), true)}>
-            {tl('Try again')}
-          </button>
-        </div>
-      )}
-    </Show>
-  );
-}
 
 export function ExitTest(props: { active: string; open(market: string): void; marketOf: MarketOf }) {
   const here = () => contextAsked().state !== 'browser';
@@ -52,21 +37,23 @@ export function ExitTest(props: { active: string; open(market: string): void; ma
           {(x) => <Own x={x()} active={props.active} open={props.open} marketOf={props.marketOf} />}
         </Show>
       </section>
-      <section class="ta-groups ta-rsi" aria-label={tl('Weekly RSI at 80 a second time')}>
+      <section class="ta-groups ta-part ta-build" aria-label={tl('Ways to build a position')}>
+        <h4>{tl('Ways to build a position')}</h4>
+        <Building own={exitsAsked()} trends={trendsAsked()} />
+      </section>
+      <section class="ta-groups ta-part ta-rsi" aria-label={tl('Weekly RSI at 80 a second time')}>
         <h4>{tl('Your weekly RSI idea, on every stock')}</h4>
         <Show when={value(studyAsked())} fallback={<Waiting of={studyAsked()} words={tl('Reading every stock’s weekly prices. The first time after new prices this takes some seconds…')} />}>
           {(s) => <Weekly s={s()} own={value(exitsAsked())} active={props.active} open={props.open} />}
         </Show>
       </section>
+      <section class="ta-groups ta-part ta-trends" aria-label={tl('How long uptrends last')}>
+        <h4>{tl('How long uptrends last, on every stock')}</h4>
+        <Show when={value(trendsAsked())} fallback={<Waiting of={trendsAsked()} words={tl('Reading every stock’s prices for its uptrends. The first time after new prices this takes some seconds…')} />}>
+          {(t) => <Uptrends t={t()} />}
+        </Show>
+      </section>
     </Show>
-  );
-}
-
-function Head(props: { children: JSX.Element; tip: string; hide?: boolean | 'md' }) {
-  return (
-    <th scope="col" class={props.hide === 'md' ? 'ta-hide-md' : props.hide ? 'jr-hide-sm' : ''} data-tip={props.tip}>
-      {props.children}
-    </th>
   );
 }
 

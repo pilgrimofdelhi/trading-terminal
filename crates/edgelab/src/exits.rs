@@ -377,7 +377,7 @@ fn mean(xs: impl Iterator<Item = f64>) -> Option<f64> {
     (n > 0).then(|| sum / n as f64)
 }
 
-fn median(mut xs: Vec<f64>) -> f64 {
+pub(crate) fn median(mut xs: Vec<f64>) -> f64 {
     xs.sort_by(f64::total_cmp);
     match xs.len() {
         0 => 0.0,
@@ -387,7 +387,7 @@ fn median(mut xs: Vec<f64>) -> f64 {
 }
 
 /// Months since year 0: what the entries are clustered by.
-fn month(day: Day) -> i64 {
+pub(crate) fn month(day: Day) -> i64 {
     let (y, m, _) = tradoor_core::time::civil_from_days(day);
     y * 12 + m as i64
 }

@@ -1,6 +1,7 @@
-/** The exit test's two answers (lib/exit-test), asked of the owner's server once for whoever shows them: its view and the export. */
+/** The exit test's answers (lib/exit-test, lib/exit-trends), asked of the owner's server once for whoever shows them: its view and the export. */
 import { createSignal } from 'solid-js';
 import { type Exits, readExits, readStudy, type RsiStudy } from './exit-test';
+import { readTrends, type Trends } from './exit-trends';
 import { authHeaders } from './owner';
 import type { Trade } from './tradebook';
 
@@ -20,10 +21,11 @@ async function ask<T>(path: string, read: (raw: unknown) => T | null, fetcher: t
 
 const [exits, setExits] = createSignal<Asked<Exits>>({ state: 'none' });
 const [study, setStudy] = createSignal<Asked<RsiStudy>>({ state: 'none' });
-export { exits as exitsAsked, study as studyAsked };
+const [trends, setTrends] = createSignal<Asked<Trends>>({ state: 'none' });
+export { exits as exitsAsked, study as studyAsked, trends as trendsAsked };
 let askedFor: readonly Trade[] | null = null;
 
-/** Both, once for each tradebook; what failed again when `fresh`. The server keeps its answers until its days change. */
+/** All, his own once for each tradebook; what failed again when `fresh`. The server keeps its answers until its days change. */
 export async function loadExitTest(trades: readonly Trade[], fresh = false): Promise<void> {
   const again = trades !== askedFor;
   askedFor = trades;
@@ -40,6 +42,11 @@ export async function loadExitTest(trades: readonly Trade[], fresh = false): Pro
       if (!go(study())) return;
       setStudy({ state: 'loading' });
       setStudy(await ask('exits/rsi', readStudy));
+    })(),
+    (async () => {
+      if (!go(trends())) return;
+      setTrends({ state: 'loading' });
+      setTrends(await ask('exits/trends', readTrends));
     })(),
   ]);
 }

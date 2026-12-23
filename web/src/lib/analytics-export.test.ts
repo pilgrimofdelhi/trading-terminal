@@ -1,11 +1,12 @@
 /** The export read back as a program would, against the figures it was made from. Invented trades only. */
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
 // @ts-ignore: a script, untyped
-import { MOCK_EXITS, MOCK_WEEKLY_RSI } from '../../scripts/mock-exits.mjs';
+import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from '../../scripts/mock-exits.mjs';
 // @ts-ignore: a script, untyped
 import { MOCK_TRADEBOOK } from '../../scripts/mock-tradebook.mjs';
 import { type ExportAsk, exportName, exportText, field } from './analytics-export.ts';
 import type { Exits, RsiStudy } from './exit-test.ts';
+import type { Trends } from './exit-trends.ts';
 import { figuresOf, roundsOf } from './trade-analytics.ts';
 import type { Context } from './trade-context.ts';
 import { afterFigures, aftermathOf, holdingsOf, sinceOf } from './trade-views.ts';
@@ -160,7 +161,7 @@ Deno.test('with no context, or no trades that count, the file says what is missi
 });
 
 Deno.test('the exit test in the file: every rule, position and week, before charges without amounts', () => {
-  const both = { exits: MOCK_EXITS as Exits, weekly: MOCK_WEEKLY_RSI as RsiStudy };
+  const both = { exits: MOCK_EXITS as unknown as Exits, weekly: MOCK_WEEKLY_RSI as RsiStudy };
   const text = exportText(ask(both));
   const t = read(text);
   const rules = both.exits.net.rules;
@@ -188,4 +189,23 @@ Deno.test('the exit test in the file: every rule, position and week, before char
   // Neither had: said, and no table.
   const none = exportText(ask({ exits: null, weekly: both.weekly, noExits: 'the server did not answer' }));
   assert(none.includes('The owner’s buys with other exits are not in this file: the server did not answer.') && !none.includes('csv exit_rules') && none.includes('csv rsi_after') && !none.includes('RSI on every stock is not in'));
+});
+
+Deno.test('ways to build a position and how long uptrends last, in the file', () => {
+  const [exits, trends] = [MOCK_EXITS as unknown as Exits, MOCK_TRENDS as unknown as Trends];
+  // Nothing of the owner's sizes is in them: the same with amounts and without.
+  for (const amounts of [true, false]) {
+    const text = exportText(ask({ exits, trends, amounts }));
+    const t = read(text);
+    assertEquals([t.build_plans!.length, t.trend_lengths!.length, t.trend_pullbacks!.length, t.trend_stops!.length, t.trend_after_rise!.length], [30, 26, 4, 16, 4]);
+    near(t.build_plans![1]!.result_pct_of_plan, exits.build!.readings[0]!.plans[1]!.ret, 'own');
+    near(t.build_plans![29]!.worst_fall_pct_of_plan, trends.build.readings[2]!.plans[4]!.fall, 'every start');
+    assertEquals([t.build_plans![0]!.return_verdict, t.build_plans![1]!.return_verdict, t.build_plans![1]!.risk_verdict], ['', 'Clearly lower', 'Clearly smaller']);
+    near(t.trend_lengths![0]!.after_12_months_pct, 39, 'curve');
+    assertEquals(t.trend_lengths!.find((r) => r.group === 'began in 2026')!.after_12_months_pct, '');
+    assert(text.includes('In short, the owner’s own first buys, 15% stop') && text.includes('Your claim is not settled by this'));
+    if (!amounts) assert(!/_rs\b|₹|\bRs\b/.test(text));
+  }
+  const old = exportText(ask({ exits: { ...exits, build: undefined }, trends: null, noExits: 'the server did not answer' }));
+  assert(!old.includes('csv build_plans') && old.includes('How long uptrends last on every stock is not in this file') && old.includes('The ways to build a position on the owner’s first buys are not in this file'));
 });

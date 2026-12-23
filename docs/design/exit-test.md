@@ -1,11 +1,11 @@
 # Exit test (Holdings → Analytics)
 
-Two questions of the owner's, worked out on his server when the view is opened.
-Pure parts: `crates/edgelab/src/exits.rs` and `rsi_weeks.rs`. Server:
-`bins/server/src/tradebook/exits.rs` (`GET /api/tradebook/exits`, `/exits/rsi`; the
+Four questions of the owner's, worked out on his server when the view is opened.
+Pure parts: `crates/edgelab/src/exits.rs`, `building.rs`, `rsi_weeks.rs` and `uptrends.rs`. Server:
+`bins/server/src/tradebook/exits.rs` (`GET /api/tradebook/exits`, `/exits/rsi`, `/exits/trends`; the
 owner's alone, private, kept until the tradebook or the days change). Page:
-`web/src/panels/ExitTest.tsx`, words in `web/src/lib/exit-test.ts`; both are in the
-Analytics export.
+`web/src/panels/ExitTest.tsx` and `ExitTrends.tsx`, words in `web/src/lib/exit-test.ts` and
+`exit-trends.ts`; all are in the Analytics export.
 
 ## 1. His own buys, with other exits
 
@@ -64,3 +64,45 @@ weeks and 8 separate spans. *Holds* needs both controls over one span; one alone
 *half*. Under 3 years of weeks it says the history is too short.
 
 **Bias**: companies delisted since are missing, and mostly fell first.
+
+## 3. Ways to build a position
+
+₹1 lakh planned for each case, on (a) the day and price of each of his first buys and
+(b) every uptrend start of part 4, put in five ways: all on day one; a fortieth a
+session for 40; 40%, then 30% after the first close 10% over the first price and 30%
+after the first 20% over; 40%, then the rest over the next 40 sessions; the same, a
+day's part left out for good when the close before was under the average paid.
+
+Buys after the first are at the open plus 0.1%, on what the close before told; a day
+that cannot be bought passes its money to the next. Charges are each order's own: his
+broker charges no fixed sum on a delivery buy, so many small buys cost what one does,
+and only a sale has one. Shares are fractions.
+
+**Holds**: a 15% stop under the average paid, else 12 months; 6 months; 12 months (126 and
+252 sessions). A case too young for a hold is out of it whole, also one already stopped.
+
+**Told**: result on money planned and on money put in, money never put in, the price paid
+over the first, the worst fall (from the plan's best close), how often stopped. Result
+and worst fall are judged against one buy: paired, blocks of months as long as the
+hold, Student's t with one degree less than there are such stretches (at least 5, and 30
+cases), Holm over ways, holds and both measures, both halves agreeing.
+
+## 4. How long uptrends last
+
+**His claim**: a new uptrend generally runs one to two years with pullbacks in between.
+
+**Start**: the highest close of 252 sessions, 50-day average over the 200-day, the
+200-day over its own 20 sessions before, none such in 126 sessions, liquid. It needs 378
+sessions of prices. Bought at the next open. **End**: the 50-day under the 200-day, or 30%
+under the highest close. Unfinished trends count as running for as long as known
+(Kaplan and Meier). Gains are of trends begun 504 sessions ago or more, chosen by when
+they began; by year they are so far.
+
+**Pullbacks** (5% or more, before a new high) are told apart for trends of 12 months or more
+and for those that failed: known only afterwards. The fall a trend ended in is apart.
+**Stops** of 8, 10, 15 and 20% under the start price and trailing: how many of the good
+trends sold in their first 12 months, how many of the failed cut before their end.
+
+**Judged** in one Holm family, 12-month blocks: more or fewer than half past 12 months, in
+both readings; and each group by the year before (50 to 100, 100 to 200, over 200%) against
+under 50%, by the next 12 months over NIFTY and the deepest fall in them.

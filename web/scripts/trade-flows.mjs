@@ -114,7 +114,8 @@
  *
  * - Exit test: Holdings → Analytics → Exit test: asked for only when opened, his rules' figures against the mock's own
  *   positions, both readings, a rule's positions, the verdicts in words; the weekly RSI table over each span, an episode
- *   opened on a weekly chart; the choices kept; a server that fails or is too old said, and tried again (--exits-shot DIR).
+ *   opened on a weekly chart; the ways to build a position on both sets of days, how long uptrends last by both of its
+ *   ends; the choices kept; a server that fails or is too old said, and tried again (--exits-shot DIR).
  *
  * - Plan day: a shortlist pasted in the evening is the next session's and there in the morning; the last list
  *   can be used again (--plan-shot FILE).
@@ -143,7 +144,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
-import { MOCK_EXITS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
+import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
@@ -483,18 +484,20 @@ async function exitTest(browser) {
   const both = workspace(PANEL);
   both.root = { kind: 'split', id: 's-flow', dir: 'row', sizes: [0.72, 0.28], children: [both.root, { kind: 'tabs', id: 'tabs-chart', panels: ['p-chart'], active: 'p-chart' }] };
   both.panels['p-chart'] = { ...CHART, link: 'green', market: MOCK_STOCK, timeframe: '1d' };
-  const asked = { exits: 0, rsi: 0 };
+  const asked = { exits: 0, rsi: 0, trends: 0 };
   let broken = true;
   const { context, page, errors } = await open(browser, PANEL, async () => null, { 'tradoor:workspace': JSON.stringify(both) }, async (ctx) => {
     await ctx.route('**/api/tradebook/exits**', (route) => {
-      const rsi = route.request().url().endsWith('/rsi');
-      asked[rsi ? 'rsi' : 'exits'] += 1;
+      const url = route.request().url();
+      const rsi = url.endsWith('/rsi');
+      const trends = url.endsWith('/trends');
+      asked[rsi ? 'rsi' : trends ? 'trends' : 'exits'] += 1;
       if (rsi && broken) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the test could not be worked out' }) });
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rsi ? MOCK_WEEKLY_RSI : MOCK_EXITS) });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rsi ? MOCK_WEEKLY_RSI : trends ? MOCK_TRENDS : MOCK_EXITS) });
     });
   });
   await page.waitForSelector('.ta-cards', { timeout: 10_000 });
-  check('exit test: nothing asked for before it is opened', asked.exits + asked.rsi === 0);
+  check('exit test: nothing asked for before it is opened', asked.exits + asked.rsi + asked.trends === 0);
   await page.locator('.ta button', { hasText: 'Exit test' }).click();
   await page.waitForSelector('.ta-exits', { timeout: 10_000 });
   const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
@@ -520,7 +523,7 @@ async function exitTest(browser) {
   broken = false;
   await page.locator('.ta-rsi .jr-btn').click();
   await page.waitForSelector('.ta-weekly', { timeout: 6000 });
-  check('exit test: tried again, only what failed is asked for', asked.exits === 1 && asked.rsi === 2, JSON.stringify(asked));
+  check('exit test: tried again, only what failed is asked for', asked.exits === 1 && asked.rsi === 2 && asked.trends === 1, JSON.stringify(asked));
   let w = await rows('.ta-weekly');
   check('exit test: what followed over 8 weeks to begin with', w.length === 6 && w[1][1] === String(MOCK_WEEKLY_RSI.groups.second[1].n) && w[1][2] === signed(MOCK_WEEKLY_RSI.groups.second[1].avg), w[1].join(' '));
   await page.locator('.ta-rsi button', { hasText: '26 weeks' }).click();
@@ -529,6 +532,24 @@ async function exitTest(browser) {
   check('exit test: and over 26, the tests with it', w[1][1] === String(MOCK_WEEKLY_RSI.groups.second[3].n) && stall.length === 9 && stall[1].at(-1) === 'Clearly worse' && stall[8].at(-1) === 'not judged', stall.map((r) => r.at(-1)).join(' | '));
   check('exit test: the caveats are there', /Only companies listed today/.test(await page.locator('.ta-rsi').innerText()) && /not a promise/.test(await page.locator('.ta-exit-said').innerText()));
   if (dir) await page.locator('.ta-rsi').scrollIntoViewIfNeeded().then(() => page.screenshot({ path: `${dir}/weekly.png` }));
+  // Ways to build a position: on his own first buys, then on every uptrend's start.
+  const plans = MOCK_EXITS.build.readings;
+  let b = await rows('.ta-ways');
+  check('exit test: five ways in, one buy first', b.length === 5 && b[0][0] === 'All on day one' && b.every((r, k) => r[1] === signed(plans[0].plans[k].ret)) && b[0].at(-1) === '–', b.map((r) => r.join(' ')).join(' | '));
+  check('exit test: lower risk and lower return said plainly', /Lower return than all on day one, clearly/.test(await page.locator('.ta-build-said').innerText()) && /both the lower risk and the lower return/.test(await page.locator('.ta-build-said').innerText()));
+  await page.locator('.ta-build button', { hasText: 'Held 12 months' }).click();
+  check('exit test: too few of his own for twelve months, said', /can be told from another/.test(await page.locator('.ta-build-said').innerText()));
+  await page.locator('.ta-build button', { hasText: 'Every uptrend start' }).click();
+  b = await rows('.ta-ways');
+  check('exit test: the same on every start', b[1][1] === signed(MOCK_TRENDS.build.readings[2].plans[1].ret) && /Clearly lower/.test(b[1].join(' ')), b[1].join(' '));
+  if (dir) await page.locator('.ta-build').scrollIntoViewIfNeeded().then(() => page.locator('.ta-build').screenshot({ path: `${dir}/build.png` }));
+  let l = await rows('.ta-lasted');
+  check('exit test: how long trends ran, by the rise before', l.length === 5 && l[0][1] === '6412' && l[0][4] === '39%' && /does not hold|not settled/.test(await page.locator('.ta-trend-said').innerText()), l[0].join(' '));
+  await page.locator('.ta-trends button', { hasText: 'Until 30% off its high' }).click();
+  l = await rows('.ta-lasted');
+  const [cut, begun] = [await rows('.ta-stops'), await rows('.ta-begun')];
+  check('exit test: and by the other end; stops and years with it', l[0][4] === '44%' && cut.length === 8 && cut[0][1] === '52%' && begun.length === 8 && begun[7][3] === '–', `${l[0].join(' ')} | ${cut[0].join(' ')} | ${begun[7].join(' ')}`);
+  if (dir) await page.locator('.ta-trends').screenshot({ path: `${dir}/trends.png` });
   await page.locator('.ta-episodes .jr-sym', { hasText: 'KAYNES' }).click();
   await page.waitForTimeout(700);
   const chart = await page.evaluate(() => {
@@ -538,7 +559,7 @@ async function exitTest(browser) {
   check('exit test: an episode opens on the linked chart, a week a bar', chart.join() === 'index:KAYNES_NS,1w', chart.join());
   await page.reload({ waitUntil: 'load' });
   await page.waitForSelector('.ta-exits', { timeout: 10_000 });
-  check('exit test: the view and its choices kept after a reload', (await page.locator('.ta-exits th').nth(1).textContent()) === 'Result' && (await page.locator('.ta-since select').inputValue()) === 'avg50');
+  check('exit test: the view and its choices kept after a reload', (await page.locator('.ta-exits th').nth(1).textContent()) === 'Result' && (await page.locator('.ta-since select').inputValue()) === 'avg50' && (await rows('.ta-ways'))[1][1] === b[1][1] && (await rows('.ta-lasted'))[0][4] === '44%');
   check('exit test: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
   // A server from before it.

@@ -12,6 +12,7 @@ import { ENOUGH, entryOf, figuresOf, type Figures, type Finding, findingsOf, gro
 import { type Context, type Entry, type NoSetup, stockKeys } from './trade-context';
 import { afterFigures, type AfterFigures, aftermathOf, againstOf, FAR, fallsOf, type Holding, holdingsOf, type Horizon, HORIZONS, JUDGED, latestDay, type NoAfter, type NoWorth, SALE_DAYS, SALES, sinceOf, STANDS, STRETCHES, WELL_UNDER, wellUnder } from './trade-views';
 import { type Exits, exitFindings, type Group, GROUPS, type Part, type Report, RSI_VERDICT, rsiFindings, type RsiStudy, type RsiTest, RULES as EXITS, SPANS, VERDICT, WHY as EXIT_WHY } from './exit-test';
+import { APART, buildFindings, type BuildReading, type Built, ENDS, HELD as HOLDS, months, MONTHS, PLANS, type PlanRow, type Pulls, RETURN, RISES, RISK, type Rise, trendFindings, type TrendRow, type Trends, type TrendStop } from './exit-trends';
 import { fyOf, type Trade } from './tradebook';
 
 export interface ExportAsk {
@@ -26,9 +27,11 @@ export interface ExportAsk {
   version: string;
   /** Rupees and share counts in it. */
   amounts: boolean;
-  /** The exit test's two answers; null: not had, and why. */
+  /** The exit test's answers; null: not had, and why. */
   exits?: Exits | null;
   weekly?: RsiStudy | null;
+  /** And how long uptrends last, with ways to build a position on each. */
+  trends?: Trends | null;
   /** Why either is not here, in words. */
   noExits?: string | null;
 }
@@ -221,6 +224,128 @@ export function exportText(ask: ExportAsk): string {
       { name: 'sold_by', about: 'what sold it', get: (v) => (v.o.why ? EXIT_WHY[v.o.why] : null) },
     ]);
   };
+  /** Ways to build a position. The plan is the same made-up sum for each, so no size of the owner's is in it: percent only. */
+  const sayBuilt = (sets: [Built | null | undefined, string][]) => {
+    const had = sets.filter((s): s is [Built, string] => !!s[0]);
+    if (!had.length) return;
+    say(
+      '## Ways to build a position',
+      '',
+      '- What it is: the same money planned for the same stock on the same day, put in five ways, on the owner’s own first buys and on every start of an uptrend (told below). Each plan is 1 lakh rupees, whatever the owner put in, so every figure is a percent.',
+      '- The ways:',
+      ...Object.values(PLANS).map((p) => `  - ${p.name}: ${p.about}.`),
+      '- Buys after the first are at the session’s open plus 0.1%, on what the close before told. On a day that cannot be bought (no trades, or locked at the upper limit all day) the money waits for the next. Shares are counted in fractions. Charges are each order’s own.',
+      '- The holds:',
+      ...Object.values(HOLDS).map((h) => `  - ${h.name}: ${h.about}.`),
+      '- Cases too young for a hold are left out of it whole, also those already stopped. Money not put in earns nothing.',
+      '- Worst fall: from the plan’s best close to a later one. Return and risk are judged against all on day one, case by case, by resampling months in blocks as long as the hold, Student’s t for how few such stretches there are, Holm’s correction over every way, hold and measure, the same sign in both halves of the time, and still so without the 3 largest.',
+    );
+    for (const [b, on] of had)
+      for (const r of b.readings.filter((r) => r.n)) say('', `In short, ${on}, ${HOLDS[r.id].name.toLowerCase()} (${r.n} cases, ${r.young} too young):`, '', ...buildFindings(r).map((f) => `- ${fill(f)}`));
+    table('build_plans', had.flatMap(([b, on]) => b.readings.flatMap((r) => r.plans.map((p) => ({ on, r, p })))), [
+      { name: 'begun_on', about: 'whose first days', get: (v: { on: string; r: BuildReading; p: PlanRow }) => v.on },
+      { name: 'hold', about: 'the exit', get: (v) => HOLDS[v.r.id].name },
+      { name: 'way', about: 'how the money went in', get: (v) => PLANS[v.p.id].name },
+      { name: 'cases', about: 'old enough for the hold', get: (v) => v.r.n },
+      { name: 'result_pct_of_plan', about: 'average, in percent of the money planned', get: (v) => v.p.ret },
+      { name: 'middle_pct_of_plan', about: 'median', get: (v) => v.p.median },
+      { name: 'won_pct', about: 'cases that made money', get: (v) => pct(v.p.won, v.r.n) },
+      { name: 'result_pct_of_put_in', about: 'everything made, in percent of everything put in', get: (v) => v.p.onPut },
+      { name: 'put_in_pct', about: 'average part of the plan put in', get: (v) => v.p.put },
+      { name: 'never_put_in_pct', about: 'and never', get: (v) => 100 - v.p.put },
+      { name: 'price_paid_pct', about: 'average price paid against the first day’s', get: (v) => v.p.cost },
+      { name: 'worst_fall_pct_of_plan', about: 'average over the cases', get: (v) => v.p.fall },
+      { name: 'worst_fall_single_pct', about: 'the worst single case', get: (v) => v.p.deepest },
+      { name: 'worst_fall_pct_of_put_in', about: 'all falls in percent of everything put in', get: (v) => v.p.fallOnPut },
+      { name: 'stopped_pct', about: 'cases the stop sold', get: (v) => (v.r.id === 'stop' ? pct(v.p.stopped, v.r.n) : null) },
+      { name: 'orders', about: 'buys, on average', get: (v) => v.p.orders, digits: 1 },
+      { name: 'charges_pct', about: 'charges in percent of the plan', get: (v) => v.p.charges, digits: 3 },
+      { name: 'return_against_one_buy', about: 'points of the plan, against all on day one', get: (v) => v.p.gap },
+      { name: 'return_range_low', about: 'the low end, 90 times in 100', get: (v) => v.p.ci90?.[0] },
+      { name: 'return_range_high', about: 'and the high end', get: (v) => v.p.ci90?.[1] },
+      { name: 'return_verdict', about: 'as told above', get: (v) => (v.p.verdict ? RETURN[v.p.verdict] : null) },
+      { name: 'fall_against_one_buy', about: 'the worst fall less all on day one’s; negative: a smaller fall', get: (v) => v.p.fallGap },
+      { name: 'fall_range_low', about: 'the low end, 90 times in 100', get: (v) => v.p.fallCi90?.[0] },
+      { name: 'fall_range_high', about: 'and the high end', get: (v) => v.p.fallCi90?.[1] },
+      { name: 'risk_verdict', about: 'as told above', get: (v) => (v.p.fallVerdict ? RISK[v.p.fallVerdict] : null) },
+    ]);
+  };
+  /** How long uptrends last, on every stock: nothing of the owner's in it. */
+  const sayTrends = (t: Trends) => {
+    say(
+      '## How long uptrends last, on every stock',
+      '',
+      `- The owner’s claim: when a stock starts a new uptrend it generally runs for one to two years, with pullbacks in between. Tested on ${t.stocks} companies listed on NSE today (${t.known} with enough prices), ${t.starts} starts, ${t.from ?? '?'} to ${t.to ?? '?'}.`,
+      '- A start, known at that close: the highest close of 252 sessions, the 50-day average over the 200-day, the 200-day over its own of 20 sessions before, none such in the 126 sessions before, liquid as in the RSI test. Bought at the next open that can be, plus 0.1%: the start price.',
+      ...Object.values(ENDS).map((e) => `- ${e.name}: ${e.about}.`),
+      '- A trend not over yet counts as running for as long as it is known (Kaplan and Meier), never as ended. Gains are of trends begun two years ago or more, except by year, where they are so far. Months are 21 sessions.',
+      `- ${t.inside} starts came while the stock’s trend before still ran by the averages.`,
+      '- Pullbacks: falls of 5% or more from a highest close before a new one. Stops: a close that far under, sold at the next open, within the first 12 months and before the trend’s end.',
+      '- Judged: whether more than half last 12 months, and the groups by the year before against the least risen one, by resampling months in 12-month blocks with Holm’s correction, both halves of the time agreeing.',
+      '- Companies delisted since are missing, and they mostly fell first: trends look longer and gains larger than they were. Much of this history was a strong market.',
+      '',
+      'In short:',
+      '',
+      ...trendFindings(t).map((f) => `- ${fill(f)}`),
+    );
+    type R = { end: string; group: string; x: TrendRow };
+    table('trend_lengths', t.readings.flatMap((r) => [['all', r.all] as const, ...RISES.map((n, i) => [n, r.rises[i]!] as const), ...r.years.map(([y, x]) => [`began in ${y}`, x] as const)].map(([group, x]): R => ({ end: ENDS[r.id].name, group, x }))), [
+      { name: 'lasts', about: 'what ends a trend', get: (v: R) => v.end },
+      { name: 'group', about: 'all, by the rise of the year before, or by the year begun', get: (v) => v.group },
+      { name: 'trends', about: 'how many began', get: (v) => v.x.n },
+      { name: 'still_running', about: 'of them, not over yet', get: (v) => v.x.running },
+      ...MONTHS.map((m, i): Col<R> => ({ name: `after_${m}_months_pct`, about: `still running after ${m} months`, get: (v) => v.x.alive[i], digits: 1 })),
+      { name: 'middle_months', about: 'months until half had ended; empty: over half still run', get: (v) => months(v.x.middle), digits: 1 },
+      { name: 'gains_of', about: 'trends the next figures are of', get: (v) => v.x.old },
+      { name: 'end_middle_pct', about: 'median gain at the end', get: (v) => v.x.gain },
+      { name: 'end_avg_pct', about: 'average', get: (v) => v.x.gainAvg },
+      { name: 'peak_middle_pct', about: 'median gain at the highest close', get: (v) => v.x.peak },
+      { name: 'peak_avg_pct', about: 'average', get: (v) => v.x.peakAvg },
+      { name: 'gained_50_pct', about: 'percent of them up 50% or more at a close', get: (v) => v.x.half, digits: 1 },
+      { name: 'gained_100_pct', about: 'and 100%', get: (v) => v.x.double, digits: 1 },
+    ]);
+    type P = { end: string; kind: string; x: Pulls };
+    table('trend_pullbacks', t.readings.flatMap((r) => [['lasted 12 months or more', r.long] as const, ['failed before', r.failed] as const].map(([kind, x]): P => ({ end: ENDS[r.id].name, kind, x }))), [
+      { name: 'lasts', about: 'what ends a trend', get: (v: P) => v.end },
+      { name: 'kind', about: 'how it turned out', get: (v) => v.kind },
+      { name: 'trends', about: 'how many', get: (v) => v.x.trends },
+      { name: 'had_one_pct', about: 'with a pullback', get: (v) => v.x.any, digits: 1 },
+      { name: 'middle_number', about: 'pullbacks of the middle trend', get: (v) => v.x.middle, digits: 1 },
+      { name: 'avg_number', about: 'on average', get: (v) => v.x.each, digits: 1 },
+      { name: 'a_year', about: 'for each 252 sessions of trend', get: (v) => v.x.aYear, digits: 1 },
+      { name: 'depth_middle_pct', about: 'median depth', get: (v) => v.x.depth?.[0] },
+      { name: 'depth_75_pct', about: '75th percentile', get: (v) => v.x.depth?.[1] },
+      { name: 'depth_90_pct', about: '90th percentile', get: (v) => v.x.depth?.[2] },
+      { name: 'sessions_middle', about: 'from the high to a new one, median', get: (v) => v.x.days?.[0], digits: 0 },
+      { name: 'sessions_90', about: '90th percentile', get: (v) => v.x.days?.[1], digits: 0 },
+      { name: 'deepest_middle_pct', about: 'the deepest pullback of each trend, median', get: (v) => v.x.deepest },
+      { name: 'last_fall_pct', about: 'the fall it ended in, median', get: (v) => v.x.last },
+    ]);
+    type S = { end: string; s: TrendStop };
+    table('trend_stops', t.readings.flatMap((r) => r.stops.map((s): S => ({ end: ENDS[r.id].name, s }))), [
+      { name: 'lasts', about: 'what ends a trend', get: (v: S) => v.end },
+      { name: 'under', about: 'what the stop is measured from', get: (v) => (v.s.trail ? 'the highest close' : 'the start price') },
+      { name: 'stop_pct', about: 'how far under', get: (v) => v.s.pct, digits: 0 },
+      { name: 'good_sold_pct', about: 'of the trends of 12 months or more, sold in those months', get: (v) => v.s.sold, digits: 1 },
+      { name: 'failed_cut_pct', about: 'of the failed ones, sold before their end', get: (v) => v.s.cut, digits: 1 },
+      { name: 'failed_with_pct', about: 'the failed ones’ average result with it', get: (v) => v.s.with },
+      { name: 'failed_without_pct', about: 'and without', get: (v) => v.s.without },
+    ]);
+    table('trend_after_rise', t.rises.map((x, i) => ({ group: RISES[i]!, x })), [
+      { name: 'year_before', about: 'the rise of the 252 sessions before the start', get: (v: { group: string; x: Rise }) => v.group },
+      { name: 'starts', about: 'with 12 months after them', get: (v) => v.x.n },
+      { name: 'avg_pct', about: 'average move over those 12 months', get: (v) => v.x.avg },
+      { name: 'middle_pct', about: 'median', get: (v) => v.x.median },
+      { name: 'over_nifty_points', about: 'average less NIFTY 50’s', get: (v) => v.x.over },
+      { name: 'over_nifty_against_first', about: 'that, less the least risen group’s', get: (v) => v.x.gap },
+      { name: 'over_nifty_verdict', about: 'whether that is clear', get: (v) => (v.x.verdict ? APART[v.x.verdict] : null) },
+      { name: 'deepest_fall_middle_pct', about: 'deepest fall from a high in them, median', get: (v) => v.x.fall?.[0] },
+      { name: 'deepest_fall_90_pct', about: '90th percentile', get: (v) => v.x.fall?.[1] },
+      { name: 'under_start_pct', about: 'lowest close under the start price, median', get: (v) => v.x.under },
+      { name: 'fall_against_first', about: 'average deepest fall less the least risen group’s', get: (v) => v.x.fallGap },
+      { name: 'fall_verdict', about: 'whether that is clear', get: (v) => (v.x.fallVerdict ? APART[v.x.fallVerdict] : null) },
+    ]);
+  };
   /** Weekly RSI at 80 a second and third time, on every stock: nothing of the owner's in it. */
   const sayWeekly = (w: RsiStudy) => {
     say(
@@ -291,7 +416,7 @@ export function exportText(ask: ExportAsk): string {
     ...(ask.without === 'browser' ? ['The tradebook is kept in the browser only, with no server behind it: there are no setups, sectors, splits, NIFTY comparisons, prices of open positions or prices after a sale. A stock that split while held can show a loss that never happened.'] : []),
     ...(ask.without === 'failed' ? ['The server’s prices could not be read when this file was made: there are no setups, sectors, splits, NIFTY comparisons, prices of open positions or prices after a sale. A stock that split while held can show a loss that never happened.'] : []),
     ...(context && !context.nifty?.length ? ['NIFTY 50’s closes were not there: comparisons with it are empty.'] : []),
-    ...([[ask.exits, 'The owner’s buys with other exits are'], [ask.weekly, 'The test of weekly RSI on every stock is']] as const).flatMap(([had, what]) => (had ? [] : [`${what} not in this file: ${ask.noExits ?? 'not worked out when it was made'}.`])),
+    ...([[ask.exits, 'The owner’s buys with other exits are'], [ask.exits?.build, 'The ways to build a position on the owner’s first buys are'], [ask.weekly, 'The test of weekly RSI on every stock is'], [ask.trends, 'How long uptrends last on every stock is']] as const).flatMap(([had, what]) => (had ? [] : [`${what} not in this file: ${ask.noExits ?? 'not worked out when it was made'}.`])),
     ...(context?.left ? [`The oldest ${context.left} stock-days had no look-up on the server.`] : []),
   ];
   say('## What is missing', '', ...(missing.length ? missing.map((m) => `- ${m}`) : ['- Nothing as a whole. Single gaps are empty cells, or said in a status column.']));
@@ -529,7 +654,9 @@ export function exportText(ask: ExportAsk): string {
 
   // 8. The exit test.
   if (ask.exits) sayExits(ask.exits);
+  sayBuilt([[ask.exits?.build, 'the owner’s own first buys'], [ask.trends?.build, 'every uptrend start']]);
   if (ask.weekly) sayWeekly(ask.weekly);
+  if (ask.trends) sayTrends(ask.trends);
 
   // 9. What is left out.
   const keys = stockKeys(trades);
