@@ -122,6 +122,21 @@ export interface DrawingShape {
   timeframe?: string;
 }
 
+/** Where a written note's words stand on the page after a frame: its first line's anchor, the plot they are cut off at,
+ *  and its lines as they are wrapped, one a line. `middle`: the line stands by its middle, not its foot. */
+export interface NoteSpot {
+  x: number;
+  y: number;
+  size: number;
+  centred: boolean;
+  middle: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  lines: string;
+}
+
 export type ChartEvent =
   /** `pane`: the indicator pane it was drawn in, on its values: a study's group (`pct`, `oi`…) or a script's kind (`fx-tradoor.rsiribbon`); absent for the candles'. */
   | { type: 'drawingCreated'; kind: string; points: DrawingPoint[]; pane?: string }
@@ -135,6 +150,8 @@ export type ChartEvent =
   /** A note's frame dragged: the width its words wrap at (null: they do not), their size, and its anchors. */
   | { type: 'noteSized'; id: number; points: DrawingPoint[]; wrap: number | null; size: number }
   | { type: 'editRequested'; id: number }
+  /** The note being typed on the chart moved, or was wrapped anew. */
+  | { type: 'noteSpot'; id: number; spot: NoteSpot }
   | { type: 'toolFinished' }
   /** A tool that reads the candles (a position, an anchored VWAP, a volume profile…) started in an indicator's pane: not drawn. */
   | { type: 'candlesOnly'; kind: string }
@@ -380,6 +397,8 @@ export type ToWorker =
   | { t: 'tool'; id: string; value: string; style: Record<string, string | number | boolean> }
   | { t: 'magnet'; id: string; value: MagnetMode }
   | { t: 'drawings'; id: string; list: DrawingShape[] }
+  /** The note being typed on the chart: where its words stand is told after each frame that moves them. */
+  | { t: 'typing'; id: string; value: number | null }
   /** The market's active price alerts. */
   | { t: 'alerts'; id: string; list: { id: number; price: number; style?: AlertStyle }[] }
   /** Minutes whose taker flow ran hard, marked on the candles. */

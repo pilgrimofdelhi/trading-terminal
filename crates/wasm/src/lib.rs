@@ -19,7 +19,7 @@ use tradoor_core::studies::STUDIES;
 use tradoor_core::timeframe::fold_at;
 use tradoor_core::{ChartTimeframe, Interval};
 use tradoor_render::drawings::Dash;
-use tradoor_render::{Anchor, Chart, DrawingKind, DrawingShape, DrawingStyle, Event, Magnet};
+use tradoor_render::{Align, Anchor, Baseline, Chart, DrawingKind, DrawingShape, DrawingStyle, Event, Magnet};
 use wasm_bindgen::prelude::*;
 
 use crate::js::{candles, columns, get, obj, opt, set, with_taker};
@@ -464,6 +464,19 @@ impl ChartEngine {
     /// The reader's drawing under a right-click, -1 when none.
     pub fn drawing_menu_at(&self, x: f32, y: f32) -> f64 {
         self.chart.drawing_menu_at(self.chart.chart_x(x), y).map_or(-1.0, |id| id as f64)
+    }
+
+    /// Where a written note's words stand on the page, and its lines as they are wrapped; null when it is not on the chart.
+    pub fn note_spot(&self, id: f64) -> JsValue {
+        let Some((words, plot)) = self.chart.note_spot(id as i64) else { return JsValue::NULL };
+        let o = obj();
+        for (key, v) in [("x", words.x), ("y", words.y), ("size", words.size), ("left", plot.x), ("top", plot.y), ("width", plot.w), ("height", plot.h)] {
+            set(&o, key, f64::from(v));
+        }
+        set(&o, "centred", words.align == Align::Center);
+        set(&o, "middle", words.baseline == Baseline::Middle);
+        set(&o, "lines", words.lines.join("\n"));
+        o.into()
     }
 
     pub fn cursor(&self) -> String {

@@ -1470,6 +1470,12 @@ impl Bhavcopy {
         listing.stocks.iter().map(|s| (s.isin.clone(), s.code.clone(), s.ticker.clone(), s.name.clone())).collect()
     }
 
+    /// Each listed stock's symbol, ticker and ISIN.
+    pub fn symbols(&self) -> Vec<(String, String, String)> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.stocks.iter().map(|s| (s.symbol.clone(), s.ticker.clone(), s.isin.clone())).collect()
+    }
+
     /// The listed stocks' symbols by ISIN, by BSE scrip code, and by ticker.
     pub fn maps(&self) -> (HashMap<String, String>, HashMap<String, String>, HashMap<String, String>) {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
@@ -1955,7 +1961,7 @@ fn seen_in_prices(f: f64, opened: f64, closed: f64) -> bool {
 /// `BONUS a:b` (a new share for every b held) `b/(a+b)`; a split or consolidation of the face
 /// value (`FVSPLT FRM RS 10 TO RS 2`, `FV SPLT FRM RS 5 TO RE 1`) the new face value over the
 /// old. A purpose may hold both. Rights, dividends and the rest are none.
-fn action_factors(purpose: &str) -> Vec<f64> {
+pub(crate) fn action_factors(purpose: &str) -> Vec<f64> {
     let p = purpose.to_ascii_uppercase();
     let numbers = |s: &str| -> Vec<f64> {
         let mut out = Vec::new();

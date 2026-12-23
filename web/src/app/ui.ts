@@ -14,8 +14,7 @@ export type Overlay =
   | { kind: 'help' }
   /** A timeframe typed (`15`, `1D`), begun with the key that opened it; or a date for the chart to go to. */
   | { kind: 'interval'; panelId: string; initial: string }
-  | { kind: 'goto'; panelId: string }
-  | { kind: 'note'; of: string; initial?: string; save(label: string, style: Style): void };
+  | { kind: 'goto'; panelId: string };
 
 export const [overlay, setOverlay] = createSignal<Overlay | null>(null);
 

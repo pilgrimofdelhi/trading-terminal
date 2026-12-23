@@ -104,18 +104,31 @@ export interface PlanState {
   entries: number;
 }
 
-export interface PlanItem {
+/** A stock of a day's list, as it is saved. */
+export interface PlanEntry {
   market: string;
-  symbol: string;
   mode: ItemMode;
   product: ItemProduct;
+  /** On the bench: no new entry of the rules' own, its mode and product kept for its return. */
+  benched: boolean;
+}
+
+export interface PlanItem extends PlanEntry {
+  symbol: string;
   mtf: { eligible: boolean; leverage: number | null };
   state: PlanState;
+}
+
+/** The sessions a list can be made for, today's (when there is one) and the next, and today's close; by the server's calendar. */
+export interface Sessions {
+  days: string[];
+  close: number | null;
 }
 
 export interface Plan {
   date: string;
   items: PlanItem[];
+  sessions?: Sessions;
 }
 
 /** What the market regime did to an entry's size (the server's audit trail): which, how likely, by how much, and the rules' shares before it. */
@@ -420,6 +433,7 @@ export function parsePlan(raw: unknown): Plan | null {
   if (!isObj(raw)) return null;
   return {
     date: text(raw.date),
+    ...(isObj(raw.sessions) && Array.isArray(raw.sessions.days) ? { sessions: { days: raw.sessions.days.filter((d) => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d)), close: typeof raw.sessions.close === 'number' ? raw.sessions.close : null } } : {}),
     items: list(raw.items, (o) => {
       const s = isObj(o.state) ? o.state : {};
       const m = isObj(o.mtf) ? o.mtf : {};
@@ -429,6 +443,7 @@ export function parsePlan(raw: unknown): Plan | null {
         symbol: text(o.symbol) || symbolFromMarket(market),
         mode: oneOf(o.mode, ITEM_MODES, 'inherit'),
         product: oneOf(o.product, ITEM_PRODUCTS, 'auto'),
+        benched: o.benched === true,
         mtf: { eligible: m.eligible === true, leverage: numOrNull(m.leverage) },
         state: {
           pdh: numOrNull(s.pdh),
@@ -745,7 +760,7 @@ export const api = {
   settings: (f?: typeof fetch) => call('/settings', {}, parseSettings, f),
   saveSettings: (s: TradeSettings, f?: typeof fetch) => call('/settings', { method: 'PUT', body: { ...s, paper: true } }, parseSaved, f),
   plan: (date: string, f?: typeof fetch) => call(`/plan?date=${enc(date)}`, {}, parsePlan, f),
-  savePlan: (date: string, items: { market: string; mode: ItemMode; product: ItemProduct }[], f?: typeof fetch) => call('/plan', { method: 'PUT', body: { date, items } }, (r) => parsePlan(r) ?? { date, items: [] }, f),
+  savePlan: (date: string, items: PlanEntry[], f?: typeof fetch) => call('/plan', { method: 'PUT', body: { date, items } }, (r) => parsePlan(r) ?? { date, items: [] }, f),
   tickets: (f?: typeof fetch) => call('/tickets', {}, parseTickets, f),
   confirm: (id: string, qty: number | undefined, f?: typeof fetch) =>
     call(`/tickets/${enc(id)}/confirm`, { method: 'POST', body: qty === undefined ? undefined : { qty }, notFound: 'This ticket is gone: it expired or was already handled.' }, ok, f),
@@ -832,11 +847,14 @@ export function parseShortlist(text: string, find: (ticker: string) => string | 
   return { markets, unmatched };
 }
 
-/** The plan's new items: the markets pasted, each keeping its mode and product where it was already planned. */
-export function mergePlan(current: readonly PlanItem[], markets: readonly string[], replace: boolean): { market: string; mode: ItemMode; product: ItemProduct }[] {
+/** What is saved of a stock on the list. */
+export const planEntry = ({ market, mode, product, benched }: PlanEntry): PlanEntry => ({ market, mode, product, benched });
+
+/** The plan's new items: the markets pasted, each keeping its mode, product and place on the bench where it was already planned; a new one is not benched. */
+export function mergePlan(current: readonly PlanEntry[], markets: readonly string[], replace: boolean): PlanEntry[] {
   const keep = (m: string) => current.find((i) => i.market === m);
   const all = replace ? [...markets] : [...current.map((i) => i.market), ...markets.filter((m) => !keep(m))];
-  return all.map((market) => ({ market, mode: keep(market)?.mode ?? 'inherit', product: keep(market)?.product ?? 'auto' }));
+  return all.map((market) => ({ market, mode: keep(market)?.mode ?? 'inherit', product: keep(market)?.product ?? 'auto', benched: keep(market)?.benched ?? false }));
 }
 
 // ---------------------------------------------------------------- words and figures
@@ -1217,15 +1235,50 @@ export async function loadSettings(): Promise<void> {
 let loadsAsked = 0;
 let loadShown = 0;
 
+/**
+ * Another day's plan, while a panel shows one (lib/plan-day). Today's stays in
+ * `plan`: the ticket's stop is worked out from today's figures.
+ */
+const [otherPlan, setOtherPlan] = createSignal<Loaded<Plan>>({ kind: 'loading' });
+export { otherPlan };
+let otherDay: string | null = null;
+/** Show another day's plan beside today's; today's own needs no asking. */
+export function showPlanOf(date: string): void {
+  const next = date === istDate(Date.now()) ? null : date;
+  if (next === otherDay) return;
+  otherDay = next;
+  if (next) void readPlan(next);
+}
+/** Past midnight the day that was the next one is today's own plan. */
+function dayTurned(): void {
+  if (otherDay === istDate(Date.now())) otherDay = null;
+}
+/** Goes up with every save, before it is sent and once it is answered: a read begun before is of the old list. */
+let planSaves = 0;
+async function readPlan(date: string): Promise<void> {
+  const saves = planSaves;
+  takePlan(date, saves, await api.plan(date));
+}
+/** A day's plan as read, dropped when it was saved since or its day is no longer shown. */
+function takePlan(date: string, saves: number, got: Result<Plan>): void {
+  if (saves !== planSaves) return;
+  dayTurned();
+  if (date === otherDay) setOtherPlan((x) => nextLoad(x, got));
+  else if (date === istDate(Date.now())) setPlan((x) => nextLoad(x, got));
+}
+
 /** Everything the panel shows, asked at once. */
 export async function loadAll(date = istDate(Date.now())): Promise<void> {
+  dayTurned();
+  if (otherDay) void readPlan(otherDay);
+  const saves = planSaves;
   const n = ++loadsAsked;
   const [s, p, pos, r, rv, tk] = await Promise.all([api.settings(), api.plan(date), api.positions(), api.risk(), api.review(), api.tickets()]);
   // A poll asked before an exit or the kill switch can answer after the load that followed it: not shown over it.
   if (n < loadShown) return;
   loadShown = n;
   setSettings((x) => nextLoad(x, s));
-  setPlan((x) => nextLoad(x, p));
+  if (saves === planSaves) setPlan((x) => nextLoad(x, p));
   setPositions((x) => nextLoad(x, pos));
   setRisk((x) => nextLoad(x, r));
   setReview((x) => nextLoad(x, rv));
@@ -1268,9 +1321,11 @@ export async function resetPaper(o: { capital?: number; force?: boolean }): Prom
 }
 
 /** Save the plan and show what the server now holds. */
-export async function savePlan(date: string, items: { market: string; mode: ItemMode; product: ItemProduct }[]): Promise<Result<Plan>> {
+export async function savePlan(date: string, items: PlanEntry[]): Promise<Result<Plan>> {
+  planSaves++;
   const got = await api.savePlan(date, items);
-  if (got.ok) await api.plan(date).then((p) => setPlan((x) => nextLoad(x, p)));
+  planSaves++;
+  if (got.ok) await readPlan(date);
   return got;
 }
 
@@ -1305,6 +1360,7 @@ export function watchTrade(): () => void {
     if (--panels === 0) {
       stopPanelPoll?.();
       stopPanelPoll = null;
+      otherDay = null;
     }
   };
 }

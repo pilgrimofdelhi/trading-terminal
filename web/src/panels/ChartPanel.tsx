@@ -5,16 +5,17 @@
  */
 import { batch, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
-import { MAC, pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
+import { isTypingTarget, MAC, pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
 import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRail';
 import { call, debugClient, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
-import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
+import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, NoteSpot, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
 import type { BacktestState } from '../lib/backtest-state';
 import { api, catalog, errorText, type AlertStyle, type ChartKind, type Drawing, type Product } from '../lib/api';
 import type { DrawingPatch } from '../components/DrawingSettings';
 import { defaultStyle, engineKind, LOCAL_TOOLS, NOTE_KINDS, rememberLook, RULER, visibleOn, type Style } from '../lib/drawing-style';
 import { orderOf, painted, reorder, type OrderMove } from '../lib/drawing-order';
+import type { TypedNote } from '../lib/typed-note';
 import { before, DrawingHistory, type DrawingChange, type DrawingRef, type Step } from '../lib/drawing-history';
 import { demoRate, forceFlatRenderer } from '../lib/demo';
 import { flowMarks, watchFlowMarks } from '../lib/flow-marks';
@@ -95,6 +96,8 @@ const ORDER_MOVES: [OrderMove, string][] = [
   ['backward', 'Send backward'],
   ['back', 'Send to back'],
 ];
+/** The id a new note has on the chart while it is typed, before it is a drawing: below every other kind's. */
+const TYPED = -7_000_000;
 /** A drawing copied, on any chart: Ctrl+V or the chart's menu puts it on the chart in use. */
 const [copied, setCopied] = createSignal<Pick<Drawing, 'kind' | 'points' | 'label' | 'style'>[] | null>(null);
 const DrawingToolbar = lazy(() => import('../components/DrawingToolbar').then((m) => ({ default: m.DrawingToolbar })));
@@ -103,7 +106,10 @@ const DrawingSheet = lazy(() => import('../components/DrawingSheet').then((m) =>
 /** The TPO chart's quick settings, loaded when first opened. */
 const TpoMenu = lazy(() => import('../components/TpoMenu'));
 const TimeframeMenu = lazy(() => import('../components/TimeframeMenu').then((m) => ({ default: m.TimeframeMenu })));
-ready(DrawingSettings, StudySettings, TimeframeMenu);
+/** A note typed on the chart, and what is kept of it: loaded with the first tool that writes one, or once the page is idle. */
+let notes: typeof import('../components/ChartTyping') | undefined;
+const ChartTyping = lazy(() => import('../components/ChartTyping').then((m) => (notes = m)));
+ready(DrawingSettings, StudySettings, TimeframeMenu, ChartTyping);
 /** The card over a flow mark: loaded the first time one is hovered. */
 import type { StockEvent } from '../components/EventLens';
 const FlowLens = lazy(() => import('../components/FlowLens'));
@@ -316,6 +322,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const [drawError, setDrawError] = createSignal<string | null>(null);
   /** The drawing whose settings dialog is open. */
   const [editing, setEditing] = createSignal<number | null>(null);
+  /** The note being typed on the chart. Kept out of `drawings` until finished, so it is one step to undo. */
+  const [typing, setTyping] = createSignal<TypedNote | null>(null);
+  const typingId = createMemo(() => typing()?.drawing.id ?? null);
+  /** Where the engine has its words. */
+  const [noteSpot, setNoteSpot] = createSignal<NoteSpot | null>(null);
   /** The chart's menu, the TPO profile it was opened on, if any, and the bar with no footprint it may fill. */
   const [menu, setMenu] = createSignal<{ x: number; y: number; tpo?: TpoHover; fill?: number; axis?: boolean; trade?: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -1170,7 +1181,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   );
   createEffect(sendTool);
   createEffect(() => send({ t: 'magnet', id: sid, value: magnet() }));
-  createEffect(() => send({ t: 'selected', id: sid, value: selected(), also: also() }));
+  // One being typed has its field's frame, not the grips.
+  createEffect(() => send({ t: 'selected', id: sid, value: typingId() === null ? selected() : null, also: typingId() === null ? also() : [] }));
   // Every timeframe shows the market's drawings, bar those hidden on this one,
   // and a pattern the Signal panel opened here, locked so the pointer passes through.
   // The rail's eye and lock leave them out or let the pointer through, on every chart.
@@ -1178,12 +1190,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const tf = timeframe();
     const p = pattern();
     const view = chartView();
+    const t = typing();
     send({
       t: 'drawings',
       id: sid,
       list: [
         ...painted(view.hideDrawings ? [] : drawings())
           .filter((d) => visibleOn(d.style, tf) && !d.style.hidden)
+          .concat(t?.isNew ? t.drawing : [])
+          .map((d) => (d.id === t?.drawing.id ? notes!.typed(d, t) : d))
           .map((d) => ({ id: d.id, kind: d.kind, points: d.points, label: d.label, style: view.lockDrawings ? { ...d.style, locked: true } : d.style, timeframe: d.timeframe })),
         ...(p ? patternParts(p).map((d, i) => ({ id: -1_000_000 - i, ...d, style: { ...d.style, locked: true } })) : []),
         ...(quickMeasure() ? [{ id: -4_000_000, kind: 'measure', points: quickMeasure()!.points, label: null, style: { ...defaultStyle(RULER), ...(quickMeasure()!.pane ? { pane: quickMeasure()!.pane } : {}), locked: true } }] : []),
@@ -1195,6 +1210,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       ],
     });
   });
+  createEffect(() => send({ t: 'typing', id: sid, value: typingId() }));
   // A drawing hidden or locked is no longer the one selected.
   createEffect(() => (chartView().hideDrawings || chartView().lockDrawings) && selected() !== null && selected()! >= 0 && setSelected(null));
   // A tool armed while the drawings are hidden shows them again, or the new one would vanish as it is made.
@@ -1350,6 +1366,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   // keeps them without a refetch, and switching to TPO reads its own.
   createEffect(
     on([market, timeframe, chartKind], ([m, , kind], prev) => {
+      // What is being typed goes to the chart it was begun on.
+      finishTyping();
       batch(() => {
         setTool('');
         setSelected(null);
@@ -1386,6 +1404,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       const [s, e] = [selected(), editing()];
       if (s !== null && s >= 0 && !list.some((d) => d.id === s)) setSelected(null);
       if (e !== null && !list.some((d) => d.id === e)) setEditing(null);
+      if (typing() && !typing()!.isNew && !list.some((d) => d.id === typingId())) setTyping(null);
     });
   });
   /** Tells the other charts of this market. A training chart has none. */
@@ -1402,8 +1421,18 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const [moved, setMoved] = createSignal(0);
   const history = new DrawingHistory(() => setMoved((n) => n + 1));
 
-  /** Save a drawing. `ref`: one undo is bringing back, which keeps its steps. */
-  async function saveDrawing(input: { kind: string; points: DrawingPoint[]; label?: string | null; style: Style; timeframe?: string }, ref?: DrawingRef): Promise<void> {
+  /** Taken off again while still on their way to the server: deleted there once it answers. */
+  const dropped = new Set<number>();
+  /** The words of those written over after the chart had moved on, before the server answered. */
+  const rewritten = new Map<number, DrawingChange>();
+  /** One saved for a chart this panel has left, on every chart that shows it; here too, should it be back on it. */
+  const landed = (m: string, kind: ChartKind, drawing: Drawing) => {
+    if (onSameChart(m, kind)) setDrawings((list) => [...list.filter((d) => d.id !== drawing.id), drawing]);
+    tellCharts(m, kind, { saved: drawing });
+  };
+
+  /** Save a drawing: whether it was. `ref`: one undo is bringing back, which keeps its steps. */
+  async function saveDrawing(input: { kind: string; points: DrawingPoint[]; label?: string | null; style: Style; timeframe?: string }, ref?: DrawingRef): Promise<boolean> {
     const m = market();
     const kind = chartKind();
     const tf = input.timeframe ?? timeframe();
@@ -1417,31 +1446,43 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     try {
       const { drawing } = await api.createDrawing(m, tf, kind, { kind: input.kind, points: input.points, label: input.label ?? undefined, style: input.style });
       setDrawError(null);
-      const kept = onSameChart(m, kind) && drawings().some((d) => d.id === temporary.id);
-      if (!kept) {
-        // Undone, or the chart moved on, before the server answered.
+      if (dropped.delete(temporary.id)) {
+        // Undone or deleted before the server answered.
         void api.deleteDrawing(drawing.id).catch(() => {});
-        return;
+        return true;
+      }
+      if (!onSameChart(m, kind) || !drawings().some((d) => d.id === temporary.id)) {
+        // The chart moved on meanwhile: the drawing stays with the market it was made on.
+        const words = rewritten.get(temporary.id);
+        rewritten.delete(temporary.id);
+        landed(m, kind, words ? (await api.updateDrawing(drawing.id, words)).drawing : drawing);
+        return true;
       }
       history.rekey(r, drawing.id);
       // Moved or restyled before the server answered: that change stands, and is sent now under its id.
       const now = drawings().find((d) => d.id === temporary.id);
       const changed = now !== undefined && (now.points !== temporary.points || now.style !== temporary.style || now.label !== temporary.label);
       const saved = changed ? { ...drawing, points: now.points, style: now.style, label: now.label } : drawing;
-      setDrawings((list) => list.map((d) => (d.id === temporary.id ? saved : d)));
-      if (also().includes(temporary.id)) setAlso((ids) => ids.map((d) => (d === temporary.id ? drawing.id : d)));
-      if (selected() === temporary.id) setSelected(drawing.id);
+      batch(() => {
+        // Double-clicked meanwhile, it is typed on under its own id.
+        if (typingId() === temporary.id) setTyping((t) => t && { ...t, drawing: { ...t.drawing, id: drawing.id } });
+        setDrawings((list) => list.map((d) => (d.id === temporary.id ? saved : d)));
+        if (also().includes(temporary.id)) setAlso((ids) => ids.map((d) => (d === temporary.id ? drawing.id : d)));
+        if (selected() === temporary.id) setSelected(drawing.id);
+      });
       tellCharts(m, kind, { saved });
       if (changed) void changeDrawing(drawing.id, { points: now.points, style: now.style, label: now.label }, false);
+      return true;
     } catch (e) {
       setDrawError(errorText(e));
       history.forget(r);
       if (onSameChart(m, kind)) setDrawings((list) => list.filter((d) => d.id !== temporary.id));
+      return false;
     }
   }
 
   /** `pane`: the study pane it was drawn in, kept in its style; none for the candles. */
-  const createDrawing = (kind: string, points: DrawingPoint[], label?: string, pane?: string, look = kind, more?: Style) => saveDrawing({ kind, points, label, style: { ...defaultStyle(look), ...(pane && { pane }), ...more } });
+  const createDrawing = (kind: string, points: DrawingPoint[], pane?: string, look = kind) => saveDrawing({ kind, points, style: { ...defaultStyle(look), ...(pane && { pane }) } });
 
   /** How many times each drawing has been changed here: only the last change's answer is shown. */
   const changeTurn = new Map<number, number>();
@@ -1474,6 +1515,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const current = drawings().find((d) => d.id === drawingId);
     if (!current) return;
     if (record) history.record({ kind: 'delete', ref: history.ref(drawingId), drawing: current });
+    if (drawingId < 0) dropped.add(drawingId);
     setDrawings((list) => list.filter((d) => d.id !== drawingId));
     if (also().includes(drawingId)) setAlso((ids) => ids.filter((d) => d !== drawingId));
     if (selected() === drawingId) setSelected(null);
@@ -1628,6 +1670,52 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     void changeDrawing(d.id, { style });
   };
 
+  // ---- a note's words, typed where they stand on the chart (components/ChartTyping)
+  const leaveChart = () => send({ t: 'pointer', id: sid, kind: 'leave', x: 0, y: 0, button: 0 });
+  function typeIn(drawing: Drawing, isNew: boolean): void {
+    if (!notes) return void ChartTyping.preload().then(() => typeIn(drawing, isNew));
+    finishTyping();
+    leaveChart();
+    batch(() => {
+      setNoteSpot(null);
+      setTyping(notes!.begun(drawing, chartKind(), isNew));
+    });
+  }
+  /** The words kept as they stand, one step to undo. */
+  function finishTyping(): void {
+    const t = typing();
+    if (!t) return;
+    const was = (!t.isNew && drawings().find((d) => d.id === t.drawing.id)) || t.drawing;
+    const now = notes!.finished(was, t);
+    batch(() => {
+      setTyping(null);
+      if (!now) return;
+      if (t.ink) rememberLook(was.kind, now.style);
+      if (!onSameChart(was.market, t.chart)) void saveAway(now, t.chart, t.isNew);
+      // Refused, a new one's words are back under the caret with the reason beneath, unless something else is typed by then.
+      else if (t.isNew) void saveDrawing(now).then((saved) => saved || typing() || !onSameChart(was.market, t.chart) || isTypingTarget(document.activeElement) || setTyping(t));
+      else void changeDrawing(was.id, { label: now.label, style: now.style });
+    });
+  }
+  /** Words finished once this panel shows another market: saved to theirs, never to this one. */
+  async function saveAway(d: Drawing, kind: ChartKind, isNew: boolean): Promise<void> {
+    const words = { label: d.label, style: d.style };
+    if (!isNew && d.id < 0) return void rewritten.set(d.id, words);
+    try {
+      const { drawing } = await (isNew ? api.createDrawing(d.market, d.timeframe, kind, { kind: d.kind, points: d.points, label: d.label ?? undefined, style: d.style }) : api.updateDrawing(d.id, words));
+      landed(d.market, kind, drawing);
+    } catch (e) {
+      setDrawError(errorText(e));
+    }
+  }
+  // Its code before it is asked for: the keys pressed next are the note's.
+  createEffect(() => NOTE_KINDS.has(tool()) && void ChartTyping.preload());
+  addEventListener('pagehide', finishTyping);
+  onCleanup(() => {
+    removeEventListener('pagehide', finishTyping);
+    finishTyping();
+  });
+
   /** The settings dialog shows each change on the chart before it is saved. */
   const previewDrawing = (drawingId: number, patch: DrawingPatch) =>
     setDrawings((list) => list.map((d) => (d.id === drawingId ? { ...d, style: patch.style, label: patch.label, points: patch.points } : d)));
@@ -1676,6 +1764,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       setClearedTick((n) => n + 1);
       toast({ tone: 'info', title: tlf('{0} drawings cleared on {1}', n, symbolOf(market())), body: tl('Every timeframe · tap here to bring them back'), action: () => void undo() }, 8_000);
     }
+    for (const d of list) if (d.id < 0) dropped.add(d.id);
     setDrawings([]);
     setSelected(null);
     const [m, kind] = [market(), chartKind()];
@@ -1717,10 +1806,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           setQuickMeasure({ points, pane });
           break;
         }
-        // A note and a callout ask for their words first.
-        if (e.kind === 'text' || e.kind === 'callout' || e.kind === 'signpost' || e.kind === 'comment') setOverlay({ kind: 'note', of: e.kind, save: (label, style) => void createDrawing(e.kind, points, label, pane, e.kind, style) });
+        // A note is typed where it was put, and is a drawing once it has words.
+        if (NOTE_KINDS.has(e.kind)) typeIn({ id: TYPED, market: market(), timeframe: timeframe(), kind: e.kind, points, style: { ...defaultStyle(e.kind), ...(pane && { pane }) }, label: null, createdAt: Date.now() }, true);
         // A preset (a ray, an extended line) is saved as its kind with the preset's look.
-        else void createDrawing(e.kind, points, undefined, pane, engineKind(tool()) === e.kind ? tool() : e.kind);
+        else void createDrawing(e.kind, points, pane, engineKind(tool()) === e.kind ? tool() : e.kind);
         break;
       }
       case 'selection':
@@ -1744,9 +1833,16 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         void changeDrawing(e.id, { points: e.points, style: { ...style, textSize: e.size, ...(e.wrap === null ? {} : { wrap: true, wrapW: e.wrap }) } });
         break;
       }
-      case 'editRequested':
+      case 'editRequested': {
         editAskedAt = Date.now();
-        if (e.id >= 0) setEditing(e.id);
+        // A note's words are typed in place, its settings the toolbar's gear and the right-click menu's.
+        const d = drawings().find((x) => x.id === e.id);
+        if (d && NOTE_KINDS.has(d.kind)) typeIn(d, false);
+        else if (e.id >= 0) setEditing(e.id);
+        break;
+      }
+      case 'noteSpot':
+        if (e.id === typingId()) setNoteSpot(e.spot);
         break;
       case 'delete':
         // A paper line is cancelled by its ×, never by the Delete key.
@@ -2517,13 +2613,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             const onTime = p.y > (box?.clientHeight ?? 0) - 28;
             if (props.training || mobile() || tool() !== '' || onAxis || onTime) return;
             const asked = Date.now();
-            setTimeout(() => {
+            // Answered after what the double click itself opened is told, however busy the engine is.
+            void call('drawingAt', { id: sid, x: p.x, y: p.y }).then(() => {
               if (editAskedAt >= asked) return;
               if (doc.root.kind === 'split') return toggleMaximized(id);
               // Alone in the workspace: the pane under it fills the chart, and back.
               const group = maxed() ?? paneAt(p.y);
               if (group && stacking().length > 1) toggleMax(group);
-            }, 80);
+            });
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -2624,9 +2721,25 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               </button>
             </div>
           </Show>
-          <Show when={toolHint() || selected() !== null || drawError() || replayPicking()}>
+          <Show when={typing() && noteSpot()}>
+            {(spot) => (
+              <ChartTyping
+                spot={spot()}
+                kind={typing()!.drawing.kind}
+                text={typing()!.text}
+                runs={typing()!.runs}
+                style={notes!.typed(typing()!.drawing, typing()!).style}
+                theme={look()}
+                onEdit={(text, runs) => setTyping((t) => t && { ...t, text, runs })}
+                onInk={(ink) => setTyping((t) => t && { ...t, ink, runs: undefined })}
+                onOver={leaveChart}
+                onDone={finishTyping}
+              />
+            )}
+          </Show>
+          <Show when={typing() || toolHint() || selected() !== null || drawError() || replayPicking()}>
             <div class="hint" classList={{ 'over-replay': replayOpen() && !(footprintOn() && props.panel.footprintStats === true) }}>
-              {replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl('Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
+              {typing() ? tl(mobile() ? 'Tap outside to finish · select words to colour only those' : 'Enter starts a new line · select words to colour only those · esc or a click outside finishes') : replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl(NOTE_KINDS.has(selectedDrawing()?.kind ?? '') ? 'Drawing selected · double-click to type in it · Delete removes it, esc deselects' : 'Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
             </div>
           </Show>
@@ -2662,7 +2775,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             )}
           </Show>
           {/* One drawing's: with several picked, they are moved, copied and deleted together, by hand and keys. */}
-          <Show when={editing() === null && also().length === 0 && selectedDrawing()}>
+          <Show when={editing() === null && !typing() && also().length === 0 && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}

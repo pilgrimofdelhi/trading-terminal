@@ -18,7 +18,7 @@ import type { RatioSeries } from './ratio';
 import type { TradeSeries } from './seconds';
 import { lacksUtcOf, marketInterval } from './intervals';
 import { nativeOf } from '../lib/native';
-import type { CallName, Calls, ChartEvent, ChartStatus, DailyBars, FormulaRun, FromWorker, IndicatorValues, PointerKind, StrategyDrawing, StudyDefinition, ToWorker } from './protocol';
+import type { CallName, Calls, ChartEvent, ChartStatus, DailyBars, FormulaRun, FromWorker, IndicatorValues, NoteSpot, PointerKind, StrategyDrawing, StudyDefinition, ToWorker } from './protocol';
 import type { ViewKind } from '../lib/chart-view';
 import { followLiquidations } from '../lib/liquidation-feed';
 import { serverTicker } from '../lib/liquidation-venues';
@@ -301,6 +301,9 @@ class Slot {
   private cleanup: (() => void)[] = [];
   private status: ChartStatus = { loading: false, error: null, bars: 0, source: null, live: 'off', relayed: false, exhausted: false };
   private legendSent: unknown = null;
+  /** The note the page is typing on this chart, and where it was last told its words stand. */
+  private typing: number | null = null;
+  private spotSent: NoteSpot | null = null;
   private cursor = '';
   /** The time at its right edge when last seen or given, so only a scroll of its own goes to the others. */
   edge: number | undefined;
@@ -1477,6 +1480,21 @@ class Slot {
     }
   }
 
+  setTyping(id: number | null): void {
+    this.typing = id;
+    this.spotSent = null;
+    this.tellSpot();
+  }
+
+  /** None is told while the note's place is off the loaded bars: the page's field stays where it was. */
+  private tellSpot(): void {
+    if (this.typing === null) return;
+    const spot = this.engine.note_spot(this.typing) as NoteSpot | null;
+    if (!spot || same(spot, this.spotSent)) return;
+    this.spotSent = spot;
+    post({ t: 'event', id: this.id, event: { type: 'noteSpot', id: this.typing, spot } });
+  }
+
   /** The forming bar as trades last moved it, into the engine: before a picture, and from frames no oftener than LIVE_MS. */
   flushLive(): void {
     if (!this.liveDue) return;
@@ -1500,6 +1518,7 @@ class Slot {
         this.legendSent = legend;
         post({ t: 'legend', id: this.id, value: legend });
       }
+      this.tellSpot();
       const e = this.engine;
       // Then where the bars in view start a run of time: a stock's nights and weekends lie between its bars, not under them.
       if (this.heat) this.heat.postMessage([e.visible_from(), e.right_room(), e.bar_time_at(0) ?? NaN, e.bar_time_at(1e9) ?? NaN, e.price_at(0), e.price_at(500), e.price_at(1000), legend.axisX, legend.panes[legend.panes.findIndex((p: { group: string }) => p.group === 'price') + 1]?.top, ...e.time_runs(info(this.timeframe).barMs)]);
@@ -1899,6 +1918,9 @@ function handle(msg: ToWorker): void {
       break;
     case 'drawings':
       slot.engine.set_drawings(msg.list);
+      break;
+    case 'typing':
+      slot.setTyping(msg.value);
       break;
     case 'alerts':
       slot.engine.set_alerts(Float64Array.from(msg.list.flatMap((a) => [a.id, a.price, rgba(a.style?.color), DASHES[a.style?.dash ?? ''] ?? 0, a.style?.width ?? 0])));

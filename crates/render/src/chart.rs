@@ -5721,6 +5721,17 @@ impl Chart {
         self.drawing_near(x, y, false)
     }
 
+    /// A written note's words and the plot they are cut off at, both where the page has them:
+    /// what lays the caret over them while they are typed. None while its place is not on the chart.
+    pub fn note_spot(&self, id: i64) -> Option<(drawings::NoteWords, Rect)> {
+        let placed = self.place(self.drawings.iter().find(|d| d.id == Some(id))?, false)?;
+        let mut words = drawings::note_words(&placed, &self.theme)?;
+        // The scale on the left moves the whole plot over; a place scrolled off it goes with it.
+        let by = self.page_x(placed.plot.x) - placed.plot.x;
+        words.x += by;
+        Some((words, Rect { x: placed.plot.x + by, ..placed.plot }))
+    }
+
     /// The reader's own drawing under a right-click, a locked one too: its menu unlocks it.
     pub fn drawing_menu_at(&self, x: f32, y: f32) -> Option<i64> {
         if self.tool.is_some() || !matches!(self.zone(x, y), Zone::Plot(_)) {
@@ -6323,8 +6334,8 @@ impl Chart {
                     self.view_ready = false;
                     self.view_wanted = self.view_default;
                 }
-                // Reopens a note's text; other kinds have nothing to type.
-                Zone::Plot(0) => {
+                // Reopens a note's text; other kinds have their settings. In a lower pane too.
+                Zone::Plot(_) => {
                     if let Some(id) = self.drawing_at(x, y) {
                         self.select(Some(id));
                         self.events.push(Event::EditRequested(id));
@@ -8941,6 +8952,30 @@ mod tests {
         c.set_drawings(vec![note]);
         assert_eq!(c.render(1_800_000_000_000).texts.iter().filter(|t| t.size == 14.0).count(), 1);
         assert_eq!(c.drawing_at(wx, wy - 18.0), None);
+    }
+
+    #[test]
+    fn a_note_s_spot_is_where_its_words_are_drawn_the_scale_on_either_side() {
+        let mut c = chart();
+        let price = |c: &Chart, y: f64| c.panes[0].scale.price(y);
+        let points = vec![Anchor { time: c.times[400], price: price(&c, 300.0) }, Anchor { time: c.times[420], price: price(&c, 200.0) }];
+        for kind in [DrawingKind::Text, DrawingKind::Callout, DrawingKind::Comment, DrawingKind::Signpost] {
+            for left in [false, true] {
+                c.set_axis_left(left);
+                let mut note = DrawingShape::new(Some(5), kind, points.clone());
+                note.label = Some("Up from here\nor not".into());
+                note.style = DrawingStyle::from_pairs([("textSize", "17")]);
+                c.set_drawings(vec![note]);
+                let drawn: Vec<(String, f32, f32, Align, Baseline)> = c.render(1_800_000_000_000).texts.iter().filter(|t| t.size == 17.0).map(|t| (t.text.clone(), t.x, t.y, t.align, t.baseline)).collect();
+                let (words, plot) = c.note_spot(5).expect("on the chart");
+                assert_eq!(plot.x > c.panes[0].plot.x, left);
+                let spot: Vec<_> = words.lines.iter().enumerate().map(|(i, l)| (l.clone(), words.x, words.y + i as f32 * 21.0, words.align, words.baseline)).collect();
+                assert_eq!((drawn.len(), &drawn), (2, &spot), "{kind:?}");
+            }
+        }
+        assert!(c.note_spot(6).is_none(), "no such drawing");
+        c.set_drawings(vec![DrawingShape::new(Some(5), DrawingKind::Trendline, points)]);
+        assert!(c.note_spot(5).is_none(), "nothing written");
     }
 
     #[test]

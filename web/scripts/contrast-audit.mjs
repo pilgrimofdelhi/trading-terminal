@@ -125,6 +125,8 @@ const PANELS = [
   // Stonky's sectors over every year: before 2018 (Dhan's daily bars) in italics left of a dashed line, the History chooser.
   ['sectors-season-older', { type: 'sectors', season: true, ss: { src: 'sector' } }],
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
+  // The tradebook's trades figured: tinted bars, groups too small to judge in grey, a trade held out.
+  ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-funds', { type: 'account', tab: 'funds' }],
   ['tradeplan', { type: 'tradeplan' }],
@@ -227,7 +229,8 @@ const SCENES = [
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', { type: 'chart' }, drawingTextTab],
   // A Text's words as they are typed, some in a colour of their own, and its settings.
-  ['text-note', '.dialog', { type: 'chart' }, drawingWords(false)],
+  ['text-new', '.ct', { type: 'chart' }, drawingWords(false, true)],
+  ['text-note', '.ct', { type: 'chart' }, drawingWords(false)],
   ['text-settings', '.dsettings', { type: 'chart' }, drawingWords(true)],
   // Markup's toolbar (markup/Markup): a rectangle's colour, thickness and inside; then a text's size and label, picked.
   ['markup', '.mk-bar', { type: 'chart' }, async (page) => {
