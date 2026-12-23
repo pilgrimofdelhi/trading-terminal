@@ -469,7 +469,8 @@ const SCENES = [
   }, { doc: workspaceWith({ type: 'chart' }) }],
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', drawingTextTab, { doc: workspaceWith({ type: 'chart' }) }],
-  ['text-note', '.dialog', drawingWords(false), { doc: workspaceWith({ type: 'chart' }) }],
+  ['text-new', '.ct', drawingWords(false, true), { doc: workspaceWith({ type: 'chart' }) }],
+  ['text-note', '.ct', drawingWords(false), { doc: workspaceWith({ type: 'chart' }) }],
   ['text-settings', '.dsettings', drawingWords(true), { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
   ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', bars: true, barVol: true }) }],

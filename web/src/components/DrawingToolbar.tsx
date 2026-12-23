@@ -6,7 +6,7 @@ import { useDismiss } from '../lib/dismiss';
 import { StyleMenu } from './StyleMenu';
 import type { Drawing } from '../lib/api';
 import { KIND_NAMES } from '../lib/drawing-options';
-import { defaultStyle, type Style } from '../lib/drawing-style';
+import { defaultStyle, NOTE_KINDS, type Style } from '../lib/drawing-style';
 import { Icon } from '../lib/icons';
 import { ColorField } from './ColorField';
 import { tl } from '../lib/i18n';
@@ -48,7 +48,7 @@ export function DrawingToolbar(props: { drawing: Drawing; onRestyle(patch: Style
           <Icon name={locked() ? 'lock' : 'unlock'} size={13} />
         </button>
       </Show>
-      <button data-tip="Settings (double-click the drawing)" disabled={d().id < 0 || locked()} onClick={() => props.onSettings()}>
+      <button data-tip={NOTE_KINDS.has(d().kind) ? 'Settings (double-click the drawing to type in it)' : 'Settings (double-click the drawing)'} disabled={d().id < 0 || locked()} onClick={() => props.onSettings()}>
         <Icon name="settings" size={13} />
       </button>
       <button class="del" data-tip="Delete (Delete)" onClick={() => props.onDelete()}>

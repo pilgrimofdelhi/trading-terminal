@@ -1437,9 +1437,22 @@ pub const WRAP_PX: f32 = 240.0;
 /// background is as tall, so a block's backgrounds meet.
 pub const LINE_GAP: f32 = 4.0;
 
+/// Whether a word may go on to the next line after `c`, `next` following it: where a browser lets it, so that
+/// a text typed over the chart (web components/ChartTyping) breaks where it is then drawn. A minus stays with its number.
+fn breaks_after(prev: Option<char>, c: char, next: char) -> bool {
+    // Past the Latin signs all but the dashes and quotes (whether a letter truly is one takes kilobytes of tables).
+    let letter = |c: char| c.is_ascii_alphabetic() || (c > '\u{bf}' && !matches!(c, '\u{2000}'..='\u{206f}'));
+    match c {
+        '-' => letter(next) || matches!(next, '-' | '(' | '+' | '_' | '$') || (next.is_ascii_digit() && prev.is_some_and(|p| letter(p) || p.is_ascii_digit())),
+        '?' | '…' | '—' | '–' => letter(next) || next.is_ascii_digit(),
+        _ => false,
+    }
+}
+
 /// `text` in lines no wider than `max_px`, measured as the text layer draws
-/// it ([`words_px`]): broken at spaces, a word longer
-/// than the width broken inside it, the lines already written kept.
+/// it ([`words_px`]): broken at spaces and after hyphens, a word longer
+/// than the width broken inside it, the lines already written kept. Spaces
+/// stay as typed, but for those a line is broken at.
 pub fn wrap_lines(text: &str, max_px: f32, size: f32, bold: bool) -> Vec<String> {
     // A hair over, so a width of a whole number of glyphs holds them all.
     let share = glyph_px(size, bold);
@@ -1447,15 +1460,42 @@ pub fn wrap_lines(text: &str, max_px: f32, size: f32, bold: bool) -> Vec<String>
         Some(w) => glyphs::px(line, size, bold).unwrap_or(0.0) + w <= max_px + 1e-3,
         None => line.chars().count() + more.chars().count() <= ((max_px / share + 1e-3).floor() as usize).max(1),
     };
+    let blank = |c: &char| matches!(c, ' ' | '\t' | '\r');
     let mut out = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
-        for word in para.split([' ', '\t', '\r']).filter(|w| !w.is_empty()) {
-            if !line.is_empty() && fits(&line, &format!(" {word}")) {
-                line.push(' ');
-            } else if !line.is_empty() {
-                out.push(std::mem::take(&mut line));
+        let mut chars = para.chars().peekable();
+        let mut first = true;
+        loop {
+            // The blanks, then what holds together after them.
+            let mut more = String::new();
+            while chars.next_if(blank).is_some() {
+                more.push(' ');
             }
+            let gap = more.len();
+            let mut prev = None;
+            while let Some(c) = chars.next_if(|c| !blank(c)) {
+                more.push(c);
+                if chars.peek().is_some_and(|next| breaks_after(prev, c, *next)) {
+                    break;
+                }
+                prev = Some(c);
+            }
+            let (blanks, word) = more.split_at(gap);
+            if word.is_empty() {
+                break;
+            }
+            if fits(&line, &more) {
+                line.push_str(blanks);
+            } else {
+                if std::mem::take(&mut first) {
+                    line.push_str(blanks);
+                }
+                if !line.is_empty() {
+                    out.push(std::mem::take(&mut line));
+                }
+            }
+            first = false;
             // A word too long for a line: as much of it as fits, a line each.
             for c in word.chars() {
                 if !line.is_empty() && !fits(&line, c.encode_utf8(&mut [0; 4])) {
@@ -1896,6 +1936,55 @@ fn qty_text(qty: f64, decimals: Option<usize>) -> String {
     }
 }
 
+/// A written note's words as they are laid out: a text's, a callout's, a comment's or a signpost's.
+/// What it is painted by, and what the page lays its caret by while they are typed on the chart.
+pub struct NoteWords {
+    /// Where its first line stands, by `align` and `baseline`; the others under it, [`LINE_GAP`] past `size` apart.
+    pub x: f32,
+    pub y: f32,
+    pub align: Align,
+    pub baseline: Baseline,
+    pub size: f32,
+    pub lines: Vec<String>,
+}
+
+pub fn note_words(d: &Placed<'_>, theme: &Theme) -> Option<NoteWords> {
+    let style = &d.shape.style;
+    let (a, b) = (*d.points.first()?, d.points.get(1));
+    let ((x, y), align, baseline, usual) = match d.shape.kind {
+        DrawingKind::Text => ((a.0 + 6.0, a.1 - 2.0), Align::Left, Baseline::Bottom, theme.font_px + 1.0),
+        DrawingKind::Callout => (*b?, Align::Left, Baseline::Middle, theme.font_px - 1.0),
+        DrawingKind::Comment => ((a.0, a.1 - 10.0), Align::Left, Baseline::Bottom, theme.font_px - 1.0),
+        DrawingKind::Signpost => ((a.0, a.1 - 30.0), Align::Center, Baseline::Bottom, theme.font_px - 1.0),
+        _ => return None,
+    };
+    let size = style.text_size.unwrap_or(usual);
+    let text = d.shape.label.as_deref().unwrap_or_default();
+    let lines = match style.wrap_px() {
+        Some(w) => wrap_lines(text, w, size, style.bold),
+        None => text.split('\n').map(String::from).collect(),
+    };
+    // One that sits on its anchor grows up from it.
+    let up = if baseline == Baseline::Bottom { (lines.len() as f32 - 1.0) * (size + LINE_GAP) } else { 0.0 };
+    Some(NoteWords { x, y: y - up, align, baseline, size, lines })
+}
+
+/// A note's words in `color`, those with a colour of their own in it, each line on `bg`.
+fn write_note(frame: &mut Frame, d: &Placed<'_>, theme: &Theme, color: Color, bg: Option<Color>) {
+    let Some(words) = note_words(d, theme) else { return };
+    let (style, text) = (&d.shape.style, d.shape.label.as_deref().unwrap_or_default());
+    // Nothing written: a text is nothing at all, a callout only its line; the others keep their empty box.
+    if text.is_empty() && (d.shape.kind == DrawingKind::Text || d.shape.label.is_none() && d.shape.kind == DrawingKind::Callout) {
+        return;
+    }
+    let face = if style.bold { BOLD } else { 0 } | if style.italic { ITALIC } else { 0 };
+    for (i, line) in words.lines.iter().enumerate() {
+        frame.text(words.x, words.y + i as f32 * (words.size + LINE_GAP), line.as_str(), color, words.align, words.baseline, words.size, bg, Some(d.plot));
+        frame.restyle_last((1.0, 0.0), face);
+    }
+    ink_words(frame, words.lines.len(), text, &style.text_runs);
+}
+
 pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
     let Some(&a) = d.points.first() else { return };
     let style = &d.shape.style;
@@ -2055,15 +2144,8 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             if d.draft {
                 frame.vline(a.0, a.1 - 4.0, a.1 + 4.0, width, color);
             }
-            let text = d.shape.label.clone().unwrap_or_default();
-            let size = style.text_size.unwrap_or(theme.font_px + 1.0);
-            let lines: Vec<String> = match line_w {
-                Some(w) => wrap_lines(&text, w, size, style.bold),
-                None => text.lines().map(String::from).collect(),
-            };
             // Up from its anchor, its last line on it.
-            text_block(frame, a.0 + 6.0, a.1 - 2.0, &lines, style.text_color.unwrap_or(color), Align::Left, Baseline::Bottom, size, style.text_bg, Some(plot), (1.0, 0.0), face);
-            ink_words(frame, lines.len(), &text, &style.text_runs);
+            write_note(frame, d, theme, style.text_color.unwrap_or(color), style.text_bg);
         }
         (DrawingKind::Rect, Some(b), _) => {
             if let Some(fill) = fill {
@@ -2281,18 +2363,9 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             frame.circle(a.0, a.1, 2.5, color);
             if kind == DrawingKind::PriceNote {
                 frame.text(b.0, b.1, fp(prices[0]), color.contrast_text(), Align::Center, Baseline::Middle, font, Some(color), Some(plot));
-            } else if let Some(text) = &d.shape.label {
+            } else {
                 // A line of the note each, stacked down from where the box was put.
-                let size = style.text_size.unwrap_or(font);
-                let lines: Vec<String> = match line_w {
-                    Some(w) => wrap_lines(text, w, size, style.bold),
-                    None => text.split('\n').map(String::from).collect(),
-                };
-                for (i, line) in lines.iter().enumerate() {
-                    frame.text(b.0, b.1 + i as f32 * (size + 4.0), line.as_str(), style.text_color.unwrap_or(color.contrast_text()), Align::Left, Baseline::Middle, size, Some(style.text_bg.unwrap_or(color)), Some(plot));
-                    frame.restyle_last((1.0, 0.0), face);
-                }
-                ink_words(frame, lines.len(), text, &style.text_runs);
+                write_note(frame, d, theme, style.text_color.unwrap_or(color.contrast_text()), Some(style.text_bg.unwrap_or(color)));
             }
         }
         (DrawingKind::AnchoredVwap, _, _) => {
@@ -2346,19 +2419,15 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         }
         (DrawingKind::Signpost | DrawingKind::Comment, _, _) => {
             let (x, y) = a;
-            let text = d.shape.label.clone().unwrap_or_default();
             let (bg, fg) = (style.text_bg.unwrap_or(color), style.text_color.unwrap_or(color.contrast_text()));
-            // One line, or wrapped, lines growing up from where it points.
-            let lines = wrapped(&text, line_w, font);
             if kind == DrawingKind::Signpost {
                 stroke(frame, (x, y), (x, y - 30.0), 1.5, color, Dash::Solid);
                 frame.circle(x, y, 3.0, color);
-                text_block(frame, x, y - 30.0, &lines, fg, Align::Center, Baseline::Bottom, font, Some(bg), Some(plot), (1.0, 0.0), face);
             } else {
                 frame.triangle((x, y), (x + 4.0, y - 10.0), (x + 12.0, y - 10.0), bg);
-                text_block(frame, x, y - 10.0, &lines, fg, Align::Left, Baseline::Bottom, font, Some(bg), Some(plot), (1.0, 0.0), face);
             }
-            ink_words(frame, lines.len(), &text, &style.text_runs);
+            // Its lines grow up from where it points.
+            write_note(frame, d, theme, fg, Some(bg));
         }
         (DrawingKind::Regression | DrawingKind::Flat | DrawingKind::Disjoint | DrawingKind::Pitchfork | DrawingKind::Schiff | DrawingKind::ModSchiff | DrawingKind::FibFan | DrawingKind::GannBox | DrawingKind::GannFan, Some(_), _) if figure(d).is_some() => {
             let Some((lines, band)) = figure(d) else { return };
@@ -2687,12 +2756,9 @@ fn note_box(d: &Placed<'_>, full: bool) -> Option<((f32, f32, f32, f32), f32)> {
             Some(((bx - 3.0, by - size / 2.0 - 2.0, bx + w + 3.0, by + (n - 1.0) * (size + LINE_GAP) + size / 2.0 + 2.0), w))
         }
         DrawingKind::Comment | DrawingKind::Signpost => {
-            // One line, as the canvas draws it, or the lines it wraps to, up from its foot.
+            // Its lines, up from its foot.
             let size = style.text_size.unwrap_or(10.0);
-            let (n, w) = match style.wrap {
-                true => block(size),
-                false => (1.0, words_px(text, size, style.bold)),
-            };
+            let (n, w) = block(size);
             let (left, bottom) = if d.shape.kind == DrawingKind::Comment { (x, y - 10.0) } else { (x - w / 2.0, y - 30.0) };
             Some(((left - 3.0, bottom - (n - 1.0) * (size + LINE_GAP) - size - 4.0, left + w + 3.0, bottom), w))
         }
@@ -3074,8 +3140,19 @@ mod tests {
         assert_eq!(wrap("the quick brown fox jumps", 60.0), ["the quick", "brown fox", "jumps"]);
         assert_eq!(wrap("exactly10c fits", 60.0), ["exactly10c", "fits"], "a line as wide as the width fits");
         assert_eq!(wrap("short", 60.0), ["short"]);
-        assert_eq!(wrap("a  lot   of    spaces", 600.0), ["a lot of spaces"], "runs of spaces close up");
         assert_eq!(wrap("", 60.0), [""]);
+    }
+
+    #[test]
+    fn wrapped_text_breaks_where_the_field_it_is_typed_in_does() {
+        assert_eq!(wrap("a  lot   of    spaces", 600.0), ["a  lot   of    spaces"], "spaces as typed");
+        assert_eq!(wrap("  in\nfour  words   here  ", 60.0), ["  in", "four", "words", "here"], "but those a line breaks at");
+        assert_eq!(wrap("a\n\nb", 60.0), ["a", "", "b"]);
+        // After a hyphen, not before a number it is the minus of.
+        assert_eq!(wrap("a risk-reward of 1-2", 60.0), ["a risk-", "reward of", "1-2"]);
+        assert_eq!(wrap("falling -5555", 60.0), ["falling", "-5555"]);
+        assert_eq!(wrap("2024-2025-2026", 60.0), ["2024-2025-", "2026"]);
+        assert_eq!(wrap("so…wait", 40.0), ["so…", "wait"]);
     }
 
     #[test]
@@ -3129,10 +3206,10 @@ mod tests {
         // As typed, a colour over the break and one word.
         let lines = inked(DrawingKind::Text, "up 40%\nwait for it", &[("textRuns", "3-11:#ff0000|16-18:#0000ff")]);
         assert_eq!(lines, [vec![p("up ", None), p("40%", Some(red))], vec![p("wait", Some(red)), p(" for ", None), p("it", Some(blue))]]);
-        // Wrapped at 10 letters: the blanks dropped at a line's end, and doubled ones, count.
+        // Wrapped at 10 letters: the blanks dropped at a line's end count.
         let wrap = [("wrap", "1"), ("wrapW", "60")];
         let lines = inked(DrawingKind::Text, "  one   two three\tfour", &[wrap[0], wrap[1], ("textRuns", "8-17:#ff0000|18-22:#0000ff")]);
-        assert_eq!(lines, [vec![p("one ", None), p("two", Some(red))], vec![p("three", Some(red)), p(" ", None), p("four", Some(blue))]]);
+        assert_eq!(lines, [vec![], vec![p("two three", Some(red))], vec![p("four", Some(blue))]]);
         // A word broken inside it.
         let lines = inked(DrawingKind::Text, "abcdefghijklmno", &[wrap[0], wrap[1], ("textRuns", "8-12:#ff0000")]);
         assert_eq!(lines, [vec![p("abcdefgh", None), p("ij", Some(red))], vec![p("kl", Some(red)), p("mno", None)]]);

@@ -83,8 +83,7 @@ const Training = lazy(() => import('../training/Training').then((m) => ({ defaul
 const TicketHost = lazy(() => import('../components/OrderTicket'));
 const IntervalInput = lazy(() => import('../components/ChartJump').then((m) => ({ default: m.IntervalInput })));
 const GoToDate = lazy(() => import('../components/ChartJump').then((m) => ({ default: m.GoToDate })));
-const NoteInput = lazy(() => import('../components/NoteInput').then((m) => ({ default: m.NoteInput })));
-ready(SymbolSearch, Settings, CommandPalette, IndicatorPicker, Help, LayoutPicker, LayoutsMenu, TpoSettings, NoteInput, IntervalInput, GoToDate);
+ready(SymbolSearch, Settings, CommandPalette, IndicatorPicker, Help, LayoutPicker, LayoutsMenu, TpoSettings, IntervalInput, GoToDate);
 
 
 function addNear(type: PanelType, zone: DropZone): void {
@@ -770,8 +769,6 @@ function Overlays() {
             return <IntervalInput panelId={o.panelId} initial={o.initial} onClose={closeOverlay} />;
           case 'goto':
             return <GoToDate onGo={(at) => chartControllers.get(o.panelId)?.goTo(at)} onClose={closeOverlay} />;
-          case 'note':
-            return <NoteInput of={o.of} initial={o.initial} onClose={closeOverlay} onSave={o.save} />;
         }
       }}
     </Show>

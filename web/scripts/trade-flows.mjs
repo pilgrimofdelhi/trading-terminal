@@ -72,6 +72,11 @@
  * - Drawing text colours: a Text of three lines, two of them and one word in colours of their own (swatches and the
  *   picker), saved with it and drawn so; they follow an edit, undo and redo, a reload, a paste, a side dragged in and into
  *   the picture; a template has none; with nothing selected a colour is the whole text's (--colours-shot DIR).
+ * - Type on chart: a Text typed where it was put, no dialog: lines, a double click back into it, Esc, Ctrl + Enter or a
+ *   click outside to finish, none made with no words and an old one emptied as it was, one undo a time, a word in a
+ *   swatch's colour, no key heard by the chart; typed, wrapped, zoomed and finished its words stand on the same pixels
+ *   (the field's own within one); in RSI's pane; locked not at all; kept through a new timeframe and its panel closed
+ *   (--type-shot DIR keeps the pictures).
  * - Text wrap: a Text drawing with a long sentence, its right side dragged in,
  *   saved so (wrap, wrapW); drawn narrower and in several lines (a pixel diff
  *   against the chart without it), and dragged by a word on its second line; a
@@ -1689,10 +1694,7 @@ async function drawingText(browser) {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Alt+KeyN');
   await page.mouse.click(tx, ty);
-  await page.waitForSelector('.dialog input.q, .dialog textarea.q', { timeout: 4000 });
-  await page.locator('.dialog .q').fill('Breakout zone here');
-  await page.locator('.dialog button[type="submit"]').click();
-  await page.waitForTimeout(700);
+  await typeNote(page, 'Breakout zone here');
   const note = store.list.find((d) => d.kind === 'text');
   check('drawing text: a Text drawing placed', !!note && note.label === 'Breakout zone here', JSON.stringify(note));
   const anchor = note && { ...note.points[0] };
@@ -1785,6 +1787,264 @@ async function differ(page, a, b) {
   );
 }
 
+/** Words typed on the chart where a note was just put (components/ChartTyping), and finished. */
+async function typeNote(page, words) {
+  await page.waitForSelector('textarea.ct-type', { timeout: 4000 });
+  await page.keyboard.insertText(words);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(700);
+}
+/** The settings of the drawing selected: its toolbar's gear. */
+async function gear(page) {
+  await page.locator('.dtoolbar button[data-tip^="Settings"]').click({ timeout: 4000 });
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+}
+
+/** Where `rgb` is in a picture: a box a row of text. */
+async function inkRows(page, png, rgb) {
+  return page.evaluate(
+    async ([png, rgb]) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${png}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [img.width, img.height];
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const rows = [];
+      let last = null;
+      for (let y = 0; y < c.height; y++) {
+        let [l, r] = [Infinity, -1];
+        for (let x = 0; x < c.width; x++) {
+          const i = (y * c.width + x) * 4;
+          if (Math.abs(d[i] - rgb[0]) + Math.abs(d[i + 1] - rgb[1]) + Math.abs(d[i + 2] - rgb[2]) < 120) [l, r] = [Math.min(l, x), Math.max(r, x)];
+        }
+        if (r < 0) last = null;
+        else if (last) Object.assign(last, { b: y, l: Math.min(last.l, l), r: Math.max(last.r, r) });
+        else rows.push((last = { t: y, b: y, l, r }));
+      }
+      return rows;
+    },
+    [png.toString('base64'), rgb],
+  );
+}
+
+/** Words typed on the chart itself: new and old, in lines and colours, wrapped, in a lower pane; what finishes them, and what must not happen meanwhile. */
+async function typeOnChart(browser) {
+  const dir = args.includes('--type-shot') ? args[args.indexOf('--type-shot') + 1] : null;
+  const INK = '#ff00ff';
+  const store = drawingStore();
+  const wait = { ms: 0 };
+  const { context, page, sent, errors } = await open(
+    browser,
+    { type: 'chart' },
+    async (path, body) => {
+      if (wait.ms) await sleep(wait.ms);
+      return store.answer(path, body);
+    },
+    { 'tradoor:drawingLastLook': JSON.stringify({ text: { textColor: INK, textSize: 14 } }) },
+    store.before,
+  );
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const [tx, ty] = [box.x + box.width * 0.2, box.y + box.height * 0.62];
+  const field = page.locator('textarea.ct-type');
+  const typing = async () => (await field.count()) === 1 && field.evaluate((el) => el === document.activeElement);
+  const put = async (x = tx, y = ty) => {
+    await page.keyboard.press('Alt+KeyN');
+    await page.mouse.click(x, y);
+    await field.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(150);
+  };
+  const again = async (x = tx + 30, y = ty - 9) => {
+    await page.mouse.dblclick(x, y);
+    await field.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(200);
+  };
+  const outside = async () => {
+    await page.mouse.click(box.x + 40, box.y + box.height * 0.5);
+    await page.waitForTimeout(500);
+  };
+  const patches = (id) => (sent[`/api/drawings/${id}`] ?? []).length;
+  const snap = async (name) => dir && (await page.screenshot({ path: `${dir}/${name}.png` }));
+  const area = { x: box.x + 10, y: ty - 170, width: box.width * 0.6, height: 230 };
+  const rgb = INK.match(/\w\w/g).map((v) => parseInt(v, 16));
+  /** The words as the field lays them out alone, as the chart has them while they are typed, and as it draws them after. */
+  const compare = async (finish) => {
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    const style = await page.addStyleTag({ content: '.ct-bar { visibility: hidden } .ct-words { outline: 0 !important } textarea.ct-type { caret-color: transparent !important }' });
+    await page.waitForTimeout(250);
+    const during = await inkRows(page, await page.screenshot({ clip: area }), rgb);
+    const own = await page.addStyleTag({ content: `textarea.ct-type { color: ${INK} !important } .canvasbox canvas { visibility: hidden }` });
+    const alone = await inkRows(page, await page.screenshot({ clip: area }), rgb);
+    for (const tag of [style, own]) await tag.evaluate((el) => el.remove());
+    await finish();
+    await outside();
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+    const after = await inkRows(page, await page.screenshot({ clip: area }), rgb);
+    const off = (a) => (a.length === after.length && a.length > 0 ? Math.max(...a.map((r, i) => Math.max(...['l', 't', 'r', 'b'].map((k) => Math.abs(r[k] - after[i][k]))))) : Infinity);
+    return { lines: after.length, drawn: off(during), field: off(alone) };
+  };
+
+  // Put down and left: nothing. Only blanks: nothing.
+  await put();
+  check('type on chart: a click puts the caret on the chart, no dialog', (await typing()) && (await page.locator('.dialog').count()) === 0);
+  await snap('empty');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  const none = (await field.count()) === 0;
+  await put();
+  await page.keyboard.type('  ');
+  await page.keyboard.press('Enter');
+  await outside();
+  check('type on chart: with no words nothing is made', none && (await field.count()) === 0 && store.list.length === 0 && !sent['/api/drawings'], JSON.stringify(store.list));
+
+  // Two lines, with keys that are the chart's elsewhere: letters, digits, /, ?, Delete, arrows, Ctrl + C, V, D, K, Z.
+  await put();
+  await page.keyboard.type('Sales up 45% /?x');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Control+v');
+  await page.keyboard.press('Control+z');
+  for (const k of ['Control+d', 'Control+k', 'Alt+Digit2']) await page.keyboard.press(k);
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Wait for a base');
+  await page.waitForTimeout(200);
+  check('type on chart: every key is the text’s, none the chart’s', (await typing()) && (await field.inputValue()) === 'Sales up 45% /?\nWait for a base' && (await page.locator('.dialog, .menu').count()) === 0 && (await page.locator('.ct').count()) === 1, JSON.stringify(await field.inputValue()));
+  await snap('typing');
+  // Finished by a press outside.
+  const two = await compare(outside);
+  const made = structuredClone(store.list);
+  check('type on chart: a click outside keeps the words as one drawing', made.length === 1 && made[0].label === 'Sales up 45% /?\nWait for a base' && sent['/api/drawings'].length === 1, JSON.stringify(made));
+  check('type on chart: finished, the words stand where they were typed', two.lines === 2 && two.drawn === 0 && two.field <= 1, JSON.stringify(two));
+  await snap('finished');
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(500);
+  const gone = await inkRows(page, await page.screenshot({ clip: area }), rgb);
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForTimeout(600);
+  check('type on chart: one undo takes it off, one redo brings it back', gone.length === 0 && (await inkRows(page, await page.screenshot({ clip: area }), rgb)).length === 2);
+  store.list.splice(0, store.list.length - 1);
+  const note = () => store.list.at(-1);
+  const id = note().id;
+
+  // A double click: the caret after its words. Esc keeps what is typed, one step to undo.
+  await again();
+  check('type on chart: a double click puts the caret after its words', (await typing()) && (await field.evaluate((el) => el.selectionStart === el.value.length && el.value)) === 'Sales up 45% /?\nWait for a base' && (await page.locator('.dsettings').count()) === 0);
+  await page.keyboard.type(' first');
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.type('Now: ');
+  const edit = await compare(() => page.keyboard.press('Escape'));
+  check('type on chart: Esc keeps the words, saved once', note().label === 'Now: Sales up 45% /?\nWait for a base first' && patches(id) === 1 && note().points[0].price === made[0].points[0].price, JSON.stringify([note(), patches(id)]));
+  check('type on chart: edited, the words stay where they were typed', edit.lines === 2 && edit.drawn === 0 && edit.field <= 1, JSON.stringify(edit));
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(500);
+  const back = note().label;
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForTimeout(500);
+  check('type on chart: one undo gives the old words back', back === 'Sales up 45% /?\nWait for a base' && note().label.startsWith('Now: '), back);
+  // Nothing changed, and emptied: as it was, nothing sent.
+  const saves = patches(id);
+  await again();
+  await page.keyboard.press('Control+Enter');
+  await page.waitForTimeout(300);
+  await outside();
+  await again();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
+  await outside();
+  check('type on chart: emptied, an old one keeps its words', (await field.count()) === 0 && note().label.startsWith('Now: ') && patches(id) === saves && (await inkRows(page, await page.screenshot({ clip: area }), rgb)).length === 2, String(patches(id) - saves));
+
+  // A word in a colour, and typing after it goes on.
+  await again();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Control+Shift+ArrowRight');
+  await page.waitForTimeout(80);
+  const [, , green] = await page.locator('.ct .mk-sw').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label')));
+  await page.locator('.ct .mk-sw').nth(2).click();
+  await page.waitForTimeout(150);
+  await snap('coloured');
+  const still = await typing();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.type('₹ ');
+  await page.keyboard.press('Control+Enter');
+  await page.waitForTimeout(500);
+  const run = /^(\d+)-(\d+):(.*)$/.exec(note().style.textRuns ?? '');
+  check('type on chart: a word takes a swatch’s colour and keeps it', still && note().label.startsWith('₹ Now: ') && run?.[3] === green && note().label.slice(run[1], run[2]).trim().startsWith('Now'), JSON.stringify([note().label, note().style]));
+  // Its settings are the gear's.
+  await gear(page);
+  check('type on chart: the gear opens its settings', (await page.locator('.dsettings textarea').inputValue()).startsWith('₹ Now'));
+  await page.keyboard.press('Escape');
+  await outside();
+
+  // Wrapped, bold and larger: broken in the field where the chart breaks it, zoomed meanwhile.
+  Object.assign(note(), { label: 'Breakout above', style: { textColor: INK, textSize: 17, bold: true, wrap: true, wrapW: 190 } });
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  await again();
+  await page.keyboard.type(' the prior swing-high on  volume, risk-reward 1-2 and -5% at most');
+  const was = await field.boundingBox();
+  await page.mouse.move(tx + 60, ty - 20);
+  await page.mouse.wheel(0, 120);
+  await page.waitForTimeout(400);
+  const zoomed = await field.boundingBox();
+  const wrapped = await compare(() => page.keyboard.press('Escape'));
+  check('type on chart: a zoom takes the caret along with the words', Math.abs(zoomed.x - was.x) > 5 && wrapped.field <= 1, JSON.stringify([was, zoomed]));
+  check('type on chart: wrapped where the chart wraps it', wrapped.lines >= 4 && wrapped.drawn === 0 && wrapped.field <= 1, JSON.stringify(wrapped));
+
+  // Locked: not typed in.
+  note().style = { ...note().style, locked: true };
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  await page.mouse.dblclick(zoomed.x + 20, zoomed.y + 10);
+  await page.waitForTimeout(500);
+  check('type on chart: a locked one is not typed in', (await field.count()) === 0);
+  // As on the bare chart, that filled it with its pane: back.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  store.list.length = 0;
+
+  // In a lower pane, kept with it.
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  const low = box.y + box.height * 0.86;
+  await snap('pane');
+  await put(tx, low);
+  await page.keyboard.type('Oversold');
+  await outside();
+  await again(tx + 30, low - 9);
+  await page.keyboard.type(' here');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  check('type on chart: in an indicator’s pane too', note()?.label === 'Oversold here' && !!note().style.pane, JSON.stringify(note()));
+
+  // The timeframe changed under it, with no press or key: finished, on the market it was typed on. The server slow to answer.
+  wait.ms = 800;
+  await put(tx, ty - 120);
+  await page.keyboard.type('Kept');
+  await page.locator('.chartcol button', { hasText: /^W$/ }).first().evaluate((el) => el.click());
+  await page.waitForTimeout(2000);
+  check('type on chart: a new timeframe finishes it, its words kept', (await field.count()) === 0 && note().label === 'Kept' && note().market === MOCK_STOCK, JSON.stringify(note()));
+  // The whole panel closed under it.
+  await put(tx, ty - 60);
+  const deletes = Object.values(sent).flat().filter((b) => b === null).length;
+  await page.keyboard.type('Closed over');
+  await page.locator('.tabs .tab .close, .tabs .tab button[aria-label^="Close"]').first().evaluate((el) => el.click());
+  await page.waitForTimeout(2000);
+  check('type on chart: its panel closed, its words kept', note().label === 'Closed over' && Object.values(sent).flat().filter((b) => b === null).length === deletes, JSON.stringify(store.list.map((d) => d.label)));
+  check('type on chart: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** A chart's Text with words in colours of their own: typed, kept, edited, wrapped and pictured with them. */
 async function drawingTextColours(browser) {
   const dir = args.includes('--colours-shot') ? args[args.indexOf('--colours-shot') + 1] : null;
@@ -1849,36 +2109,36 @@ async function drawingTextColours(browser) {
 
   await page.keyboard.press('Alt+KeyN');
   await page.mouse.click(tx, ty);
-  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
+  await page.waitForSelector('textarea.ct-type', { timeout: 4000 });
   await page.keyboard.type('Sales up 40%');
-  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.press('Enter');
   await page.keyboard.type('Debt is rising');
-  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.press('Enter');
   await page.keyboard.type('Wait for a base');
   const swatch = (dialog, i) => page.locator(`${dialog} .mk-sw`).nth(i);
-  const [, amber, green, blue] = await page.locator('.dialog .mk-sw').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label')));
+  const [, amber, green, blue] = await page.locator('.ct .mk-sw').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label')));
   // The first line by the keyboard, the second dragged over, one word by a double click.
   await page.keyboard.press('Control+Home');
   await page.keyboard.press('Shift+End');
   await page.waitForTimeout(80);
-  await swatch('.dialog', 2).click();
-  check('drawing text colours: a line selected takes a swatch, still selected and typed in', (await picked('.dialog')) === 'Sales up 40%' && (await swatch('.dialog', 2).getAttribute('aria-pressed')) === 'true' && is((await typed('.dialog'))[0], ['Sales up 40%', css(green)]), JSON.stringify(await typed('.dialog')));
-  const f = await field('.dialog').boundingBox();
-  const line = await field('.dialog').evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+  await swatch('.ct', 2).click();
+  check('drawing text colours: a line selected takes a swatch, still selected and typed in', (await picked('.ct')) === 'Sales up 40%' && (await swatch('.ct', 2).getAttribute('aria-pressed')) === 'true' && is((await typed('.ct'))[0], ['Sales up 40%', css(green)]), JSON.stringify(await typed('.ct')));
+  const f = await field('.ct').boundingBox();
+  const line = await field('.ct').evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
   await page.mouse.move(f.x + 1, f.y + line * 1.5);
   await page.mouse.down();
   await page.mouse.move(f.x + 200, f.y + line * 1.5, { steps: 6 });
   await page.mouse.up();
   await page.waitForTimeout(80);
-  const dragged = await picked('.dialog');
-  await swatch('.dialog', 3).click();
+  const dragged = await picked('.ct');
+  await swatch('.ct', 3).click();
   await page.mouse.dblclick(f.x + 8, f.y + line * 2.5);
   await page.waitForTimeout(80);
-  const word = (await picked('.dialog')).trim();
-  await page.locator('.dialog .swatchbtn').click();
+  const word = (await picked('.ct')).trim();
+  await page.locator('.ct .swatchbtn').click();
   await page.waitForSelector('.cpop');
   await page.waitForTimeout(200);
-  check('drawing text colours: the word stays marked while the picker has the keys', (await page.locator('.dialog .mk-held mark').textContent()).trim() === 'Wait');
+  check('drawing text colours: the word stays marked while the picker has the keys', (await page.locator('.ct .mk-held mark').textContent()).trim() === 'Wait');
   await page.locator('.cpop .cp-add').click();
   await page.locator('.cpop .cp-hex').fill('#ff00aa');
   await page.locator('.cpop .cp-hex').press('Enter');
@@ -1886,9 +2146,9 @@ async function drawingTextColours(browser) {
   await snap('note-picker');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(150);
-  check('drawing text colours: a line dragged over, a word from the picker, the keys back in the text', dragged === 'Debt is rising' && word === 'Wait' && (await field('.dialog').evaluate((el) => el === document.activeElement)), JSON.stringify({ dragged, word }));
+  check('drawing text colours: a line dragged over, a word from the picker, the keys back in the text', dragged === 'Debt is rising' && word === 'Wait' && (await field('.ct').evaluate((el) => el === document.activeElement)), JSON.stringify({ dragged, word }));
   await snap('note');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+Enter');
   await page.waitForTimeout(700);
   const [pink, first] = ['#ff00aa', [['Sales up 40%', green], ['Debt is rising', blue], ['Wait', '#ff00aa']]];
   check('drawing text colours: saved with the drawing', note()?.label === 'Sales up 40%\nDebt is rising\nWait for a base' && is(kept(), first), JSON.stringify(note()));
@@ -1899,8 +2159,9 @@ async function drawingTextColours(browser) {
 
   // Its settings: edited, the colours follow the letters.
   const settings = async () => {
-    await page.mouse.dblclick(tx + 40, ty - 8);
-    await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
+    await clear();
+    await page.mouse.click(tx + 40, ty - 8);
+    await gear(page);
   };
   await settings();
   check('drawing text colours: its settings show them', is((await typed('.dsettings')).filter(([, c]) => c), first.map(([w, c]) => [w, css(c)])), JSON.stringify(await typed('.dsettings')));
@@ -1996,10 +2257,7 @@ async function textWrap(browser) {
   const words = 'Breakout above the prior swing high on rising volume, watch for a retest';
   await page.keyboard.press('Alt+KeyN');
   await page.mouse.click(tx, ty);
-  await page.waitForSelector('.dialog input.q, .dialog textarea.q', { timeout: 4000 });
-  await page.locator('.dialog .q').fill(words);
-  await page.locator('.dialog button[type="submit"]').click();
-  await page.waitForTimeout(700);
+  await typeNote(page, words);
   check('text wrap: a Text drawing placed', store.list.some((d) => d.kind === 'text' && d.label === words), JSON.stringify(store.list));
   const one = await differ(page, bare, await shot());
   check('text wrap: unwrapped, one long line', one.rows.length === 1 && one.w > 300, JSON.stringify({ ...one, rows: one.rows.length }));
@@ -2056,8 +2314,8 @@ async function textWrap(browser) {
   check('text wrap: undone in one step', Number(store.list.find((d) => d.kind === 'text').style.textSize) === Number(picked.style.textSize));
   // Its settings: no width in pixels, and a way back to one line.
   const again = await differ(page, bare, await shot());
-  await page.mouse.dblclick(box.x + again.l + 20, box.y + (again.rows[0].t + again.rows[0].b) / 2);
-  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  await page.mouse.click(box.x + again.l + 20, box.y + (again.rows[0].t + again.rows[0].b) / 2);
+  await gear(page);
   check('text wrap: its settings ask for no pixels', (await page.locator('.dsettings input[aria-label="Wrap width"], .dsettings input[aria-label="Wrap text"]').count()) === 0);
   await page.locator('.dsettings button', { hasText: 'Back to one line' }).click();
   await page.locator('.dsettings footer .dbtn.primary').click();
@@ -2947,10 +3205,7 @@ async function tvShortcuts(browser) {
   // A text, copied by Cmd + drag; and by Ctrl.
   await key('Alt+KeyN', 200);
   await page.mouse.click(x, y);
-  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
-  await page.locator('.dialog .q').fill('Breakout zone');
-  await page.locator('.dialog button[type="submit"]').click();
-  await page.waitForTimeout(700);
+  await typeNote(page, 'Breakout zone');
   await bare();
   const text = structuredClone(store.list[0]);
   await drag(x + 40, y - 9, x + 60, y + 90, 'Meta');
@@ -4350,7 +4605,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['type on chart', typeOnChart], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

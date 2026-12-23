@@ -696,8 +696,9 @@ export const MOCK_STOCK = 'index:MACPOWER_NS';
 /**
  * The words of a new Text (Alt+N) being typed, for the audits: two lines, the
  * first selected and coloured. `settings`: saved, and its settings opened.
+ * `empty`: nothing typed yet.
  */
-export const drawingWords = (settings) => async (page) => {
+export const drawingWords = (settings, empty = false) => async (page) => {
   let kept = null;
   await page.context().route('**/api/drawings**', (route) => {
     const req = route.request();
@@ -709,17 +710,18 @@ export const drawingWords = (settings) => async (page) => {
   await page.mouse.click(box.x + 30, box.y + box.height - 60);
   await page.keyboard.press('Alt+KeyN');
   await page.mouse.click(x, y);
-  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
-  await page.locator('.dialog textarea.q').fill('Sales up 40%\nWait for a base');
+  await page.waitForSelector('textarea.ct-type', { timeout: 4000 });
+  if (empty) return void (await page.waitForTimeout(300));
+  await page.keyboard.insertText('Sales up 40%\nWait for a base');
   await page.keyboard.press('Control+Home');
   await page.keyboard.press('Shift+End');
   await page.waitForTimeout(100);
-  await page.locator('.dialog .mk-sw').nth(2).click();
+  await page.locator('.ct .mk-sw').nth(2).click();
   await page.waitForTimeout(200);
   if (!settings) return;
-  await page.locator('.dialog button[type="submit"]').click();
+  await page.keyboard.press('Escape');
   await page.waitForTimeout(700);
-  await page.mouse.dblclick(x + 30, y - 9);
+  await page.locator('.dtoolbar button[data-tip^="Settings"]').click();
   await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
   await page.waitForTimeout(300);
 };
