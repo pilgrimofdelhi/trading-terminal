@@ -118,7 +118,7 @@
  * - Tradebook analytics: Holdings → Analytics' figures against the same worked out from the mock's rows; its filters kept
  *   on reload; groups under 10 trades marked; the trade list sorted, a stock clicked and one opened by the keyboard on the
  *   linked chart; what is left out said; the trades started since a day, booked and open apart, and what stocks did after
- *   each sale, against the mock's own; the server failing, a tradebook in the browser and none at all, each in words
+ *   each sale, against the mock's own; the export read back against the cards, with amounts and without; the server failing, a tradebook in the browser and none at all, each in words
  *   (--analytics-shot DIR keeps pictures).
  *
  * - Keep strongest: forty stocks for the next session ranked; nothing is benched until the click, then the
@@ -4896,6 +4896,47 @@ async function tradebookAnalytics(browser) {
   check('tradebook analytics: the open positions open by the keyboard', /STILLHELD/.test(await page.locator('.ta-out details').first().innerText()));
   check('tradebook analytics: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
+
+  // The export: everything whatever the view and filter, read back against the cards; without amounts, none in it.
+  {
+    const asks = [];
+    const ex = await open(browser, PANEL, async () => null);
+    const p = ex.page;
+    await p.waitForSelector('.ta-cards', { timeout: 10_000 });
+    const shown = (label) => p.locator('.ta-cards .jr-card', { has: p.locator('.jr-card-l', { hasText: new RegExp(`^${label}$`) }) }).locator('.jr-card-v').innerText();
+    const cards = [await shown('Closed trades'), await shown('Win rate'), await shown('Net result'), await shown('Losses in a row')];
+    // Another view and a filter on: the file is whole all the same.
+    await p.locator('.ta select').selectOption('FY2024-25');
+    await p.locator('.ta button', { hasText: 'After I sold' }).click();
+    await p.waitForSelector('.ta-after');
+    p.on('request', (r) => r.url().startsWith('blob:') || asks.push(`${r.method()} ${r.url()} ${(r.postData() ?? '').length}`));
+    const save = async (name, amounts) => {
+      await p.locator('.ta-export').click();
+      await p.waitForSelector('.ta-exp', { timeout: 10_000 });
+      check(`analytics export, ${name}: amounts are on to begin with, and nothing is sent`, (await p.locator('.ta-exp input').isChecked()) && /Nothing is sent anywhere/.test(await p.locator('.ta-exp').innerText()));
+      if (!amounts) await p.locator('.ta-exp input').uncheck();
+      const [file] = await Promise.all([p.waitForEvent('download', { timeout: 10_000 }), p.locator('.ta-exp button', { hasText: 'Download' }).click()]);
+      const at = await file.path();
+      if (dir) await file.saveAs(`${dir}/${name}-${file.suggestedFilename()}`);
+      return { name: file.suggestedFilename(), text: readFileSync(at, 'utf8') };
+    };
+    const block = (text, name) => {
+      const [head, ...rows] = new RegExp(`\\n\`\`\`csv ${name}\\n([\\s\\S]*?)\\n\`\`\``).exec(text)[1].split('\n').map((l) => l.split(','));
+      return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+    };
+    const full = await save('full', true);
+    const [all] = block(full.text, 'figures');
+    check('analytics export: its figures are the cards’, whatever is on screen', /^stonky-analytics-\d{4}-\d\d-\d\d\.md$/.test(full.name) && all.trades === cards[0] && `${Math.round(Number(all.win_rate_pct))}%` === cards[1] && Math.abs(Number(all.net_rs) - digits(cards[2])) <= 1 && all.losing_run === cards[3], `${full.name}, ${full.text.length} bytes: ${[all.trades, all.win_rate_pct, all.net_rs, all.losing_run].join(' · ')} against ${cards.join(' · ')}`);
+    const bare = await save('no-amounts', false);
+    check('analytics export: without amounts no rupees or shares, and no ids in either', !/_rs\b|`shares|₹|\bRs\b/.test(bare.text) && block(bare.text, 'figures')[0].trades === cards[0] && !/INE\w{9}|https?:/.test(full.text + bare.text) && !block(full.text, 'trades').some((r) => Object.keys(r).some((k) => /\bid\b/.test(k))), `${bare.text.length} bytes`);
+    await p.locator('.ta-export').click();
+    await p.waitForSelector('.ta-exp');
+    await p.keyboard.press('Escape');
+    check('analytics export: Escape closes it', (await p.locator('.ta-exp').count()) === 0);
+    check('analytics export: nothing was sent', !asks.some((a) => !a.startsWith('GET')), asks.filter((a) => !a.startsWith('GET')).join(' | '));
+    check('analytics export: no page errors', ex.errors.length === 0, ex.errors.join(' | '));
+    await ex.context.close();
+  }
 
   // The two other views: started since a date, and after each sale.
   {

@@ -10,11 +10,12 @@
  * from the owner's server; a tradebook kept in this browser has none of them,
  * and the page says so rather than guess.
  */
-import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, on, Show, Suspense } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { TradebookUpTo } from '../components/TradebookUpTo';
 import { linePath } from '../lib/breadth-series';
 import { tl, tlf } from '../lib/i18n';
+import { lazy } from '../lib/lazy';
 import { readPref, writePref } from '../lib/prefs';
 import { barOf, compactRs, money, tone } from '../lib/trade-journal';
 import { Card, dayText, rupees, shares, Stock } from './trade-analytics-bits';
@@ -28,6 +29,9 @@ import { AfterSale } from './TradeAfterSale';
 import { TradesSince } from './TradesSince';
 import './trade-journal.css';
 import './trade-analytics.css';
+
+/** Loaded when the export is first asked for. */
+const AnalyticsExport = lazy(() => import('./AnalyticsExport').then((m) => ({ default: m.AnalyticsExport })));
 
 const KIND_KEY = 'trade-analytics-kind';
 const PERIOD_KEY = 'trade-analytics-period';
@@ -58,6 +62,7 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
   const rounds = createMemo(() => (asked().state === 'loading' ? null : roundsOf(tradebook(), context())));
 
   const [view, setView] = createSignal<View>(VIEWS.find((v) => v === readPref(VIEW_KEY)) ?? 'all');
+  const [exporting, setExporting] = createSignal(false);
   const [kind, setKind] = createSignal<Kind>((['delivery', 'intraday', 'both'] as const).find((k) => k === readPref(KIND_KEY)) ?? 'delivery');
   const [period, setPeriod] = createSignal(readPref(PERIOD_KEY) ?? 'all');
   const today = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
@@ -94,6 +99,11 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
       }
     >
       <div class="jr ta">
+        <Show when={exporting()}>
+          <Suspense>
+            <AnalyticsExport since={since()} today={today} onClose={() => setExporting(false)} />
+          </Suspense>
+        </Show>
         <div class="toolbar jr-bar">
           <Segmented
             items={[
@@ -104,6 +114,10 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
             value={view()}
             onChange={keep(VIEW_KEY, setView as (v: never) => void)}
           />
+          <span class="grow" />
+          <button class="jr-btn ta-export" data-tip="Every figure and trade of all three views in one file, saved to your computer" onClick={() => setExporting(true)}>
+            {tl('Export')}
+          </button>
         </div>
         <div class="toolbar jr-bar">
           <Show when={view() !== 'after'}>

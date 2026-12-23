@@ -41,6 +41,8 @@ export interface Round {
   /** All that was paid for the shares (of a part sold, for those), and got for them. */
   cost: number;
   got: number;
+  /** The shares sold, as they are counted at the last sale (of a part sold, today). */
+  qty: number;
   charges: number;
   /** After the charges, where they are known; `pct` of the cost. */
   net: number;
@@ -196,7 +198,7 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
       adjust(d.date);
       const both = Math.min(d.bq, d.sq);
       const [buyAt, sellAt] = [d.bq > 0 ? d.bv / d.bq : 0, d.sq > 0 ? d.sv / d.sq : 0];
-      if (both > 0) add({ kind: 'intraday', entry: d.date, exit: d.date, ended: d.ended, cost: both * buyAt, got: both * sellAt, charges: cBoth, split: false, doubt: null, added: d.date, nifty: null });
+      if (both > 0) add({ kind: 'intraday', entry: d.date, exit: d.date, ended: d.ended, cost: both * buyAt, got: both * sellAt, qty: both, charges: cBoth, split: false, doubt: null, added: d.date, nifty: null });
       const buying = d.bq - both;
       if (buying > 1e-9) {
         held ??= { entry: d.date, lots: [], added: d.date, cost: 0, buyCharges: 0, sellCharges: 0, split: false, doubt: null, sold: { qty: 0, cost: 0, got: 0, market: 0, exit: '', ended: '', split: false, doubt: null } };
@@ -229,7 +231,7 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
         Object.assign(held.sold, { exit: d.date, ended: d.ended, split: held.split, doubt: held.doubt });
         if (isFlat(qty(), held.split)) {
           const { entry, added, cost, buyCharges, sellCharges, sold } = held;
-          add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost, got: sold.got, charges: buyCharges + sellCharges, split: sold.split, doubt: sold.doubt ?? deep(cost, sold.got), added, nifty: percent(sold.market, sold.cost) });
+          add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost, got: sold.got, qty: sold.qty, charges: buyCharges + sellCharges, split: sold.split, doubt: sold.doubt ?? deep(cost, sold.got), added, nifty: percent(sold.market, sold.cost) });
           held = null;
         }
       }
@@ -243,7 +245,7 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
     const last = here?.last?.[0] ?? '';
     open.push({ key, symbol, entry, qty: left, cost: costLeft, booked: sold.got - sold.cost, added, nifty: percent(lots.reduce((a, l) => a + l.qty * l.price * (!last ? Number.NaN : l.date < last ? market(l.date, last) : 1), 0), costLeft), doubt, parked: isParked(key, symbol) });
     if (sold.exit)
-      add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost: sold.cost, got: sold.got, charges: sellCharges + (cost > 0 ? buyCharges * (sold.cost / cost) : 0), split: sold.split, doubt: sold.doubt ?? deep(sold.cost, sold.got), partial: { sold: sold.qty, of: sold.qty + left }, added, nifty: percent(sold.market, sold.cost) });
+      add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost: sold.cost, got: sold.got, qty: sold.qty, charges: sellCharges + (cost > 0 ? buyCharges * (sold.cost / cost) : 0), split: sold.split, doubt: sold.doubt ?? deep(sold.cost, sold.got), partial: { sold: sold.qty, of: sold.qty + left }, added, nifty: percent(sold.market, sold.cost) });
   }
   for (const r of [...all, ...sales]) {
     if (!charged) r.charges = 0;
@@ -411,7 +413,7 @@ export const SETUP_RULES: readonly SetupRule[] = [
   { id: 'other', name: 'Other', rule: 'None of the above.' },
 ];
 
-const NO_SETUP: Record<NoSetup, string> = {
+export const NO_SETUP: Record<NoSetup, string> = {
   short: 'under 50 days of prices before the buy',
   none: 'no prices here around that day',
   scale: 'the price paid does not match the chart',

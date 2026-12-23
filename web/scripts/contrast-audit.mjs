@@ -400,6 +400,8 @@ const SCENES = [
   // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
   ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
+  // Holdings → Analytics' Export: what the file holds, over the panel.
+  ['analytics-export', '.ta-exp', { type: 'holdings', source: 'csv', view: 'analytics' }, click('.tabs .panelbody .ta-export', 1500)],
   // The Screener's Export menu: a picture or a CSV of the list.
   ['screener-export-menu', '.sc-exp-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sc-exp', 600)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],

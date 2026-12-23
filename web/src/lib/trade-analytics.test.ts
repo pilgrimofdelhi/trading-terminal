@@ -23,7 +23,7 @@ const closedOf = (trades: Trade[], c: Context | null = null) => roundsOf(trades,
 const made = (nets: number[], more: (i: number) => Partial<Round> = () => ({})): Round[] =>
   nets.map((net, i) => {
     const day = new Date(Date.UTC(2026, 0, 5 + i)).toISOString().slice(0, 10);
-    return { id: String(i), key: `K${i}`, symbol: `S${i}`, kind: 'delivery', entry: day, exit: day, ended: day, cost: 1000, got: 1000 + net, charges: 0, net, pct: net / 10, days: 5, split: false, doubt: null, added: day, nifty: null, ...more(i) };
+    return { id: String(i), key: `K${i}`, symbol: `S${i}`, kind: 'delivery', entry: day, exit: day, ended: day, cost: 1000, got: 1000 + net, qty: 10, charges: 0, net, pct: net / 10, days: 5, split: false, doubt: null, added: day, nifty: null, ...more(i) };
   });
 
 Deno.test('bought more and sold in parts is one trade, from flat to flat', () => {
