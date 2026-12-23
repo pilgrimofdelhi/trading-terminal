@@ -89,6 +89,7 @@ const PANELS = [
   ['holdings-csv', { type: 'holdings', source: 'csv' }],
   ['holdings-both', { type: 'holdings', source: 'both', view: 'gains' }],
   ['holdings-reconcile', { type: 'holdings', source: 'both', view: 'reconcile' }],
+  ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
   ['account-holdings', { type: 'account', tab: 'holdings' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-trades', { type: 'account', tab: 'trades' }],
