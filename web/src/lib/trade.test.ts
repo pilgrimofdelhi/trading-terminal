@@ -487,6 +487,15 @@ Deno.test('a list read before a save is not shown over it; another day’s list 
     assertEquals(names(otherPlan()), ['index:A_NS', 'index:B_NS'], 'the older answer is dropped');
     await loadAll();
     assertEquals(names(plan()), ['index:A_NS'], 'today’s list is the ticket’s still');
+    // Midnight passes with the panel open: the next day's list is today's own from then on.
+    const clock = Date.now;
+    Date.now = () => clock() + 86_400_000;
+    try {
+      await savePlan(next, [item('index:C_NS')]);
+      assertEquals(names(plan()), ['index:C_NS'], 'a save past midnight shows in today’s list at once');
+    } finally {
+      Date.now = clock;
+    }
   } finally {
     showPlanOf(today);
     globalThis.fetch = real;

@@ -342,6 +342,13 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
     })();
   });
   const earlier = () => (last()?.of === props.date && last()!.items.length ? last() : null);
+  /** The earlier list as it is now: it may have been changed since it was offered. */
+  const reuse = async (day: string) => {
+    const date = props.date;
+    const got = await api.plan(day);
+    if (!got.ok) return setError(got.trouble.text);
+    await save(plain(got.value.items), date);
+  };
   const plain = (list: readonly PlanItem[]) => list.map((i) => ({ market: i.market, mode: i.mode, product: i.product }));
 
   return (
@@ -392,7 +399,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
             <Show when={earlier()}>
               {(l) => (
                 <div class="tp-pad">
-                  <button class="tp-btn" disabled={saving()} data-tip="The same stocks, each with its mode and product as they were" onClick={() => void save(plain(l().items))}>
+                  <button class="tp-btn" disabled={saving()} data-tip="The same stocks, each with its mode and product as they were" onClick={() => void reuse(l().date)}>
                     Use the list of {dayLabel(l().date, props.now)} ({l().items.length} stock{l().items.length === 1 ? '' : 's'})
                   </button>
                 </div>

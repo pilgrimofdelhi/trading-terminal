@@ -1239,6 +1239,10 @@ export function showPlanOf(date: string): void {
   otherDay = next;
   if (next) void readPlan(next);
 }
+/** Past midnight the day that was the next one is today's own plan. */
+function dayTurned(): void {
+  if (otherDay === istDate(Date.now())) otherDay = null;
+}
 /** Goes up with every save, before it is sent and once it is answered: a read begun before is of the old list. */
 let planSaves = 0;
 async function readPlan(date: string): Promise<void> {
@@ -1248,12 +1252,14 @@ async function readPlan(date: string): Promise<void> {
 /** A day's plan as read, dropped when it was saved since or its day is no longer shown. */
 function takePlan(date: string, saves: number, got: Result<Plan>): void {
   if (saves !== planSaves) return;
+  dayTurned();
   if (date === otherDay) setOtherPlan((x) => nextLoad(x, got));
   else if (date === istDate(Date.now())) setPlan((x) => nextLoad(x, got));
 }
 
 /** Everything the panel shows, asked at once. */
 export async function loadAll(date = istDate(Date.now())): Promise<void> {
+  dayTurned();
   if (otherDay) void readPlan(otherDay);
   const saves = planSaves;
   const n = ++loadsAsked;
