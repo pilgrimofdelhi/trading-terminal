@@ -358,7 +358,7 @@ mod tests {
     }
 
     fn rig(regime: Option<&'static str>) -> (Arc<Quality>, PathBuf, i64) {
-        let market = Arc::new(generate(Spec { stocks: 30, days: 520, intraday_days: 5, start: parse_day("2020-06-01").unwrap(), seed: 7 }));
+        let market = Arc::new(generate(Spec { stocks: 30, days: 520, intraday_days: 5, start: parse_day("2020-06-01").unwrap(), seed: 7, phases: None }));
         let newest = market.nifty.last().map(|b| b.day).unwrap();
         let sources: crate::edgelab::Sources = Arc::new(move || market.clone() as Arc<dyn DataSource>);
         let defaults: crate::edgelab::Defaults = Arc::new(|| tradoor_edgelab::RunConfig { min_avg_value_cr: 0.0, min_price: 0.0, ..tradoor_edgelab::RunConfig::default() });

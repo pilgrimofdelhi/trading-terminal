@@ -31,6 +31,7 @@ pub mod setup;
 pub mod shortlist;
 pub mod sim;
 pub mod stats;
+pub mod strongest;
 pub mod swing;
 pub mod synth;
 pub mod today;

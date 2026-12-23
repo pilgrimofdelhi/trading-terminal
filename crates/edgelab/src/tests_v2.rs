@@ -13,7 +13,7 @@ use crate::data::{Day, parse_day, session_open_ms};
 use crate::prepare::Calendar;
 use crate::setup::{PDH_BREAKOUT, setup_of};
 use crate::sim::{Case, EntryMeta, MarketDay, VariantSim};
-use crate::synth::{Spec, SynthMarket, generate};
+use crate::synth::{Phases, Spec, SynthMarket, generate};
 
 fn day() -> Day {
     parse_day("2024-06-03").unwrap()
@@ -163,7 +163,7 @@ fn market() -> SynthMarket {
 }
 
 fn shortlist_cfg(screens: &[&str], models: Vec<ModelSpec>) -> RunConfig {
-    RunConfig { mode: Mode::Shortlists, bootstrap: 200, shortlist: ShortlistConfig { screens: screens.iter().map(|s| s.to_string()).collect(), models, min_trades: 20, family_alpha: 0.05 }, ..RunConfig::default() }
+    RunConfig { mode: Mode::Shortlists, bootstrap: 200, shortlist: ShortlistConfig { screens: screens.iter().map(|s| s.to_string()).collect(), models, min_trades: 20, family_alpha: 0.05, strongest: None }, ..RunConfig::default() }
 }
 
 #[test]
@@ -558,4 +558,73 @@ fn old_runs_without_stress_or_costs_still_read() {
     assert_eq!(v["stress"], serde_json::json!({"fill": "stopFirst", "slippageMult": 1.0}));
     assert!(v["shortlist"]["models"][0].get("stress").is_none());
     assert!(RunConfig { stress: Stress { fill: FillRule::Default, slippage_mult: 9.0 }, ..RunConfig::default() }.validate().unwrap_err().contains("slippage multiple"));
+}
+
+// ---------------------------------------------------------------- the strongest of a list
+
+fn strength_run(phases: Phases, keep: u32) -> (SynthMarket, RunConfig, crate::RunResult) {
+    let m = generate(Spec { stocks: 40, days: 420, intraday_days: 300, phases: Some(phases), ..Spec::default() });
+    let models = vec![ModelSpec { id: "pdh".into(), label: "S1".into(), model: Model::Pdh, exits: vec![ExitVariant::HoldClose], stress: Stress::default() }];
+    let mut cfg = shortlist_cfg(&["universe"], models);
+    cfg.shortlist.strongest = Some(keep);
+    cfg.validate().unwrap();
+    let r = crate::run(&m, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    (m, cfg, r)
+}
+
+#[test]
+fn strength_is_found_where_it_pays_and_not_where_it_does_not() {
+    // (a) Leaders' breakouts follow through, laggards' fail: the strongest, the whole list and the weakest in that order.
+    let (_, _, r) = strength_run(Phases::Pay, 12);
+    let mx = r.matrix.as_ref().unwrap();
+    assert_eq!(mx.rows.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["universe", "universe-top12", "universe-low12"]);
+    let s = mx.strength.as_ref().unwrap();
+    let c = &s.pairs[0];
+    assert_eq!((s.keep, s.pairs.len()), (12, 1));
+    assert!(c.strongest.expectancy_r > c.whole.expectancy_r + 0.1 && c.whole.expectancy_r > c.weakest.expectancy_r + 0.1, "{c:?}");
+    assert!(c.holm && c.days > 100 && c.strongest.trades > 100 && c.oos_diff_r.unwrap() > 0.0, "{c:?}");
+    assert_eq!(s.verdict.kind, "edge", "{}", s.verdict.text);
+    // The comparison is in the family the pairs are judged by.
+    assert!(mx.method.contains("3 pairs and 1 strength comparison judged"), "{}", mx.method);
+    assert!(s.verdict.text.contains("after testing 3 pairs and 1 strength comparison together"), "{}", s.verdict.text);
+    // (b) The same leaders and laggards, whose breakouts turn out alike.
+    let (_, _, r) = strength_run(Phases::Nothing, 12);
+    let s = r.matrix.as_ref().unwrap().strength.as_ref().unwrap();
+    assert!(!s.pairs[0].holm && s.verdict.kind != "edge", "{}", s.verdict.text);
+    assert!(s.pairs[0].strongest.trades > 100, "not for want of trades");
+    // Too few names to prune: it says so.
+    let (_, _, r) = strength_run(Phases::Pay, 40);
+    let s = r.matrix.as_ref().unwrap().strength.as_ref().unwrap();
+    assert_eq!((s.pairs[0].days, s.verdict.kind.as_str()), (0, "insufficient"));
+}
+
+#[test]
+fn the_strongest_are_picked_by_the_trade_plans_score_from_the_day_before() {
+    let m = generate(Spec { stocks: 40, days: 200, intraday_days: 30, phases: Some(Phases::Pay), ..Spec::default() });
+    let mut cfg = shortlist_cfg(&["gainers", "universe"], vec![]);
+    cfg.shortlist.strongest = Some(8);
+    let cal = Calendar::new(m.nifty.iter().map(|b| b.day).collect());
+    let lists = |m: &SynthMarket| crate::lists::build(m, &cfg, &m.stocks, &cal, 0, 150, false, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    let all = lists(&m);
+    let day = all.by_day[150].as_ref().unwrap();
+    assert_eq!(day.len(), 6);
+    // Worked out again as the Trade Plan does for a pasted list: each stock's own bars, its days from the list itself.
+    let list = &day[3];
+    let bars: Vec<Vec<(i64, f64)>> = list.iter().map(|s| m.daily[&m.stocks[*s as usize].symbol].iter().take(151).map(|b| (b.day, b.close)).collect()).collect();
+    let sessions = tradoor_engine::strength::sessions_of(&bars.iter().map(|b| b.iter().map(|x| x.0).collect()).collect::<Vec<_>>());
+    let ranked = tradoor_engine::strength::rank(&list.iter().zip(&bars).map(|(s, b)| (m.stocks[*s as usize].symbol.as_str(), tradoor_engine::strength::moves(&sessions, b).ok())).collect::<Vec<_>>());
+    let by = |places: Vec<usize>| places.into_iter().map(|i| list[i]).collect::<Vec<u32>>();
+    assert_eq!((day[4].clone(), day[5].clone()), (by(ranked.strongest(8)), by(ranked.weakest(8))));
+    assert!(day[4].iter().all(|s| !day[5].contains(s)), "40 names: the two do not meet");
+    assert!(all.was_pruned(151, 1) && !all.was_pruned(20, 1), "nobody has a rank in the first weeks");
+    // Nothing after that close is read.
+    let mut later = m.clone();
+    for b in later.daily.values_mut().flatten().filter(|b| b.day > cal.days[150]) {
+        b.close *= 3.0;
+    }
+    assert_eq!(lists(&later).by_day[150], all.by_day[150]);
+    // Off, the rows are the screens alone and nothing is said of strength.
+    let off = RunConfig { shortlist: ShortlistConfig { strongest: None, ..cfg.shortlist.clone() }, ..cfg.clone() };
+    assert_eq!(off.shortlist.rows().len(), 2);
+    assert!(serde_json::to_value(&off).unwrap()["shortlist"].get("strongest").is_none());
 }

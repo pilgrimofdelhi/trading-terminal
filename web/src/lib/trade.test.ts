@@ -91,16 +91,16 @@ Deno.test('shortlist: resolves to NSE markets, M&M and BAJAJ-AUTO included, and 
   assertEquals(parseShortlist('RELIANCE, ???', find).unmatched, ['???']);
 });
 
-Deno.test('shortlist: adding keeps rows and their modes; replacing keeps the modes of names still there', () => {
-  const plan = parsePlan({ date: '2026-12-16', items: [{ market: 'index:TCS_NS', mode: 'auto', product: 'mis' }, { market: 'index:INFY_NS' }] })!;
+Deno.test('shortlist: adding keeps rows, their modes and the bench; replacing keeps those of names still there; a new name is not benched', () => {
+  const plan = parsePlan({ date: '2026-12-16', items: [{ market: 'index:TCS_NS', mode: 'auto', product: 'mis', benched: true }, { market: 'index:INFY_NS' }] })!;
   assertEquals(mergePlan(plan.items, ['index:RELIANCE_NS', 'index:TCS_NS'], false), [
-    { market: 'index:TCS_NS', mode: 'auto', product: 'mis' },
-    { market: 'index:INFY_NS', mode: 'inherit', product: 'auto' },
-    { market: 'index:RELIANCE_NS', mode: 'inherit', product: 'auto' },
+    { market: 'index:TCS_NS', mode: 'auto', product: 'mis', benched: true },
+    { market: 'index:INFY_NS', mode: 'inherit', product: 'auto', benched: false },
+    { market: 'index:RELIANCE_NS', mode: 'inherit', product: 'auto', benched: false },
   ]);
   assertEquals(mergePlan(plan.items, ['index:RELIANCE_NS', 'index:TCS_NS'], true), [
-    { market: 'index:RELIANCE_NS', mode: 'inherit', product: 'auto' },
-    { market: 'index:TCS_NS', mode: 'auto', product: 'mis' },
+    { market: 'index:RELIANCE_NS', mode: 'inherit', product: 'auto', benched: false },
+    { market: 'index:TCS_NS', mode: 'auto', product: 'mis', benched: true },
   ]);
 });
 
@@ -474,7 +474,7 @@ Deno.test('a list read before a save is not shown over it; another day’s list 
     return h && !body ? new Promise<Response>((r) => h(() => r(res))) : Promise.resolve(res);
   }) as typeof fetch;
   const names = (l: ReturnType<typeof plan>) => (l.kind === 'ok' ? l.value.items.map((i) => i.market) : []);
-  const item = (market: string) => ({ market, mode: 'inherit' as const, product: 'auto' as const });
+  const item = (market: string) => ({ market, mode: 'inherit' as const, product: 'auto' as const, benched: false });
   try {
     const gates: (() => void)[] = [];
     hold = (go) => gates.push(go);

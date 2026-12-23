@@ -390,11 +390,50 @@ pub struct ShortlistConfig {
     pub min_trades: usize,
     /// The family's error rate for Holm's correction, one-sided (0.05 matches a 90% two-sided interval's lower bound).
     pub family_alpha: f64,
+    /// The Trade Plan's "Keep strongest" tested: each screen also runs as this many of its day's strongest names
+    /// and as its weakest, by the same score ([`tradoor_engine::strength`]). Old runs: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strongest: Option<u32>,
 }
 
 impl Default for ShortlistConfig {
     fn default() -> Self {
-        Self { screens: default_screens(), models: default_models(), min_trades: 50, family_alpha: 0.05 }
+        Self { screens: default_screens(), models: default_models(), min_trades: 50, family_alpha: 0.05, strongest: None }
+    }
+}
+
+/// The part of a screen's list a row trades.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Part {
+    #[default]
+    Whole,
+    Strongest,
+    Weakest,
+}
+
+/// A row of the matrix: a screen's list, whole or pruned by strength.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListRow {
+    /// The screen's id; `{screen}-top30`, `{screen}-low30` when pruned.
+    pub id: String,
+    /// The screen, by its place in the run's.
+    pub screen: usize,
+    pub part: Part,
+}
+
+impl ShortlistConfig {
+    /// The matrix's rows: each screen, and with `strongest` its strongest and weakest beside it.
+    pub fn rows(&self) -> Vec<ListRow> {
+        let mut out = Vec::new();
+        for (screen, id) in self.screens.iter().enumerate() {
+            out.push(ListRow { id: id.clone(), screen, part: Part::Whole });
+            if let Some(n) = self.strongest {
+                out.push(ListRow { id: format!("{id}-top{n}"), screen, part: Part::Strongest });
+                out.push(ListRow { id: format!("{id}-low{n}"), screen, part: Part::Weakest });
+            }
+        }
+        out
     }
 }
 
@@ -654,9 +693,12 @@ impl RunConfig {
                         }
                     }
                 }
-                let pairs: usize = sl.screens.len() * sl.models.iter().map(|m| m.columns().len()).sum::<usize>();
+                if sl.strongest.is_some_and(|n| !(1..=200).contains(&n)) {
+                    errs.push("strongest: keep 1 to 200 names".into());
+                }
+                let pairs: usize = sl.rows().len() * sl.models.iter().map(|m| m.columns().len()).sum::<usize>();
                 if pairs > 600 {
-                    errs.push(format!("at most 600 screen × model pairs in one run, not {pairs}"));
+                    errs.push(format!("at most 600 screen × model pairs in one run, not {pairs}{}", if sl.strongest.is_some() { " (the strongest and the weakest of each list are pairs of their own)" } else { "" }));
                 }
                 if !(10..=10_000).contains(&sl.min_trades) {
                     errs.push("minTrades must be 10 to 10000".into());

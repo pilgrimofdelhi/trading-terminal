@@ -39,6 +39,11 @@ pub struct RowInfo {
     /// Sessions whose list had a tradeable name, and the average names on those days.
     pub days_with_names: usize,
     pub avg_names: f64,
+    /// With `strongest` set: the screen this row is of, and which part of its list it trades. Other runs: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<crate::config::Part>,
 }
 
 /// An entry model with one exit as a column.
@@ -100,6 +105,9 @@ pub struct Matrix {
     pub edges: usize,
     /// The method, in a sentence.
     pub method: String,
+    /// With `strongest` set: whether strength ordered the trades ([`crate::strongest`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<crate::strongest::StrengthReport>,
 }
 
 /// The standard normal's upper tail, 1 − Φ(z) (erfc by Numerical Recipes' Chebyshev fit, |error| < 1.2e-7).
@@ -161,11 +169,22 @@ fn r(x: f64) -> String {
     format!("{x:+.2}R")
 }
 
-/// A pair's verdict with the correction: see the module's head.
-pub fn verdict(all: &Summary, ins: &Summary, oos: &Summary, min_trades: usize, adj: Option<[f64; 2]>, holm_pass: bool, judged: usize) -> Verdict {
+/// A one-sided p-value of "`estimate` ≤ 0" from its bootstrap standard error. With none (the bootstrap
+/// off, or everything on one day: one cluster) there is nothing to test with: 1, never a free pass.
+pub fn p_value(estimate: f64, se: Option<f64>) -> f64 {
+    se.filter(|se| se.is_finite() && *se > 0.0).map_or(1.0, |se| upper_tail(estimate / se))
+}
+
+/// What was tested together, in words: `39 pairs`, `9 pairs and 4 strength comparisons`.
+pub fn family(judged: usize, extra: usize) -> String {
+    if extra == 0 { format!("{judged} pairs") } else { format!("{judged} pairs and {extra} strength comparison{}", if extra == 1 { "" } else { "s" }) }
+}
+
+/// A pair's verdict with the correction: see the module's head. `tested`: the family, in words.
+pub fn verdict(all: &Summary, ins: &Summary, oos: &Summary, min_trades: usize, adj: Option<[f64; 2]>, holm_pass: bool, tested: &str) -> Verdict {
     let v = |kind: &str, text: String| Verdict { kind: kind.into(), text };
     let ci = all.ci90.map(|[lo, hi]| format!(" (90% CI {}…{})", r(lo), r(hi))).unwrap_or_default();
-    let adj_txt = adj.map(|[lo, hi]| format!("; corrected for {judged} pairs {}…{}", r(lo), r(hi))).unwrap_or_default();
+    let adj_txt = adj.map(|[lo, hi]| format!("; corrected for {tested} {}…{}", r(lo), r(hi))).unwrap_or_default();
     let halves = format!("in-sample {} over {}, out-of-sample {} over {}", r(ins.expectancy_r), ins.trades, r(oos.expectancy_r), oos.trades);
     if all.trades < min_trades {
         return v("insufficient", format!("Not enough trades to judge: {} (at least {min_trades} needed); {}/trade so far.", all.trades, r(all.expectancy_r)));
@@ -180,7 +199,7 @@ pub fn verdict(all: &Summary, ins: &Summary, oos: &Summary, min_trades: usize, a
         return v("decays", format!("Does not hold out of sample: {halves}; {}/trade{ci}.", r(all.expectancy_r)));
     }
     if !holm_pass {
-        return v("inconclusive", format!("Could be luck: {}/trade over {} trades{ci}{adj_txt}: not enough after testing {judged} pairs together; {halves}.", r(all.expectancy_r), all.trades));
+        return v("inconclusive", format!("Could be luck: {}/trade over {} trades{ci}{adj_txt}: not enough after testing {tested} together; {halves}.", r(all.expectancy_r), all.trades));
     }
     v("edge", format!("Edge after the correction: {} trades, {}/trade{ci}{adj_txt}; {halves}.", all.trades, r(all.expectancy_r)))
 }
@@ -188,12 +207,17 @@ pub fn verdict(all: &Summary, ins: &Summary, oos: &Summary, min_trades: usize, a
 /// The matrix of a run's pairs (`results[i]` is pair `cells[i]`'s, `at[i]` its row and column),
 /// each pair's verdict replaced by the corrected one.
 pub fn build(rows: Vec<RowInfo>, cols: Vec<ColInfo>, results: &mut [VariantResult], at: &[(usize, usize)], min_trades: usize, alpha: f64) -> Matrix {
+    build_with(rows, cols, results, at, min_trades, alpha, &[]).0
+}
+
+/// [`build`] with other tests' p-values (`extra`: the strength comparisons) in the same family: Holm's
+/// correction counts the pairs and them together. And which of them passed.
+pub fn build_with(rows: Vec<RowInfo>, cols: Vec<ColInfo>, results: &mut [VariantResult], at: &[(usize, usize)], min_trades: usize, alpha: f64, extra: &[f64]) -> (Matrix, Vec<bool>) {
     let judged_idx: Vec<usize> = (0..results.len()).filter(|&i| results[i].summary.trades >= min_trades).collect();
-    let m = judged_idx.len();
-    // No standard error (bootstrap off, or every trade on one day: one cluster): nothing to
-    // test with, so the pair cannot pass (p = 1), never a free pass (p = 0).
-    let p_of = |s: &Summary| s.se_r.filter(|se| se.is_finite() && *se > 0.0).map_or(1.0, |se| upper_tail(s.expectancy_r / se));
-    let ps: Vec<f64> = judged_idx.iter().map(|&i| p_of(&results[i].summary)).collect();
+    let judged = judged_idx.len();
+    let m = judged + extra.len();
+    let tested = family(judged, extra.len());
+    let ps: Vec<f64> = judged_idx.iter().map(|&i| p_value(results[i].summary.expectancy_r, results[i].summary.se_r)).chain(extra.iter().copied()).collect();
     let pass = holm(&ps, alpha);
     let z_adj = if m > 0 { normal_quantile(1.0 - alpha / m as f64) } else { 0.0 };
     let mut cells = Vec::with_capacity(results.len());
@@ -206,7 +230,7 @@ pub fn build(rows: Vec<RowInfo>, cols: Vec<ColInfo>, results: &mut [VariantResul
         if j.is_some() && s.ci90.is_some_and(|c| c[0] > 0.0) {
             naive += 1;
         }
-        let v = verdict(s, &res.in_sample, &res.out_sample, min_trades, adj, holm_pass, m);
+        let v = verdict(s, &res.in_sample, &res.out_sample, min_trades, adj, holm_pass, &tested);
         edges += (v.kind == "edge") as usize;
         res.verdict = v.clone();
         cells.push(Cell {
@@ -228,22 +252,25 @@ pub fn build(rows: Vec<RowInfo>, cols: Vec<ColInfo>, results: &mut [VariantResul
             verdict: v,
         });
     }
-    Matrix {
+    let matrix = Matrix {
         rows,
         cols,
         cells,
         pairs: results.len(),
-        judged: m,
+        judged,
         min_trades,
         family_alpha: alpha,
-        expected_false: 0.05 * m as f64,
+        expected_false: 0.05 * judged as f64,
         naive_edges: naive,
         edges,
         method: format!(
-            "Each pair with at least {min_trades} trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm's step-down over the {m} judged pairs keeps the chance of any false edge at {:.0}%; the corrected interval is Bonferroni's (±{z_adj:.2} standard errors); an edge also needs at least {MIN_OOS_TRADES} out-of-sample trades with a positive expectancy. Pairs share trades (one screen under several exits, overlapping screens): Holm holds whatever the overlap, but two passing neighbours are one finding, not two confirmations, and the out-of-sample part is also inside the whole-period test.",
+            "Each pair with at least {min_trades} trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm's step-down over the {} keeps the chance of any false edge at {:.0}%; the corrected interval is Bonferroni's (±{z_adj:.2} standard errors); an edge also needs at least {MIN_OOS_TRADES} out-of-sample trades with a positive expectancy. Pairs share trades (one screen under several exits, overlapping screens): Holm holds whatever the overlap, but two passing neighbours are one finding, not two confirmations, and the out-of-sample part is also inside the whole-period test.",
+            if extra.is_empty() { format!("{judged} judged pairs") } else { format!("{tested} judged") },
             alpha * 100.0
         ),
-    }
+        strength: None,
+    };
+    (matrix, pass[judged..].to_vec())
 }
 
 #[cfg(test)]

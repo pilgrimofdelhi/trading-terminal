@@ -6,7 +6,7 @@ money after costs, on our own history, with the rules the live engine trades by?
 A run has one of three **modes**: *Whole universe* (a setup and its growth
 variants on every liquid stock: §1–§9), *Shortlists* (every screen's daily list
 crossed with entry models, each pair its own book, judged with a correction for
-testing many pairs: §10–§13) and *Momentum portfolio* (a monthly-rebalanced
+testing many pairs: §10–§13, and whether keeping the strongest names helps: §17) and *Momentum portfolio* (a monthly-rebalanced
 portfolio of the strongest stocks against NIFTY: §14). The owner's guide to the
 matrix is §15.
 It replays the trading rulebook (docs/trading-rulebook.md) over the daily and
@@ -665,3 +665,54 @@ owner's server):
   routes, the pairs removed with the run.
 - `web`: `src/lib/edgelab.test.ts` (columns, pair counts, luck, grouping, the
   grid, colours, log-scale lines, parsing).
+
+## 17. Does keeping the strongest help?
+
+The Trade Plan's **Keep strongest** cuts a pasted list to its N strongest. A
+shortlist run can test that on history: *Also test the strongest and weakest N
+names* on the Run tab (`shortlist.strongest`, off by default).
+
+**The score** is the Trade Plan's own function (`crates/engine/src/strength.rs`),
+not a copy: per stock, the log returns over 5, 21 and 63 trading days, each over
+the standard deviation of its daily log returns of the last 63 days; per period,
+the share of the list's other names it beats (a tie is half), which is what a
+round robin of A/B charts counts; the score is the average of the three. Equal
+scores go by the 63-day rank, the 21-day, the 5-day, then the name. The list for
+session D is ranked on closes up to D−1 (a test changes every later bar and the
+picks do not move). A name with under 61 of the last 64 days traded has no rank:
+among the strongest only when there is room, never among the weakest.
+
+**The books.** Each screen becomes three rows: its whole list, its strongest N,
+its weakest N (after the liquidity floor), each × entry its own book with the same
+rules, costs and hold-out. Same-time signals keep the list's own order: only who is
+on the list differs. All of them are pairs of the matrix.
+
+**The comparison** (`crates/edgelab/src/strongest.rs`), above the matrix, reads only
+the days whose list had more than N ranked names: on the rest the three are the
+same trades. It shows trades, expectancy, win rate, profit factor and drawdown (of
+realised P&L) for each, and tests one number a pair: the strongest's expectancy
+less the weakest's, whole days resampled with both books' trades together. All
+pairs together, each compared only with itself, give the run's one line. Every
+judged comparison joins the matrix's family, so Holm's correction (§13) counts it
+with the pairs.
+
+| The line says | When |
+|---|---|
+| Too thin | under 20 such days, or under `minTrades` trades on either side (or no list ever longer than N) |
+| No help | the strongest did no better than the weakest |
+| Did not hold | better overall, not in the held-out latest part |
+| Not proven | not through the correction; or under 15 held-out trades a side; or the whole list is not between the two, as it would be if strength were the reason |
+| Strength helps | all of it holds. If the strongest still lost money after costs it says so: less bad is not good |
+
+**Reading it.** Each screen, entry and exit added is another test and raises the
+bar for all: pick one or two screens and one exit. A list between N and 2N names
+puts some in both halves, which hides part of any gap. The screens' lists stand in
+for the owner's own pasted lists, which are not kept as history. The rest of §5's
+biases apply, survivorship most of all: a weak stock that was later delisted is
+missing from the weakest.
+
+**Tests.** The score by hand, ties, gaps and short histories, and against a round
+robin played out (`tradoor-engine` `strength`); a synthetic market in which leaders'
+breakouts follow through (the run says strength helps) and the same one in which
+they do not (it does not say so); the picks against the Trade Plan's own way of
+ranking; thin, fading and mixed-up evidence by hand (`tradoor-edgelab` `strongest`).

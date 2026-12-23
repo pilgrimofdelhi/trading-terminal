@@ -104,11 +104,17 @@ export interface PlanState {
   entries: number;
 }
 
-export interface PlanItem {
+/** A stock of a day's list, as it is saved. */
+export interface PlanEntry {
   market: string;
-  symbol: string;
   mode: ItemMode;
   product: ItemProduct;
+  /** On the bench: no new entry of the rules' own, its mode and product kept for its return. */
+  benched: boolean;
+}
+
+export interface PlanItem extends PlanEntry {
+  symbol: string;
   mtf: { eligible: boolean; leverage: number | null };
   state: PlanState;
 }
@@ -437,6 +443,7 @@ export function parsePlan(raw: unknown): Plan | null {
         symbol: text(o.symbol) || symbolFromMarket(market),
         mode: oneOf(o.mode, ITEM_MODES, 'inherit'),
         product: oneOf(o.product, ITEM_PRODUCTS, 'auto'),
+        benched: o.benched === true,
         mtf: { eligible: m.eligible === true, leverage: numOrNull(m.leverage) },
         state: {
           pdh: numOrNull(s.pdh),
@@ -753,7 +760,7 @@ export const api = {
   settings: (f?: typeof fetch) => call('/settings', {}, parseSettings, f),
   saveSettings: (s: TradeSettings, f?: typeof fetch) => call('/settings', { method: 'PUT', body: { ...s, paper: true } }, parseSaved, f),
   plan: (date: string, f?: typeof fetch) => call(`/plan?date=${enc(date)}`, {}, parsePlan, f),
-  savePlan: (date: string, items: { market: string; mode: ItemMode; product: ItemProduct }[], f?: typeof fetch) => call('/plan', { method: 'PUT', body: { date, items } }, (r) => parsePlan(r) ?? { date, items: [] }, f),
+  savePlan: (date: string, items: PlanEntry[], f?: typeof fetch) => call('/plan', { method: 'PUT', body: { date, items } }, (r) => parsePlan(r) ?? { date, items: [] }, f),
   tickets: (f?: typeof fetch) => call('/tickets', {}, parseTickets, f),
   confirm: (id: string, qty: number | undefined, f?: typeof fetch) =>
     call(`/tickets/${enc(id)}/confirm`, { method: 'POST', body: qty === undefined ? undefined : { qty }, notFound: 'This ticket is gone: it expired or was already handled.' }, ok, f),
@@ -840,11 +847,14 @@ export function parseShortlist(text: string, find: (ticker: string) => string | 
   return { markets, unmatched };
 }
 
-/** The plan's new items: the markets pasted, each keeping its mode and product where it was already planned. */
-export function mergePlan(current: readonly PlanItem[], markets: readonly string[], replace: boolean): { market: string; mode: ItemMode; product: ItemProduct }[] {
+/** What is saved of a stock on the list. */
+export const planEntry = ({ market, mode, product, benched }: PlanEntry): PlanEntry => ({ market, mode, product, benched });
+
+/** The plan's new items: the markets pasted, each keeping its mode, product and place on the bench where it was already planned; a new one is not benched. */
+export function mergePlan(current: readonly PlanEntry[], markets: readonly string[], replace: boolean): PlanEntry[] {
   const keep = (m: string) => current.find((i) => i.market === m);
   const all = replace ? [...markets] : [...current.map((i) => i.market), ...markets.filter((m) => !keep(m))];
-  return all.map((market) => ({ market, mode: keep(market)?.mode ?? 'inherit', product: keep(market)?.product ?? 'auto' }));
+  return all.map((market) => ({ market, mode: keep(market)?.mode ?? 'inherit', product: keep(market)?.product ?? 'auto', benched: keep(market)?.benched ?? false }));
 }
 
 // ---------------------------------------------------------------- words and figures
@@ -1311,7 +1321,7 @@ export async function resetPaper(o: { capital?: number; force?: boolean }): Prom
 }
 
 /** Save the plan and show what the server now holds. */
-export async function savePlan(date: string, items: { market: string; mode: ItemMode; product: ItemProduct }[]): Promise<Result<Plan>> {
+export async function savePlan(date: string, items: PlanEntry[]): Promise<Result<Plan>> {
   planSaves++;
   const got = await api.savePlan(date, items);
   planSaves++;

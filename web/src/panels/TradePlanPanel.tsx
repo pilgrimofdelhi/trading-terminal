@@ -5,7 +5,7 @@
  * review. Orders go to Stonky's paper broker, never to Dhan. See lib/trade
  * and docs/trading-rulebook.md.
  */
-import { createEffect, createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Index, type JSX, on, onCleanup, Show } from 'solid-js';
 import { Confirm, nseStocks, PaperBadge } from '../components/OrderTicket';
 import { PaperResetButton } from '../components/PaperReset';
 import { RegimeSize } from '../components/RegimeSize';
@@ -26,6 +26,8 @@ import {
   parseShortlist,
   pct,
   plan,
+  type PlanEntry,
+  planEntry,
   type PlanItem,
   type Position,
   positions,
@@ -51,6 +53,8 @@ import {
   watchTrade,
 } from '../lib/trade';
 import { dayLabel, daysBefore, planDays, shownDay } from '../lib/plan-day';
+import { closeDay, keepAll, keepNumber, keepStrongest, keptText, loadStrength, nextSort, sorted, type Strength, type StrengthSort, strengthTip } from '../lib/plan-strength';
+import { everyVisible } from '../lib/visible-poll';
 import type { TradePlanPanelState } from '../workspace/model';
 import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { toast } from '../lib/toasts';
@@ -301,7 +305,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
   const [error, setError] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
 
-  const save = async (next: { market: string; mode: ItemMode; product: ItemProduct }[], date = props.date) => {
+  const save = async (next: PlanEntry[], date = props.date) => {
     setSaving(true);
     setError(null);
     const got = await savePlan(date, next);
@@ -318,14 +322,66 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
     // Added to the list as the server has it now, not to one still loading here.
     const kept = await api.plan(date);
     if (!kept.ok) return setError(kept.trouble.text);
-    if (await save(mergePlan(kept.value.items, got.markets, replace), date)) {
+    const next = mergePlan(kept.value.items, got.markets, replace);
+    if (await save(next, date)) {
       setText('');
+      // Already there and benched: pasting it again does not bring it back.
+      const still = next.filter((i) => i.benched && got.markets.includes(i.market)).length;
+      setSaid(still ? `${still} of these ${still === 1 ? 'is' : 'are'} on the bench already and stay${still === 1 ? 's' : ''} there.` : null);
       if (!got.unmatched.length) setPasting(false);
     }
   };
-  const change = (market: string, patch: Partial<{ mode: ItemMode; product: ItemProduct }>) =>
-    void save(items().map((i) => ({ market: i.market, mode: i.mode, product: i.product, ...(i.market === market ? patch : {}) })));
-  const remove = (market: string) => void save(items().filter((i) => i.market !== market).map((i) => ({ market: i.market, mode: i.mode, product: i.product })));
+  const change = (market: string, patch: Partial<Omit<PlanEntry, 'market'>>) => void save(items().map((i) => ({ ...planEntry(i), ...(i.market === market ? patch : {}) })));
+  const remove = (market: string) => void save(items().filter((i) => i.market !== market).map(planEntry));
+
+  // The list ranked against itself: asked again when its day or its names change, and now and then for a close that has come in.
+  const [ranked, setRanked] = createSignal<Strength | null>(null);
+  const [sort, setSort] = createSignal<StrengthSort>('list');
+  const [count, setCount] = createSignal('30');
+  const [said, setSaid] = createSignal<string | null>(null);
+  let asked = 0;
+  const askStrength = async () => {
+    const date = props.date;
+    const n = ++asked;
+    if (!items().length) return setRanked(null);
+    const got = await loadStrength(date);
+    if (n === asked && props.date === date && got.ok) setRanked(got.value);
+  };
+  const names = createMemo(() => `${props.date}|${items().map((i) => i.market).join()}`);
+  createEffect(on(names, () => void askStrength()));
+  createEffect(on(() => props.date, () => (setRanked(null), setSaid(null)), { defer: true }));
+  onCleanup(everyVisible(() => void askStrength(), 5 * 60_000));
+  const strength = () => (ranked()?.date === props.date ? ranked() : null);
+  const rowOf = createMemo(() => new Map(strength()?.rows.map((r) => [r.market, r])));
+  const shown = createMemo(() => sorted(items(), strength(), sort()));
+  const trading = createMemo(() => shown().filter((i) => !i.benched));
+  const benched = createMemo(() => shown().filter((i) => i.benched));
+
+  /** On his click only: the list and its ranks as the server has them now, then the rest benched. */
+  const keep = async () => {
+    const n = keepNumber(count());
+    if (n === null) return setError('Keep how many? A whole number from 1 to 200.');
+    const date = props.date;
+    setSaving(true);
+    setError(null);
+    setSaid(null);
+    const [kept, got] = [await api.plan(date), await loadStrength(date)];
+    setSaving(false);
+    if (!kept.ok) return setError(kept.trouble.text);
+    if (!got.ok) return setError(got.trouble.text);
+    if (!got.value.ranked) return setError('None of these stocks could be ranked: the server has too few daily closes for them. Nothing was benched.');
+    const next = keepStrongest(kept.value.items.map(planEntry), got.value, n);
+    if (!(await save(next, date)) || props.date !== date) return;
+    asked++;
+    setRanked(got.value);
+    setSaid(keptText(next, got.value));
+  };
+  const bringAll = async () => {
+    const date = props.date;
+    const kept = await api.plan(date);
+    if (!kept.ok) return setError(kept.trouble.text);
+    if (await save(keepAll(kept.value.items.map(planEntry)), date)) setSaid(null);
+  };
 
   // An empty day offers the last list there was, with its modes and products.
   const [last, setLast] = createSignal<{ of: string; date: string; items: PlanItem[] } | null>(null);
@@ -347,15 +403,75 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
     const date = props.date;
     const got = await api.plan(day);
     if (!got.ok) return setError(got.trouble.text);
-    await save(plain(got.value.items), date);
+    // All of it: that day's bench was for that day's strength.
+    await save(keepAll(got.value.items.map(planEntry)), date);
   };
-  const plain = (list: readonly PlanItem[]) => list.map((i) => ({ market: i.market, mode: i.mode, product: i.product }));
+
+  /** A stock of the list, trading or on the bench. */
+  const row = (i: () => PlanItem) => (
+    <div class="tp-row" classList={{ [`tp-st-${i().state.status}`]: true, 'tp-benched': i().benched }}>
+      <button class="tp-sym" onClick={() => props.onOpen(i().market)} data-tip="Open on the chart">
+        {i().symbol}
+      </button>
+      <Show when={rowOf().get(i().market)} fallback={<span class="num r">–</span>}>
+        {(r) => (
+          <span class="num r tp-str" tabIndex={0} data-tip={strengthTip(r(), strength()!)}>
+            <Show when={r().stretched}>
+              <i class="tp-far" aria-label="Stretched">▲</i>
+            </Show>
+            {r().score === null ? '–' : r().score!.toFixed(0)}
+          </span>
+        )}
+      </Show>
+      <span>
+        <span class="tp-mtf" classList={{ on: i().mtf.eligible }} data-tip={i().mtf.eligible ? `On the MTF list${i().mtf.leverage ? ` (${i().mtf.leverage}×)` : ''}: can be carried overnight` : 'Not on the MTF list: intraday only'}>
+          {i().mtf.eligible ? '✓' : '✗'}
+        </span>
+      </span>
+      <select disabled={saving()} value={i().mode} onChange={(e) => change(i().market, { mode: e.currentTarget.value as ItemMode })} aria-label={`Mode for ${i().symbol}`}>
+        <option value="inherit">Day’s mode</option>
+        <option value="confirm">Confirm</option>
+        <option value="auto">Auto</option>
+        <option value="off">Off</option>
+      </select>
+      <select disabled={saving()} value={i().product} onChange={(e) => change(i().market, { product: e.currentTarget.value as ItemProduct })} aria-label={`Product for ${i().symbol}`}>
+        <option value="auto">Auto</option>
+        <option value="mis">MIS only</option>
+        <option value="swing">Swing</option>
+      </select>
+      <span class="num r">{price(i().state.pdh)}</span>
+      <span class="num r">{price(i().state.ltp)}</span>
+      <span class="num r" classList={{ bull: (i().state.distPct ?? -1) >= 0 }}>
+        {pct(i().state.distPct, 1)}
+      </span>
+      <span class="num r" classList={{ 'tp-rvol-hi': (i().state.rvol ?? 0) >= 2 }}>
+        {i().state.rvol === null ? '–' : `${i().state.rvol!.toFixed(1)}×`}
+      </span>
+      <Show when={live() && !(i().benched && i().state.status !== 'in-trade')} fallback={<span class="tp-status dim">{i().benched ? 'on the bench' : 'planned'}</span>}>
+      <span class="tp-status" data-tip={statusText(i().state)}>
+        <i class={`tp-chip tp-${i().state.status}`}>{i().state.status.replace('-', ' ')}</i>
+        <span class="tp-why">{statusText(i().state).split(' · ').slice(1).join(' · ')}</span>
+      </span>
+      </Show>
+      <span class="num r">{i().state.entries}</span>
+      <button class="tp-btn tp-bench" aria-label={`${i().benched ? 'Bring back' : 'Bench'} ${i().symbol}`} disabled={saving()} data-tip={i().benched ? 'Bring it back: the rules may enter it again, in the mode it had' : 'Bench it: no new entry, its ticket withdrawn and an unfilled entry of the rules cancelled. An open position goes on as normal'} onClick={() => change(i().market, { benched: !i().benched })}>
+        {i().benched ? 'Back' : 'Bench'}
+      </button>
+      <button class="tp-x" aria-label={`Remove ${i().symbol}`} data-tip="Remove from this list" disabled={saving()} onClick={() => remove(i().market)}>
+        ✕
+      </button>
+    </div>
+  );
 
   return (
     <section class="tp-sec">
       <header class="tp-sec-head">
         <h3>
-          Shortlist <i class="dim">{props.items?.length ?? '…'}</i>
+          Shortlist{' '}
+          <i class="dim">
+            {props.items?.length ?? '…'}
+            <Show when={benched().length}>{` · ${trading().length} trading · ${benched().length} on the bench`}</Show>
+          </i>
         </h3>
         <div class="tp-modes" role="radiogroup" aria-label="Day this shortlist is for">
           <For each={props.days}>
@@ -391,6 +507,43 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
       <Show when={!live() && items().length}>
         <p class="dim tp-pad">Saved for {dayLabel(props.date, props.now)}. Prices, PDH and RVol fill in on that day.</p>
       </Show>
+      <Show when={items().length > 1}>
+        <form
+          class="tp-keep"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void keep();
+          }}
+        >
+          <span class="tp-modes" role="group" aria-label="How many to keep">
+            <For each={['30', '40']}>
+              {(n) => (
+                <button type="button" aria-pressed={count() === n} classList={{ on: count() === n }} onClick={() => setCount(n)}>
+                  {n}
+                </button>
+              )}
+            </For>
+          </span>
+          <input class="box tp-keep-n" inputmode="numeric" aria-label="Stocks to keep" value={count()} onInput={(e) => setCount(e.currentTarget.value)} />
+          <button class="tp-btn" type="submit" disabled={saving()} data-tip="Ranks the whole list against itself and benches all but the strongest. Benched stocks take no new entry: a ticket waiting for your tap is withdrawn and an unfilled entry of the rules is cancelled. Open positions and their stops go on as normal">
+            Keep strongest {keepNumber(count()) ?? '…'}
+          </button>
+          <Show when={benched().length}>
+            <button class="tp-btn" type="button" disabled={saving()} data-tip="Everyone off the bench, each with its mode and product as they were" onClick={() => void bringAll()}>
+              Keep all
+            </button>
+          </Show>
+          <Show when={strength()?.asOf}>
+            {(d) => (
+              <span class="dim tp-small">
+                Strength at the close of {closeDay(d())}
+                {strength()!.expected && strength()!.expected! > d() ? `; ${closeDay(strength()!.expected!)}'s is not in yet` : ''}
+              </span>
+            )}
+          </Show>
+          <Show when={said()}>{(t) => <span class="tp-small tp-said" role="status">{t()}</span>}</Show>
+        </form>
+      </Show>
       <Show
         when={items().length}
         fallback={
@@ -399,7 +552,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
             <Show when={earlier()}>
               {(l) => (
                 <div class="tp-pad">
-                  <button class="tp-btn" disabled={saving()} data-tip="The same stocks, each with its mode and product as they were" onClick={() => void reuse(l().date)}>
+                  <button class="tp-btn" disabled={saving()} data-tip="The same stocks, each with its mode and product as they were, none on the bench" onClick={() => void reuse(l().date)}>
                     Use the list of {dayLabel(l().date, props.now)} ({l().items.length} stock{l().items.length === 1 ? '' : 's'})
                   </button>
                 </div>
@@ -412,6 +565,11 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
           <div class="tp-table tp-list">
             <div class="tp-row tp-head">
               <span>Symbol</span>
+              <span class="r">
+                <button class="tp-sort" classList={{ on: sort() !== 'list' }} aria-label={`Sort by strength: ${sort() === 'list' ? 'as the list was made' : `${sort()} first`}`} data-tip="How strong each stock is against the others on this list, 0 to 100: the average share of the list it beats over 1 week, 1 month and 3 months, each move divided by the stock's own volatility. ▲ marks a stock far above its 50-day average. Click to sort" onClick={() => setSort(nextSort(sort()))}>
+                  Strength{sort() === 'strongest' ? '↓' : sort() === 'weakest' ? '↑' : ''}
+                </button>
+              </span>
               <span>MTF</span>
               <span>Mode</span>
               <span>Product</span>
@@ -422,50 +580,13 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
               <span>Status</span>
               <span class="r" data-tip="Entries today">#</span>
               <span />
+              <span />
             </div>
-            <Index each={items()}>
-              {(i) => (
-                <div class="tp-row" classList={{ [`tp-st-${i().state.status}`]: true }}>
-                  <button class="tp-sym" onClick={() => props.onOpen(i().market)} data-tip="Open on the chart">
-                    {i().symbol}
-                  </button>
-                  <span>
-                    <span class="tp-mtf" classList={{ on: i().mtf.eligible }} data-tip={i().mtf.eligible ? `On the MTF list${i().mtf.leverage ? ` (${i().mtf.leverage}×)` : ''}: can be carried overnight` : 'Not on the MTF list: intraday only'}>
-                      {i().mtf.eligible ? '✓' : '✗'}
-                    </span>
-                  </span>
-                  <select disabled={saving()} value={i().mode} onChange={(e) => change(i().market, { mode: e.currentTarget.value as ItemMode })} aria-label={`Mode for ${i().symbol}`}>
-                    <option value="inherit">Day’s mode</option>
-                    <option value="confirm">Confirm</option>
-                    <option value="auto">Auto</option>
-                    <option value="off">Off</option>
-                  </select>
-                  <select disabled={saving()} value={i().product} onChange={(e) => change(i().market, { product: e.currentTarget.value as ItemProduct })} aria-label={`Product for ${i().symbol}`}>
-                    <option value="auto">Auto</option>
-                    <option value="mis">MIS only</option>
-                    <option value="swing">Swing</option>
-                  </select>
-                  <span class="num r">{price(i().state.pdh)}</span>
-                  <span class="num r">{price(i().state.ltp)}</span>
-                  <span class="num r" classList={{ bull: (i().state.distPct ?? -1) >= 0 }}>
-                    {pct(i().state.distPct, 1)}
-                  </span>
-                  <span class="num r" classList={{ 'tp-rvol-hi': (i().state.rvol ?? 0) >= 2 }}>
-                    {i().state.rvol === null ? '–' : `${i().state.rvol!.toFixed(1)}×`}
-                  </span>
-                  <Show when={live()} fallback={<span class="tp-status dim">planned</span>}>
-                  <span class="tp-status" data-tip={statusText(i().state)}>
-                    <i class={`tp-chip tp-${i().state.status}`}>{i().state.status.replace('-', ' ')}</i>
-                    <span class="tp-why">{statusText(i().state).split(' · ').slice(1).join(' · ')}</span>
-                  </span>
-                  </Show>
-                  <span class="num r">{i().state.entries}</span>
-                  <button class="tp-x" aria-label={`Remove ${i().symbol}`} data-tip="Remove from this list" disabled={saving()} onClick={() => remove(i().market)}>
-                    ✕
-                  </button>
-                </div>
-              )}
-            </Index>
+            <Index each={trading()}>{row}</Index>
+            <Show when={benched().length}>
+              <div class="tp-bench-head">On the bench · {benched().length}: no new entries. Open positions and their stops go on as normal.</div>
+            </Show>
+            <Index each={benched()}>{row}</Index>
           </div>
         </div>
       </Show>

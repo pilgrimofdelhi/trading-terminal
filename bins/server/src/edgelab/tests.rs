@@ -425,3 +425,23 @@ async fn shortlist_and_momentum_runs_through_the_api() {
     assert_eq!(http.delete(url(&format!("/runs/{id}"))).header("x-who", "owner").send().await.unwrap().status(), reqwest::StatusCode::NO_CONTENT);
     assert!(!dir.join(format!("edgelab/runs/{id}.pairs")).exists());
 }
+
+/// A run that tested the strongest names: its report is in the file, and a passing "strongest" pair's names for
+/// the next session are the strongest of its screen's list at the latest close.
+#[test]
+fn a_strongest_pair_s_names_today_are_the_strongest_of_its_list() {
+    use tradoor_edgelab::config::{ExitVariant, Model, ModelSpec, ShortlistConfig, Stress};
+    let m = generate(Spec { stocks: 40, days: 400, intraday_days: 280, phases: Some(tradoor_edgelab::synth::Phases::Pay), ..Spec::default() });
+    let models = vec![ModelSpec { id: "pdh".into(), label: "S1".into(), model: Model::Pdh, exits: vec![ExitVariant::HoldClose], stress: Stress::default() }];
+    let shortlist = ShortlistConfig { screens: vec!["universe".into()], models, min_trades: 20, strongest: Some(9), ..Default::default() };
+    let cfg = RunConfig { mode: Mode::Shortlists, bootstrap: 200, shortlist, ..RunConfig::default() };
+    let r = tradoor_edgelab::run(&m, &cfg, &std::sync::atomic::AtomicBool::new(false), &|_| {}).unwrap();
+    assert!(r.variants.iter().all(|v| pair_file(&v.id).is_some()));
+    let f = RunFile { meta: meta_of("20261217-061500-b2c3d4", "done", now_ms(), &cfg, Some(&r), None), config: cfg.clone(), result: Some(r) };
+    let v = serde_json::to_value(&f).unwrap();
+    assert_eq!((v["config"]["shortlist"]["strongest"].clone(), v["result"]["matrix"]["strength"]["keep"].clone()), (json!(9), json!(9)));
+    assert_eq!((v["result"]["matrix"]["rows"][1]["part"].clone(), v["result"]["matrix"]["rows"][1]["screen"].clone()), (json!("strongest"), json!("universe")));
+    let today = today_pairs_of(&f, &m, &RunConfig::default());
+    let names = |id: &str| today["pairs"].as_array().unwrap().iter().find(|p| p["pair"] == id).map(|p| p["names"].as_array().unwrap().len());
+    assert_eq!((names("universe-top9~pdh.close"), names("universe~pdh.close")), (Some(9), Some(40)), "{today}");
+}

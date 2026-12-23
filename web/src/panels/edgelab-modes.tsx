@@ -30,11 +30,15 @@ import {
   numIn,
   pairCount,
   pctTxt,
+  pfTxt,
   rsTxt,
   rTxt,
   type ScreenInfo,
   type Setups,
   SLIP_MULTS,
+  type StrengthReport,
+  type StrengthSide,
+  STRENGTH_WORD,
   type Stress,
   stressLabel,
   type TodayPairs,
@@ -67,16 +71,18 @@ export interface ShortlistChoice {
   minTrades: number;
   /** The run's stress test of every column's fills. */
   stress: Stress;
+  /** Also test the strongest (and weakest) this many names of each day's list; null: whole lists only. */
+  strongest: number | null;
 }
 
 /** The form's start: the long-bias screens, every preset model but the stress tests (offered, off). */
 export const shortlistDefaults = (s: Setups | null): ShortlistChoice => {
   const models = structuredClone(s?.models ?? []);
-  return { screens: (s?.screens ?? []).filter((x) => x.default && !x.untestable).map((x) => x.id), models, on: Object.fromEntries(models.map((m) => [m.id, !stressLabel(m.stress)])), minTrades: 50, stress: { ...NO_STRESS } };
+  return { screens: (s?.screens ?? []).filter((x) => x.default && !x.untestable).map((x) => x.id), models, on: Object.fromEntries(models.map((m) => [m.id, !stressLabel(m.stress)])), minTrades: 50, stress: { ...NO_STRESS }, strongest: null };
 };
 
 /** What the form sends: the screens, the models switched on, the judging figures. */
-export const shortlistBody = (c: ShortlistChoice) => ({ screens: c.screens, models: c.models.filter((m) => c.on[m.id]), minTrades: c.minTrades, familyAlpha: 0.05 });
+export const shortlistBody = (c: ShortlistChoice) => ({ screens: c.screens, models: c.models.filter((m) => c.on[m.id]), minTrades: c.minTrades, familyAlpha: 0.05, ...(c.strongest === null ? {} : { strongest: c.strongest }) });
 
 export function ShortlistForm(props: { setups: Setups | null; choice: ShortlistChoice; onChange: (c: ShortlistChoice) => void }) {
   const c = () => props.choice;
@@ -86,7 +92,7 @@ export function ShortlistForm(props: { setups: Setups | null; choice: ShortlistC
   const setModel = (id: string, f: (m: ModelSpec) => ModelSpec) => set({ models: c().models.map((m) => (m.id === id ? f(structuredClone(m)) : m)) });
   const allExits = () => props.setups?.exits ?? [];
   const chosen = () => c().models.filter((m) => c().on[m.id]);
-  const pairs = () => pairCount(c().screens.length, chosen());
+  const pairs = () => pairCount(c().screens.length, chosen(), c().strongest !== null);
   return (
     <>
       <section class="el-box">
@@ -131,8 +137,17 @@ export function ShortlistForm(props: { setups: Setups | null; choice: ShortlistC
           <span class="el-dim" data-tip="A stress test of every column's fills. The stress-test presets above set their own; a column runs with the stricter of the two">Stress, every column:</span>
           <StressFields value={c().stress} onChange={(stress) => set({ stress })} />
         </div>
+        <div class="el-row">
+          <label class="el-check" data-tip="Tests the Trade Plan's Keep strongest, by the same score: each screen's list also runs as its strongest names and as its weakest, ranked at the close before. If strength matters the strongest do best and the weakest worst">
+            <input type="checkbox" checked={c().strongest !== null} onChange={(e) => set({ strongest: e.currentTarget.checked ? 30 : null })} /> Also test the strongest and weakest
+          </label>
+          <Show when={c().strongest !== null}>
+            <Num label="Names kept" tip="How many names are kept from each end of the day's list, 1 to 200. Only days with a longer list than this are compared" value={c().strongest!} lo={1} hi={200} onChange={(v) => set({ strongest: Math.round(v) })} />
+            <span class="el-dim">from each end of a day's list. One or two screens and one exit give the clearest answer.</span>
+          </Show>
+        </div>
         <div class={`el-mt ${pairs() > 600 ? 'neg' : ''}`}>
-          {pairs()} pairs ({c().screens.length} screens × {columnsOf(chosen()).length} columns). Tested together, about {expectedFalse(pairs()).toFixed(0)} would look like an edge by luck at the usual 90% interval: verdicts are corrected for that (Holm), and an edge must also hold out of sample.
+          {pairs()} pairs ({c().screens.length} screens{c().strongest !== null ? ' × 3 lists' : ''} × {columnsOf(chosen()).length} columns). Tested together, about {expectedFalse(pairs()).toFixed(0)} would look like an edge by luck at the usual 90% interval: verdicts are corrected for that (Holm), and an edge must also hold out of sample.
           <Show when={pairs() > 600}> At most 600 in one run.</Show>
         </div>
       </section>
@@ -322,6 +337,91 @@ export function MomentumForm(props: { value: MomentumConfig; onChange: (m: Momen
       </div>
       <div class="el-warn">Survivorship: companies delisted before the store began are missing, and they are mostly past losers, so the history leans optimistic. Dividends are in neither side.</div>
     </section>
+  );
+}
+
+// ---------------------------------------------------------------- the strongest of each list
+
+const SIDES: { key: 'strongest' | 'whole' | 'weakest'; label: (n: number) => string }[] = [
+  { key: 'strongest', label: (n) => `Strongest ${n}` },
+  { key: 'whole', label: () => 'Whole list' },
+  { key: 'weakest', label: (n) => `Weakest ${n}` },
+];
+
+/** Whether keeping the strongest helped: the one line, then each screen × entry traded the three ways. */
+export function StrengthView(props: { s: StrengthReport; m: Matrix; onPick: (pair: string) => void }) {
+  const tone = (kind: string) => VERDICT_TONE[kind] ?? '';
+  const cell = (row: number, col: number) => props.m.cells.find((c) => c.row === row && c.col === col)?.pair;
+  const figures = (x: StrengthSide) => (
+    <>
+      <td>{x.trades}</td>
+      <td class={toneOf(x.expectancyR)}>{rTxt(x.expectancyR)}</td>
+      <td>{pctTxt(x.winRate, 0)}</td>
+      <td>{x.trades ? pfTxt(x.profitFactor) : '–'}</td>
+      <td class={x.maxDdR > 0 ? 'neg' : ''}>{`${rTxt(-x.maxDdR, 1)} · ${pctTxt(-x.maxDdPct)}`}</td>
+    </>
+  );
+  return (
+    <div class="el-strength">
+      <div class={`el-verdict ${tone(props.s.verdict.kind)}`}>
+        <b>{STRENGTH_WORD[props.s.verdict.kind] ?? props.s.verdict.kind}</b> {props.s.verdict.text}
+      </div>
+      <Show when={props.s.pairs.some((p) => p.days > 0)}>
+        <div class="el-scroll">
+          <table class="el-table">
+            <thead>
+              <tr>
+                <th class="el-left" data-tip={`Only the days whose list had more than ${props.s.keep} ranked names: on the rest the three are the same trades`}>Keep the strongest {props.s.keep}?</th>
+                <th>Trades</th>
+                <th data-tip="Mean net R a trade, after every cost">Expectancy</th>
+                <th>Win</th>
+                <th data-tip="Net wins ÷ net losses">PF</th>
+                <th data-tip="The deepest fall of realised P&L from a peak, in R and percent">Drawdown</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={props.s.pairs.filter((p) => p.days > 0)}>
+                {(p) => (
+                  <>
+                    <tr class="el-mxg">
+                      <td colSpan={6} data-tip={p.verdict.text}>
+                        {props.m.rows[p.row]?.name} × {props.m.cols[p.col]?.label} · {p.days} of {p.listDays} days · <b class={tone(p.verdict.kind)}>{STRENGTH_WORD[p.verdict.kind] ?? p.verdict.kind}</b>
+                        <Show when={p.strongest.trades && p.weakest.trades}>
+                          {' '}
+                          · gap {rTxt(p.diffR)}
+                          {p.ci90 ? ` (90% ${rTxt(p.ci90[0])}…${rTxt(p.ci90[1])})` : ''}
+                          {p.oosDiffR == null ? '' : `, latest part ${rTxt(p.oosDiffR)}`}
+                        </Show>
+                      </td>
+                    </tr>
+                    <For each={SIDES}>
+                      {(side, i) => {
+                        // The matrix has a screen's three rows together: whole, strongest, weakest.
+                        const pair = () => cell(p.row + [1, 0, 2][i()]!, p.col);
+                        return (
+                          <tr>
+                            <td class="el-left">
+                              <Show when={pair()} fallback={side.label(props.s.keep)}>
+                                {(id) => (
+                                  <button class="el-link" data-tip="Every day of this one, in full, under the matrix" onClick={() => props.onPick(id())}>
+                                    {side.label(props.s.keep)}
+                                  </button>
+                                )}
+                              </Show>
+                            </td>
+                            {figures(p[side.key])}
+                          </tr>
+                        );
+                      }}
+                    </For>
+                  </>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </div>
+      </Show>
+    </div>
   );
 }
 

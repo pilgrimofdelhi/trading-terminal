@@ -136,7 +136,7 @@ impl T {
     }
 
     async fn plan(&self, items: &[(&str, ItemMode, ItemProduct)]) {
-        let items = items.iter().map(|(m, mode, product)| PlanItem { market: m.to_string(), mode: *mode, product: *product }).collect();
+        let items = items.iter().map(|(m, mode, product)| PlanItem { market: m.to_string(), mode: *mode, product: *product, benched: false }).collect();
         self.trade.put_plan(self.day, items).await.unwrap();
     }
 
@@ -658,15 +658,15 @@ async fn tickets_expire_and_plans_are_validated() {
     t.tick(B, 10, 10, 5, 202.1).await;
     assert_eq!(t.item(B).await["state"]["status"], "skipped");
     assert!(t.trade.tickets_view().as_array().unwrap().iter().all(|tk| tk["market"] != B));
-    let err = t.trade.put_plan(MON, vec![PlanItem { market: "RELIANCE".into(), mode: ItemMode::Inherit, product: ItemProduct::Auto }]).await.unwrap_err();
+    let err = t.trade.put_plan(MON, vec![PlanItem { market: "RELIANCE".into(), mode: ItemMode::Inherit, product: ItemProduct::Auto, benched: false }]).await.unwrap_err();
     assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
     // Another day's plan is kept and answered as it is.
-    t.trade.put_plan(MON.add_days(1), vec![PlanItem { market: A.into(), mode: ItemMode::Auto, product: ItemProduct::Swing }]).await.unwrap();
+    t.trade.put_plan(MON.add_days(1), vec![PlanItem { market: A.into(), mode: ItemMode::Auto, product: ItemProduct::Swing, benched: false }]).await.unwrap();
     // Read back at once, and without today's previous-day figures: that day has its own.
     let v = t.trade.plan_view(MON.add_days(1)).await;
     assert!(v["items"][0]["state"]["pdh"].is_null());
     assert_eq!(v["date"], "2026-12-15");
-    assert_eq!(keys(&v["items"][0]), sorted(&["market", "symbol", "mode", "product", "mtf", "state"]));
+    assert_eq!(keys(&v["items"][0]), sorted(&["market", "symbol", "mode", "product", "benched", "mtf", "state"]));
     assert_eq!(keys(&v["items"][0]["state"]), sorted(&["pdh", "ltp", "distPct", "rvol", "dayLow", "atrDaily", "status", "reason", "entries"]));
     assert_eq!((v["items"][0]["mode"].clone(), v["items"][0]["product"].clone()), (json!("auto"), json!("swing")));
     // The trade markets are streamed.
@@ -716,7 +716,7 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let url = |p: &str| format!("http://{addr}/api/trade{p}");
-    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/tickets", "/orders", "/instrument?market=index:AAA_NS", "/positions", "/risk", "/review", "/exit-presets"];
+    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/strength", "/strength?date=2026-12-14", "/tickets", "/orders", "/instrument?market=index:AAA_NS", "/positions", "/risk", "/review", "/exit-presets"];
     for p in gets {
         assert_eq!(http.get(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
@@ -745,6 +745,9 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     assert_eq!(put(json!([1])).await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
     let bad = http.put(url("/settings")).header("x-who", "owner").header("content-type", "application/json").body(json!({ "paper": false }).to_string()).send().await.unwrap();
     assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+    // The ranking is the owner's own: no shared cache keeps it.
+    let res = http.get(url("/strength")).header("x-who", "owner").send().await.unwrap();
+    assert_eq!(res.headers()["cache-control"], "private, no-store");
     // A plan PUT answers the GET form.
     let res = http.put(url("/plan")).header("x-who", "owner").header("content-type", "application/json").body(json!({ "date": "2026-12-14", "items": [{ "market": A, "mode": "inherit", "product": "auto" }] }).to_string()).send().await.unwrap();
     assert_eq!(res.status(), reqwest::StatusCode::OK);
@@ -3404,7 +3407,7 @@ async fn the_regime_on_a_position_survives_a_restart() {
 #[tokio::test]
 async fn a_list_made_the_evening_before_is_there_in_the_morning() {
     let mut t = T::new(settings(Mode::Confirm)).await;
-    let item = |m: String| PlanItem { market: m, mode: ItemMode::Inherit, product: ItemProduct::Auto };
+    let item = |m: String| PlanItem { market: m, mode: ItemMode::Inherit, product: ItemProduct::Auto, benched: false };
     let many: Vec<PlanItem> = (0..super::service::MAX_ITEMS).map(|i| item(format!("index:S{i}_NS"))).collect();
     t.trade.put_plan(MON, vec![item(A.into())]).await.unwrap();
     t.trade.put_plan(MON.add_days(1), many.clone()).await.unwrap();
@@ -3418,4 +3421,130 @@ async fn a_list_made_the_evening_before_is_there_in_the_morning() {
     t.timer(0, 0, 0).await;
     assert_eq!(t.trade.plan_of(MON.add_days(1)).await.items.len(), super::service::MAX_ITEMS);
     assert_eq!(t.trade.with(|i| i.markets()).len(), super::service::MAX_ITEMS);
+}
+
+/// A stock on the bench takes no new entry of the rules' own, whatever its mode, and keeps that mode for its return.
+#[tokio::test]
+async fn a_benched_stock_is_off_for_new_entries_and_comes_back_as_it_was() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    let item = |benched: bool| PlanItem { market: A.into(), mode: ItemMode::Auto, product: ItemProduct::Mis, benched };
+    t.trade.put_plan(MON, vec![item(true)]).await.unwrap();
+    t.breakout_a().await;
+    assert!(t.positions().is_empty() && t.paper_orders_open() == 0, "auto, on every condition, and benched");
+    let v = t.item(A).await;
+    assert_eq!((v["benched"].clone(), v["mode"].clone(), v["product"].clone(), v["state"]["status"].clone()), (json!(true), json!("auto"), json!("mis"), json!("skipped")));
+    assert!(v["state"]["reason"].as_str().unwrap().starts_with("On the bench"), "{v}");
+    // Brought back: the next 5-min close is its entry, in the mode it had.
+    t.trade.put_plan(MON, vec![item(false)]).await.unwrap();
+    t.tick(A, 10, 9, 0, 101.7).await;
+    assert_eq!(t.item(A).await["state"]["status"], "armed", "weighed again from the next tick");
+    t.tick(A, 10, 10, 5, 101.7).await;
+    let p = t.position(A);
+    assert_eq!(p["status"], "open");
+    // Benched while in the trade: the position and its stop go on, and the stop takes it out.
+    let stops = t.paper_orders_open();
+    t.trade.put_plan(MON, vec![item(true)]).await.unwrap();
+    assert_eq!((t.position(A)["status"].clone(), t.position(A)["stop"].clone(), t.paper_orders_open()), (json!("open"), p["stop"].clone(), stops));
+    assert_eq!(t.item(A).await["state"]["status"], "in-trade");
+    t.tick(A, 10, 12, 0, p["stop"].as_f64().unwrap() - 0.05).await;
+    let done = t.position(A);
+    assert_eq!((done["status"].clone(), done["exitReason"].clone()), (json!("closed"), json!("stop")));
+    // No re-entry from the bench after the stop-out.
+    t.tick(A, 10, 16, 0, 102.0).await;
+    t.tick(A, 10, 20, 5, 102.2).await;
+    assert_eq!(t.positions().len(), 1);
+}
+
+/// Benching withdraws a ticket not confirmed yet and cancels the rules' own unfilled entry; the owner's manual order stays.
+#[tokio::test]
+async fn benching_withdraws_the_ticket_and_the_unfilled_entry() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    let item = |m: &str, benched: bool| PlanItem { market: m.into(), mode: ItemMode::Inherit, product: ItemProduct::Auto, benched };
+    t.trade.put_plan(MON, vec![item(A, false), item(B, false)]).await.unwrap();
+    t.tick(B, 9, 16, 0, 199.0).await;
+    t.breakout_a().await;
+    let id = t.trade.tickets_view()[0]["id"].as_str().unwrap().to_string();
+    // Two limit buys under the market in B: one taken as the rules' own, one the owner's.
+    for price in [195.0, 194.0] {
+        t.trade.order(mbuy(B, 10, "limit", Some(price), "intraday", Some(190.0))).unwrap();
+    }
+    t.trade.with(|i| i.st.pending[0].manual = false);
+    t.trade.put_plan(MON, vec![item(A, true), item(B, true)]).await.unwrap();
+    assert_eq!(t.trade.tickets_view(), json!([]));
+    assert_eq!(t.trade.confirm(&id, None).unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
+    assert_eq!(t.trade.with(|i| i.st.pending.iter().map(|e| (e.manual, e.plan.entry_limit)).collect::<Vec<_>>()), [(true, 194.0)]);
+    assert_eq!(t.paper_orders_open(), 1);
+    t.trade.flush().await;
+    let kinds: Vec<Value> = t.journal(MON).into_iter().filter(|v| ["ticketWithdrawn", "entryCancelled"].contains(&v["type"].as_str().unwrap_or(""))).collect();
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
+    assert!(kinds.iter().any(|v| v["type"] == "ticketWithdrawn" && v["ticketId"] == id.as_str()) && kinds.iter().any(|v| v["benched"] == true && v["market"] == B));
+    // Brought back at once: no old ticket with it.
+    t.trade.put_plan(MON, vec![item(A, false), item(B, false)]).await.unwrap();
+    assert_eq!(t.trade.tickets_view(), json!([]));
+}
+
+/// The bench is a field of its own: kept in the day's file, and a file from before it reads with nobody benched.
+#[tokio::test]
+async fn the_bench_is_kept_and_older_plans_read_unchanged() {
+    let old: super::service::Plan = serde_json::from_str(r#"{"date":"2026-12-14","items":[{"market":"index:AAA_NS","mode":"off","product":"swing"}]}"#).unwrap();
+    assert_eq!(old.items, [PlanItem { market: A.into(), mode: ItemMode::Off, product: ItemProduct::Swing, benched: false }]);
+    let mut t = T::new(settings(Mode::Auto)).await;
+    let day = MON.add_days(1);
+    let list = vec![PlanItem { market: A.into(), mode: ItemMode::Auto, product: ItemProduct::Auto, benched: true }, PlanItem { market: B.into(), mode: ItemMode::Inherit, product: ItemProduct::Auto, benched: false }];
+    t.trade.put_plan(day, list.clone()).await.unwrap();
+    t.day = day;
+    t.timer(0, 0, 0).await;
+    assert_eq!(t.trade.plan_of(day).await.items, list);
+    // After a restart too; the feed takes those trading before those benched.
+    t.trade.flush().await;
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    assert_eq!(t.trade.plan_of(day).await.items, list);
+    assert_eq!(t.trade.with(|i| i.markets()), [B, A]);
+}
+
+/// Daily bars drifting by `up` a day over a two-day swing, oldest first.
+fn drifting(n: i32, up: f64) -> Vec<Candle> {
+    (0..n)
+        .map(|i| {
+            let c = 100.0 * (1.0 + up).powi(i) * if i % 2 == 0 { 1.01 } else { 1.0 };
+            Candle { open: c, high: c * 1.01, low: c * 0.99, close: c, volume: 1e6, ..Candle::default() }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_list_is_ranked_at_the_last_completed_close() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    let names = ["index:FALL_NS", "index:RISE_NS", "index:NEWCO_NS", "index:FLAT_NS", "index:NONE_NS"];
+    for (m, bars) in names.iter().zip([drifting(90, -0.004), drifting(90, 0.004), drifting(30, 0.02), drifting(90, 0.0), vec![]]) {
+        t.info.daily.lock().unwrap().insert(m.to_string(), bars);
+    }
+    let items = |b: bool| names.map(|m| PlanItem { market: m.into(), mode: ItemMode::Inherit, product: ItemProduct::Auto, benched: b }).to_vec();
+    t.trade.put_plan(MON, items(true)).await.unwrap();
+    let v = t.trade.strength_view(MON).await;
+    // Friday's close; the bench does not change who is ranked, nor does ranking change the bench.
+    assert_eq!((v["asOf"].clone(), v["expected"].clone(), v["ranked"].clone()), (json!("2026-12-11"), json!("2026-12-11"), json!(3)));
+    let of = |v: &Value, k: &str| v["rows"].as_array().unwrap().iter().map(|r| r[k].clone()).collect::<Vec<_>>();
+    assert_eq!(of(&v, "order"), [json!(3), json!(1), json!(4), json!(2), json!(5)]);
+    assert_eq!(of(&v, "score"), [json!(0.0), json!(100.0), Value::Null, json!(50.0), Value::Null]);
+    assert_eq!(v["rows"][1]["ranks"], json!([100.0, 100.0, 100.0]));
+    assert!(v["rows"][2]["unranked"].as_str().unwrap().contains("traded on 30 of the last 64"), "{v}");
+    assert_eq!(v["rows"][4]["unranked"], "No close on 2026-12-11");
+    assert!(t.trade.plan_of(MON).await.items.iter().all(|i| i.benched));
+    // The next session's list, asked while Monday trades: still Friday's close, never Monday's part-formed bar.
+    let tue = MON.add_days(1);
+    t.trade.put_plan(tue, items(false)).await.unwrap();
+    t.timer(14, 0, 0).await;
+    assert_eq!(t.trade.strength_view(tue).await["asOf"], "2026-12-11");
+    // After the close but before Monday's file is in: Friday's still, and it says which it waits for.
+    *t.info.last_day.lock().unwrap() = Some(MON.add_days(-3));
+    t.timer(15, 31, 0).await;
+    let v = t.trade.strength_view(tue).await;
+    assert_eq!((v["asOf"].clone(), v["expected"].clone()), (json!("2026-12-11"), json!("2026-12-14")));
+    // Then it comes, and is read within a minute.
+    *t.info.last_day.lock().unwrap() = Some(MON);
+    assert_eq!(t.trade.strength_view(tue).await["asOf"], "2026-12-11", "kept for a minute");
+    t.timer(15, 32, 1).await;
+    assert_eq!(t.trade.strength_view(tue).await["asOf"], "2026-12-14");
+    assert_eq!(t.trade.strength_view(MON.add_days(8)).await["rows"], json!([]), "a day with no list");
 }

@@ -360,7 +360,7 @@ pub struct Adherence {
     pub ts: i64,
     pub day: String,
     pub market: String,
-    /// `blocked`, `ticketRefused`, `ticketRejected`, `ticketExpired`, `entryCancelled`, `kill`.
+    /// `blocked`, `ticketRefused`, `ticketRejected`, `ticketExpired`, `ticketWithdrawn`, `entryCancelled`, `kill`.
     pub kind: String,
     /// For `blocked`: the rule (`openRisk`, `dailyLoss`…).
     pub rule: Option<String>,
@@ -605,7 +605,8 @@ impl PaperBuilder {
             "ticketRefused" => self.adhere(v, "ticketRefused", None, s(v, "reason").unwrap_or_default().to_string()),
             "ticketRejected" => self.adhere(v, "ticketRejected", None, "Rejected by the owner".into()),
             "ticketExpired" => self.adhere(v, "ticketExpired", None, "Expired unconfirmed".into()),
-            "entryCancelled" => self.adhere(v, "entryCancelled", None, if v.get("late").and_then(Value::as_bool).unwrap_or(false) { "The entry did not fill in time".into() } else { "The entry order ended unfilled".into() }),
+            "ticketWithdrawn" => self.adhere(v, "ticketWithdrawn", None, "Benched by the owner".into()),
+            "entryCancelled" => self.adhere(v, "entryCancelled", None, if v.get("benched").and_then(Value::as_bool).unwrap_or(false) { "Benched by the owner".into() } else if v.get("late").and_then(Value::as_bool).unwrap_or(false) { "The entry did not fill in time".into() } else { "The entry order ended unfilled".into() }),
             "kill" => self.adhere(v, "kill", None, "Kill switch".into()),
             "paperFill" => self.paper_fill(v, &market, t),
             _ => {}

@@ -188,11 +188,11 @@ Deno.test("a today answer for another variant (a slow, stale one) is not drawn",
 });
 
 Deno.test('names added from the A+ list come in asking first, whatever the plan\'s default', () => {
-  const item = (market: string, mode: PlanItem['mode']): PlanItem => ({ market, symbol: market, mode, product: 'mis', mtf: { eligible: false, leverage: null }, state: {} as PlanItem['state'] });
+  const item = (market: string, mode: PlanItem['mode']): PlanItem => ({ market, symbol: market, mode, product: 'mis', benched: market === 'index:TITAN_NS', mtf: { eligible: false, leverage: null }, state: {} as PlanItem['state'] });
   const got = planWithPicks([item('index:TITAN_NS', 'auto')], ['index:TITAN_NS', 'index:INFY_NS']);
   assertEquals(got, [
-    { market: 'index:TITAN_NS', mode: 'auto', product: 'mis' },
-    { market: 'index:INFY_NS', mode: 'confirm', product: 'auto' },
+    { market: 'index:TITAN_NS', mode: 'auto', product: 'mis', benched: true },
+    { market: 'index:INFY_NS', mode: 'confirm', product: 'auto', benched: false },
   ]);
 });
 
@@ -206,6 +206,7 @@ Deno.test('the matrix\'s columns, pairs and luck, as the server names them', () 
   assertEquals(columnsOf(models).map((c) => c.id), ['pdh.rb', 'pdh.close', 'pdh.trail', 'pdh.wide20', 'orb5.rb', 'dip']);
   assertEquals(exitId({ kind: 'wideTrail', atrMult: 1.5 }), 'wide15');
   assertEquals(pairCount(34, models), 204);
+  assertEquals(pairCount(2, models, true), 36, 'the whole list, its strongest and its weakest');
   assertEquals(expectedFalse(200), 10);
 });
 

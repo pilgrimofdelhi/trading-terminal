@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cases::{self, Compact};
-use crate::config::{Model, ModelSpec, RunConfig, Stress, UNIVERSE_ROW, Variant};
+use crate::config::{ListRow, Model, ModelSpec, Part, RunConfig, ShortlistConfig, Stress, UNIVERSE_ROW, Variant};
 use crate::data::{DataSource, Day, DayBar, day_str};
 use crate::lists::{self, Lists};
 use crate::matrix::{self, ColInfo, RowInfo};
@@ -27,6 +27,8 @@ use crate::prepare::{Calendar, Candidate, prepare_with};
 use crate::run::{DataUsed, Progress, RunError, RunResult, VariantResult, market_day, notes, result_from, warnings};
 use crate::setup::{PDH_BREAKOUT, setup_of};
 use crate::sim::{Case, EntryMeta, VariantSim};
+use crate::stats;
+use crate::strongest::{self, Books, Draft};
 use crate::swing::{DipCandidate, SwingSim, is_dip};
 
 /// Sessions read at 5-min in one go.
@@ -57,6 +59,17 @@ pub fn screen_name(id: &str) -> (String, String) {
     }
 }
 
+/// A row's name and group: the screen's, with the part of its list it trades.
+fn row_name(sl: &ShortlistConfig, row: &ListRow) -> (String, String) {
+    let (name, group) = screen_name(&sl.screens[row.screen]);
+    let n = sl.strongest.unwrap_or(0);
+    match row.part {
+        Part::Whole => (name, group),
+        Part::Strongest => (format!("{name} · strongest {n}"), group),
+        Part::Weakest => (format!("{name} · weakest {n}"), group),
+    }
+}
+
 /// The columns: each model with each of its exits, and the stress test its books run with
 /// (the run's `stress` and the model's own, the stricter).
 pub fn columns(models: &[ModelSpec], stress: Stress) -> Vec<(ColInfo, Model, Option<crate::config::ExitVariant>, Stress)> {
@@ -77,6 +90,7 @@ pub fn columns(models: &[ModelSpec], stress: Stress) -> Vec<(ColInfo, Model, Opt
 /// Runs the shortlist mode.
 pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<RunResult, RunError> {
     let sl = &cfg.shortlist;
+    let rows = sl.rows();
     let cols = columns(&sl.models, cfg.stress);
     let any_pdh = cols.iter().any(|c| c.1 == Model::Pdh);
     let any_orb = cols.iter().any(|c| matches!(c.1, Model::Orb { .. }));
@@ -129,12 +143,12 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     // The books: every screen with every column.
     let cfg_arc = Arc::new(cfg.clone());
     let mut books: Vec<Book> = Vec::new();
-    for (row, id) in sl.screens.iter().enumerate() {
+    for (row, list) in rows.iter().enumerate() {
         for (col, (info, model, exit, stress)) in cols.iter().enumerate() {
-            let pair = format!("{id}~{}", info.id);
-            let variant = Variant { id: pair.clone(), label: format!("{} · {}", screen_name(id).0, info.label), filters: vec![] };
+            let pair = format!("{}~{}", list.id, info.id);
+            let variant = Variant { id: pair.clone(), label: format!("{} · {}", row_name(sl, list).0, info.label), filters: vec![] };
             let kind = match exit {
-                Some(e) => Kind::Intra(Box::new(VariantSim::new(variant, cfg_arc.clone(), setup).with_model(*model, *e, id != UNIVERSE_ROW).with_stress(*stress))),
+                Some(e) => Kind::Intra(Box::new(VariantSim::new(variant, cfg_arc.clone(), setup).with_model(*model, *e, sl.screens[list.screen] != UNIVERSE_ROW).with_stress(*stress))),
                 None => Kind::Swing(SwingSim::new(variant, cfg_arc.clone(), *model).with_stress(*stress)),
             };
             books.push(Book { row, col, model: *model, kind, watched: 0 });
@@ -161,7 +175,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                     want.extend(p.candidates[lo..].iter().take_while(|c| c.day == d).map(|c| c.stock));
                 }
                 if any_orb {
-                    for (kk, _) in sl.screens.iter().enumerate() {
+                    for kk in 0..rows.len() {
                         want.extend(lists.for_trading(ci, kk).iter().copied().filter(|s| covered(*s)));
                     }
                 }
@@ -344,17 +358,33 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         results.push(r);
         at.push((b.row, b.col));
     }
-    let rows: Vec<RowInfo> = sl
-        .screens
+    // Whether strength ordered the trades: each pair's three books over the days its list was pruned.
+    let strength = sl.strongest.map(|keep| {
+        let pruned: Vec<HashSet<Day>> = (0..sl.screens.len()).map(|s| days.iter().filter(|(ci, _)| lists.was_pruned(*ci, s)).map(|d| d.1).collect()).collect();
+        let mut books = Vec::new();
+        for (k, r) in rows.iter().enumerate().filter(|(_, r)| r.part == Part::Whole) {
+            let list_days = days.iter().filter(|(ci, _)| !lists.for_trading(*ci, k).is_empty()).count();
+            for c in 0..cols.len() {
+                let of = |row: usize| strongest::on_days(&results[row * cols.len() + c].trades, &pruned[r.screen]);
+                // The rows of a screen are together: the whole list, its strongest, its weakest.
+                books.push(Books { row: k, col: c, days: pruned[r.screen].len(), list_days, whole: of(k), strongest: of(k + 1), weakest: of(k + 2) });
+            }
+        }
+        Draft::new(&books, keep, sl.min_trades, cfg.settings.capital, stats::split_day(&all_days, cfg.oos_fraction), cfg.bootstrap)
+    });
+    let extra = strength.as_ref().map(Draft::p_values).unwrap_or_default();
+    let rows: Vec<RowInfo> = rows
         .iter()
         .enumerate()
-        .map(|(k, id)| {
-            let (name, group) = screen_name(id);
+        .map(|(k, r)| {
+            let (name, group) = row_name(sl, r);
             let (d, n) = lists.stats.get(k).copied().unwrap_or_default();
-            RowInfo { id: id.clone(), name, group, days_with_names: d, avg_names: if d > 0 { n as f64 / d as f64 } else { 0.0 } }
+            let of = sl.strongest.map(|_| (sl.screens[r.screen].clone(), r.part));
+            RowInfo { id: r.id.clone(), name, group, days_with_names: d, avg_names: if d > 0 { n as f64 / d as f64 } else { 0.0 }, screen: of.as_ref().map(|o| o.0.clone()), part: of.map(|o| o.1) }
         })
         .collect();
-    let matrix = matrix::build(rows, cols.into_iter().map(|c| c.0).collect(), &mut results, &at, sl.min_trades, sl.family_alpha);
+    let (mut matrix, passed) = matrix::build_with(rows, cols.into_iter().map(|c| c.0).collect(), &mut results, &at, sl.min_trades, sl.family_alpha, &extra);
+    matrix.strength = strength.map(|d| d.finish(&passed, &matrix::family(matrix.judged, extra.len())));
     let mut w = if any_intraday { warnings(&RunConfig { variants: vec![], ..cfg.clone() }, &used, &[], &[]) } else { Vec::new() };
     w.push(format!(
         "{} pairs tested ({} with at least {} trades): at the usual 90% interval about {:.0} of them would look like an edge by luck alone. Verdicts here use Holm's correction across the judged pairs and need the out-of-sample part to agree.",
@@ -391,13 +421,19 @@ pub fn shortlist_notes(cfg: &RunConfig) -> Vec<String> {
         "Expectancy is in R, each model's own risk a share: a tight stop (ORB's 10% of ATR is often 0.2-0.3% of the price) makes the same rupees of costs and slippage many more R, and the 50% notional cap then sizes the trade under the 0.5% risk. Compare the rupees a trade too, not only R across columns.".to_string(),
         "Exits other than S1's own rulebook path run as the engine's exit plans (the rulebook preset, stop only, or the 5-min EMA − ATR trail from the entry); the 15:00 carry is modelled only for S1 with its rulebook exits.".to_string(),
     ]);
+    if let Some(k) = cfg.shortlist.strongest {
+        n.push(format!(
+            "Strongest and weakest {k}: each day's list (after the liquidity floor) ranked against itself as the Trade Plan's \"Keep strongest\" does: the average of a name's percentile ranks over 5, 21 and 63 trading days' returns, each over its own volatility, from closes up to the day before. Same-time signals still go by the list's own order. A name with too little history has no rank: it is among the strongest only when there is room, never among the weakest. They are compared only on days whose list had more than {k} ranked names; on a list shorter than {} a name can be in both, which makes any gap look smaller. The drawdowns there are of realised P&L.",
+            2 * k
+        ));
+    }
     n
 }
 
 /// A name on a list for the next session: its symbol, ticker, place, and the facts at the close.
 pub type ListName = (String, String, u32, Option<crate::lists::Facts>);
 
-/// Every chosen screen's list for the session after the latest close, for the Today tab.
+/// Every row's list (a screen's, or its strongest or weakest names) for the session after the latest close, for the Today tab.
 #[allow(clippy::type_complexity)]
 pub fn latest_lists(src: &dyn DataSource, cfg: &RunConfig) -> Option<(Day, Vec<(String, Vec<ListName>)>)> {
     let stocks = src.stocks();
@@ -413,5 +449,5 @@ pub fn latest_lists(src: &dyn DataSource, cfg: &RunConfig) -> Option<(Day, Vec<(
     let lists: Lists = lists::build(src, cfg, &stocks, &calendar, last, last, true, &AtomicBool::new(false), &|_, _| {})?;
     let today = lists.by_day[last].as_ref()?;
     let names = |l: &Vec<u32>| -> Vec<ListName> { l.iter().enumerate().map(|(i, s)| (stocks[*s as usize].symbol.clone(), stocks[*s as usize].ticker.clone(), i as u32 + 1, lists.facts_on(last, *s).copied())).collect() };
-    Some((calendar.days[last], cfg.shortlist.screens.iter().cloned().zip(today.iter().map(names)).collect()))
+    Some((calendar.days[last], lists.screens.iter().cloned().zip(today.iter().map(names)).collect()))
 }

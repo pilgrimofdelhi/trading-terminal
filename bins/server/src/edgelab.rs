@@ -696,7 +696,8 @@ pub fn today_pairs_of(f: &RunFile, src: &dyn DataSource, defaults: &RunConfig) -
         }
         let mut cfg = f.config.clone();
         cfg.settings = defaults.settings.clone();
-        let mut screens: Vec<String> = passed.iter().filter_map(|c| mx.rows.get(c.row).map(|r| r.id.clone())).collect();
+        // A pruned row's screen: its strongest (or weakest) names are picked out again at the latest close.
+        let mut screens: Vec<String> = passed.iter().filter_map(|c| mx.rows.get(c.row).map(|r| r.screen.clone().unwrap_or_else(|| r.id.clone()))).collect();
         screens.sort();
         screens.dedup();
         cfg.shortlist.screens = screens;
