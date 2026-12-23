@@ -42,6 +42,10 @@
 .ta-notes { margin: 0; padding-left: 16px; color: var(--muted); font-size: .6875rem; line-height: 1.5; }
 .ta-notes:empty { display: none; }
 
+/* A long list's headings stay in view: they stick to the panel's own scroll, over its 6px of padding, so nothing between may scroll. */
+.ta-list { border-collapse: separate; border-spacing: 0; }
+.ta .ta-list thead th { position: sticky; top: -6px; z-index: 1; background: var(--surface); box-shadow: inset 0 -1px var(--grid); }
+
 .ta-sort { padding: 0; color: inherit; font: inherit; background: none; border: 0; cursor: pointer; }
 .ta-sort:hover, .ta-sort.on { color: var(--text); }
 .ta-list tr.active td { background: var(--surface-3); }
@@ -56,7 +60,7 @@
 .ta .jr-table .ta-told td { color: var(--muted); line-height: 1.5; text-align: left; white-space: normal; background: var(--surface-2); }
 .ta-side th { color: var(--text) !important; font-weight: 600 !important; }
 
-@container (max-width: 860px) { .ta-hide-md { display: none; } }
+@container (max-width: 960px) { .ta-hide-md { display: none; } }
 @container (max-width: 560px) {
   .ta-charts { grid-template-columns: minmax(0, 1fr); }
   .ta-table th[scope='row'] { min-width: 130px; }

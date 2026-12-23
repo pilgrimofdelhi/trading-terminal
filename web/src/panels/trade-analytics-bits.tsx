@@ -80,7 +80,7 @@ export function SortTable<T extends { key: string; symbol: string }>(props: { cl
           <b data-tip={props.tip}>{props.title}</b>
           <span class="dim">{props.list.length}</span>
         </div>
-        <div class="jr-scroll">
+        <div class="ta-scroll">
           <table class={`jr-table ta-list ${props.class ?? ''}`}>
             <thead>
               <tr>

@@ -4887,7 +4887,7 @@ async function tradebookAnalytics(browser) {
   await page.setViewportSize({ width: 800, height: 1000 });
   await page.locator('.ta-out details').evaluateAll((all) => all.forEach((d) => (d.open = true)));
   await page.waitForTimeout(500);
-  const wide = await page.locator('.ta-body').evaluate((b) => [b.scrollWidth, b.clientWidth, [...b.querySelectorAll('.jr-scroll')].filter((e) => e.scrollWidth > e.clientWidth + 1).length]);
+  const wide = await page.locator('.ta-body').evaluate((b) => [b.scrollWidth, b.clientWidth, [...b.querySelectorAll('.jr-scroll, .ta-scroll')].filter((e) => e.scrollWidth > e.clientWidth + 1).length]);
   check('tradebook analytics: a narrow panel scrolls only down', wide[0] <= wide[1] && wide[2] === 0, wide.join(' / '));
   if (dir) await page.screenshot({ path: `${dir}/analytics-narrow.png` });
   await page.locator('.ta-out details').evaluateAll((all) => all.forEach((d) => (d.open = false)));
@@ -5048,8 +5048,18 @@ async function tradebookAnalytics(browser) {
     for (const name of ['After I sold', 'Since a date']) {
       await p.locator('.ta button', { hasText: name }).click();
       await p.waitForTimeout(300);
-      const wide = await p.locator('.ta-body').evaluate((x) => [x.scrollWidth, x.clientWidth, [...x.querySelectorAll('.jr-scroll')].filter((e) => e.scrollWidth > e.clientWidth + 1).length]);
+      const wide = await p.locator('.ta-body').evaluate((x) => [x.scrollWidth, x.clientWidth, [...x.querySelectorAll('.jr-scroll, .ta-scroll')].filter((e) => e.scrollWidth > e.clientWidth + 1).length]);
       check(`${name.toLowerCase()}: a narrow panel scrolls only down`, wide[0] <= wide[1] && wide[2] === 0, wide.join(' / '));
+      const stuck = await p.locator('.ta-body').evaluate(async (b) => {
+        const list = [...b.querySelectorAll('.ta-list')].at(-1);
+        b.scrollTop = b.scrollHeight;
+        await new Promise((r) => setTimeout(r, 200));
+        const top = Math.round(list.querySelector('th').getBoundingClientRect().top - b.getBoundingClientRect().top);
+        const under = Math.round(list.querySelector('tbody tr').getBoundingClientRect().top - b.getBoundingClientRect().top);
+        const at = [top, under, b.scrollTop];
+        return at;
+      });
+      check(`${name.toLowerCase()}: a long list keeps its headings in view`, stuck[1] > 0 || Math.abs(stuck[0]) <= 1, stuck.join(' / '));
     }
     await p.reload({ waitUntil: 'load' });
     await p.waitForSelector('.ta-since', { timeout: 10_000 });
