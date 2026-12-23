@@ -316,7 +316,7 @@ async fn a_live_reading_at_the_day_s_end_is_the_provisional_build_and_touches_no
 }
 
 #[tokio::test]
-async fn readings_come_only_while_asked_in_the_session_and_once_after_it() {
+async fn readings_come_all_session_quicker_while_asked_and_once_after_it() {
     let r = rig("plan", 4, 30, date(12, 11));
     r.build().await;
     let first = at(monday(), 9, 18);
@@ -324,7 +324,7 @@ async fn readings_come_only_while_asked_in_the_session_and_once_after_it() {
     assert_eq!(r.plan(), Plan::At(first));
     r.set(at(monday(), 9, 16));
     assert_eq!(r.plan(), Plan::At(first), "not in the first three minutes");
-    assert_eq!((r.status()["state"].as_str(), r.status()["next"].as_i64()), (Some("starting"), None), "no page asks: none comes, and the status is no ask");
+    assert_eq!((r.status()["state"].as_str(), r.status()["next"].as_i64()), (Some("starting"), Some(first)), "it comes with no page asking, and the status is no ask");
     assert!(r.market().lock().asked.is_none());
     r.quote(4, 30, at(monday(), 9, 17), 0.1);
     assert!(r.body(What::Breadth).is_none());
@@ -333,6 +333,10 @@ async fn readings_come_only_while_asked_in_the_session_and_once_after_it() {
     r.take().await;
     assert_eq!((r.status()["state"].as_str(), r.status()["at"].as_i64(), r.status()["message"].is_null()), (Some("live"), Some(first), true));
     assert_eq!(r.plan(), Plan::At(first + MINUTE), "a minute between");
+    // No page any more: slower, and never too old for the next one opened.
+    r.market().lock().asked = None;
+    assert_eq!(r.plan(), Plan::At(first + NSE_IDLE_EVERY_MS));
+    const { assert!(NSE_IDLE_EVERY_MS < FRESH_MS) };
     // Three minutes without a newer one: the end of day's again.
     r.set(first + 3 * MINUTE);
     assert!(r.body(What::Breadth).is_some());
@@ -390,7 +394,7 @@ async fn the_next_day_starts_from_the_new_close() {
     put_day(&r.nse, monday().0, &day_text(4, 30));
     r.nse.rebuild_now().await.unwrap();
     r.quote(4, 31, at(tuesday, 10, 11), 0.5);
-    r.set(at(tuesday, 10, 12));
+    r.set(at(tuesday, 10, 13));
     r.take().await;
     let days = r.body(What::Breadth).unwrap()["days"].as_array().unwrap().iter().map(|d| d["day"].as_i64().unwrap()).collect::<Vec<_>>();
     assert_eq!(days[days.len() - 3..], [date(12, 11).0, monday().0, tuesday.0], "each day once");
@@ -424,6 +428,7 @@ async fn a_refused_token_is_said_and_asked_again_only_when_new() {
     *r.fake.token.lock().unwrap() = TokenInfo { valid: false, expires_at: Some(2) };
     let asked = r.fake.asked.load(Ordering::Relaxed);
     r.set(r.now.load(Ordering::Relaxed) + MINUTE);
+    r.body(What::Screens);
     r.take().await;
     assert_eq!(r.fake.asked.load(Ordering::Relaxed), asked);
     assert_eq!(r.status()["state"], "live");
@@ -519,6 +524,15 @@ async fn bse_is_read_at_its_own_pace_by_the_same_task() {
     let now = r.now.clone();
     let live = Arc::new(LiveMarket::new(NseClock::new(), vec![r.nse.clone(), bse.clone()], Some(r.indices.clone()), r.fake.clone(), Box::new(move || now.load(Ordering::Relaxed))));
     let task = tokio::spawn(live.clone().run());
+    // NSE's comes with no page asking; BSE's does not.
+    for _ in 0..500 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if live.market(Exch::Nse).unwrap().lock().reading.is_some() {
+            break;
+        }
+    }
+    assert!(live.ask(Exch::Nse, What::Breadth).is_some(), "there on the first ask");
+    assert!(live.market(Exch::Bse).unwrap().lock().reading.is_none());
     assert!(live.ask(Exch::Bse, What::Breadth).is_none());
     let mut body = None;
     for _ in 0..500 {
@@ -531,7 +545,7 @@ async fn bse_is_read_at_its_own_pace_by_the_same_task() {
     let v: Value = serde_json::from_slice(&body.expect("read within seconds")).unwrap();
     assert_eq!((v["exchange"].as_str(), v["live"]["stocks"].as_u64()), (Some("BSE"), Some(3)));
     let asked = r.fake.asked.load(Ordering::Relaxed);
-    assert_eq!(asked, 1, "NSE's was not asked for, so not read");
+    assert_eq!(asked, 2, "one reading each");
     assert!(live.ask(Exch::Bse, What::Regime).is_none(), "the regime is NSE's");
     assert_eq!(live.plan(live.market(Exch::Bse).unwrap(), at(monday(), 11, 0)), Plan::At(at(monday(), 11, 0) + BSE_EVERY_MS));
     task.abort();

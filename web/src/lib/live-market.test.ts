@@ -150,6 +150,31 @@ Deno.test('a holiday the page does not know: the server says closed, so not each
   stop();
 });
 
+Deno.test('the server says closed just after the open, its clock behind: looked at again each minute', async () => {
+  const { w, breadth, go, settle } = world(ist(9, 15));
+  w.state = 'closed';
+  const stop = breadth.watch();
+  await settle();
+  assertEquals(breadth.live(), null);
+  w.state = 'live';
+  await go(60_000);
+  assertEquals(breadth.live()?.open, true);
+  stop();
+});
+
+Deno.test('refused while the server was starting: Refresh asks for live figures again', async () => {
+  const { w, breadth, settle } = world(ist(11));
+  w.state = 'starting';
+  w.statusCode = 401;
+  const stop = breadth.watch();
+  await settle();
+  w.state = 'live';
+  w.statusCode = 200;
+  await breadth.refresh();
+  assertEquals(breadth.live()?.open, true);
+  stop();
+});
+
 Deno.test('a refresh that fails leaves what was shown, and says so', async () => {
   const { w, breadth, go, settle } = world(ist(11));
   const stop = breadth.watch();

@@ -26,7 +26,9 @@ Deno.test('after the close with only the session’s reading: not called the las
 
 Deno.test('no live figures: whose close it is, and why in the tip', () => {
   const n = marketNote({ live: null, provisional: null, now: 0, status: { state: 'token-refused', at: null, next: null, message: null } });
-  assertEquals([n.text, n.dot], ['NSE close', null]);
+  assertEquals([n.text, n.dot], ['NSE close · not live: Dhan token expired', null]);
+  const text = (state: 'starting' | 'failed' | 'closed' | 'off') => marketNote({ live: null, provisional: null, now: 0, status: { state, at: null, next: null, message: null } }).text;
+  assertEquals([text('starting'), text('failed'), text('closed'), text('off')], ['NSE close · live figures loading…', 'NSE close · not live yet', 'NSE close', 'NSE close']);
   assertEquals(/Renew it in Settings/.test(n.tip), true);
   assertEquals(whyNotLive({ state: 'live', at: 1, next: null, message: null }), null);
   assertEquals(marketNote({ live: null, provisional: null, now: 0 }).tip, "Built from NSE's end-of-day file (Bhavcopy).", 'signed out: as it always was');
