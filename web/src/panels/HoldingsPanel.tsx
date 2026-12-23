@@ -99,6 +99,8 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   const legTip = (h: Holding) => `${h.qty} at ₹${fixed(h.avg, 2)}`;
   const [tick, setTick] = createSignal(0);
   const health = useFeed(() => healthFeed('nse'));
+  // Before every memo that reads it: one runs as it is made, the tradebook being in already once a chart has read it.
+  const healthMap = () => health.value() ?? new Map<string, Health>();
   const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
   const screens = useFeed(() => screensFeed('nse'));
   /** Today's screens each stock turned up in, by its market; none before the screens are read. */
@@ -123,7 +125,6 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   let file!: HTMLInputElement;
   let tradeFiles!: HTMLInputElement;
 
-  const healthMap = () => health.value() ?? new Map<string, Health>();
   const rows = createMemo(() => {
     const out = positions(list(), healthMap(), props.panel.stop);
     const key = sort();

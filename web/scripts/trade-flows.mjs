@@ -110,6 +110,8 @@
  *   right-click menu, kept after a reload; paper outlined; in the saved picture; signed out, from the browser
  *   (--trades-shot DIR keeps pictures).
  *
+ * - Favourites bar: over a chart; gone while a section is open or a tab with no chart is shown, and back after.
+ *
  * - Plan day: a shortlist pasted in the evening is the next session's and there in the morning; the last list
  *   can be used again (--plan-shot FILE).
  *
@@ -305,6 +307,33 @@ async function chartTicketTimeout(browser) {
   check('chart ticket timeout: the next order after no answer keeps the tag', bodies.length === 2 && !!bodies[0]?.tag && bodies[0].tag === bodies[1].tag && bodies[0].qty !== bodies[1].qty, bodies.map((b) => `${b?.qty}@${b?.tag}`).join(' / '));
   check('chart ticket timeout: the earlier order is said to be the one placed', (await page.locator('.toast', { hasText: 'Already placed' }).count()) > 0);
   check('chart ticket timeout: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** The favourite tools' bar is there for a chart alone: not over a section, nor with no chart on screen. */
+async function favouritesBar(browser) {
+  const both = workspace({ type: 'chart' });
+  both.root = { kind: 'tabs', id: 'tabs-flow', panels: ['p-flow', 'p-hold'], active: 'p-flow' };
+  both.panels['p-hold'] = { type: 'holdings', link: 'green', market: MOCK_STOCK, timeframe: '1d' };
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null, { 'tradoor:workspace': JSON.stringify(both) });
+  const shown = () => page.locator('.favbar').count();
+  check('favourites bar: over a chart', (await shown()) === 1);
+  await page.locator('.tsb-btn').first().click();
+  await page.waitForSelector('.sdr', { timeout: 6000 });
+  check('favourites bar: gone while a section is open', (await shown()) === 0);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  check('favourites bar: back when it closes', (await shown()) === 1);
+  await page.locator('.tablist > *', { hasText: 'Holdings' }).first().click();
+  // The chart has read the tradebook by now: Holdings opens with it already in.
+  check('favourites bar: Holdings opens beside a chart that read the tradebook first', await page.waitForSelector('.panelcol.hd', { timeout: 6000 }).then(() => true, () => false), (await page.locator('.panelbody').first().innerText()).slice(0, 80));
+  check('favourites bar: gone on a tab with no chart', (await shown()) === 0);
+  for (const view of ['Realised', 'Analytics', 'Reconcile']) {
+    await page.locator('.hd .toolbar button, .hd [role=radio]', { hasText: view }).first().click();
+    await page.waitForTimeout(700);
+    check(`favourites bar: ${view} opens too`, !/hit an error/.test(await page.locator('.panelbody').first().innerText()));
+  }
+  check('favourites bar: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -4958,7 +4987,7 @@ async function realisedGains(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

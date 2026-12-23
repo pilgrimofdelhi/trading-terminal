@@ -135,6 +135,9 @@ export function targetChart(): ChartPanelState | null {
   return charts.find((p) => tabsOf(doc.root, p.id)?.active === p.id) ?? charts[0] ?? null;
 }
 
+/** Whether a chart is on screen: one in its group's open tab, with no other group maximized over it. */
+export const chartShown = (): boolean => Object.values(doc.panels).some((p) => p.type === 'chart' && tabsOf(doc.root, p.id)?.active === p.id && !behindMaximized(p.id));
+
 export const marketOf = (p: Panel): string => (p.link ? doc.links[p.link].market : p.market);
 export const timeframeOf = (p: Panel): string => panelTimeframe(doc.links, p);
 

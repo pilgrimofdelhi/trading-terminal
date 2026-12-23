@@ -33,6 +33,7 @@ import { Layout, panelTitle } from '../workspace/Layout';
 import { ChartPanel } from '../panels/ChartPanel';
 import { addPanel, LINK_COLORS, newPanel, PANEL_TITLE, PANEL_TYPES, removePanel, tabsOf, TPO_SPLITS, type ChartPanelState, type DropZone, type LayoutNode, type Panel, type PanelType } from '../workspace/model';
 import {
+  chartShown,
   desktopKey,
   detached,
   doc,
@@ -949,8 +950,8 @@ export function App() {
       <Show when={barOff('foot')}>
         <ShowBar bar="foot" />
       </Show>
-      {/* A phone has its starred tools in the chart's bottom bar instead. */}
-      <Show when={!mobile() && favsOnChart() && drawFavs().length > 0}>
+      {/* With a chart to draw on, and no section open over it. A phone has its starred tools in the chart's bottom bar instead. */}
+      <Show when={!mobile() && favsOnChart() && drawFavs().length > 0 && (trainingOpen() || (chartShown() && !sectionOpen()))}>
         <FavBar />
       </Show>
       <Overlays />
