@@ -800,8 +800,8 @@ function qualityAnswer(q) {
 const Q_CELL = (n, hit, ret, r) => ({ n, hit, ret, r });
 const QUALITY_REPORT = {
   version: 1, verdict: 'lift', headline: Q_HEAD.headline, note: 'Past results, costs included; a guide to which names to look at first, not a promise. Markets change: the check is run again every week.',
-  from: Date.UTC(2020, 0, 2), to: Date.UTC(2026, 10, 28), events: 386_412, seen: 1_912_334, keepRate: 0.25, scored: 318_220, baseRate: 27.8, auc: 0.584,
-  folds: [2021, 2022, 2023, 2024, 2025].map((y, k) => ({ from: Date.UTC(y, 0, 3), to: Date.UTC(y, 11, 29), train: 60_000 * (k + 1), test: 63_644, purged: 1_204, auc: 0.57 + k * 0.006, topHit: 38.4 + k, allHit: 27.1 + k * 0.3 })),
+  from: Date.UTC(2020, 0, 2) / DAY, to: Date.UTC(2026, 10, 28) / DAY, events: 386_412, seen: 1_912_334, keepRate: 0.25, scored: 318_220, baseRate: 27.8, auc: 0.584,
+  folds: [2021, 2022, 2023, 2024, 2025].map((y, k) => ({ from: Date.UTC(y, 0, 3) / DAY, to: Date.UTC(y, 11, 29) / DAY, train: 60_000 * (k + 1), test: 63_644, purged: 1_204, auc: 0.57 + k * 0.006, topHit: 38.4 + k, allHit: 27.1 + k * 0.3 })),
   reliability: Array.from({ length: 10 }, (_, k) => ({ n: 31_822, predicted: 14 + k * 3.6, actual: 13.2 + k * 3.8 })),
   lift: [Q_CELL(63_644, 41.2, 2.84, 0.212), Q_CELL(63_644, 31.5, 1.31, 0.034), Q_CELL(63_644, 27.0, 0.62, -0.051), Q_CELL(63_644, 22.6, -0.1, -0.142), Q_CELL(63_644, 17.1, -1.24, -0.268), Q_CELL(318_220, 27.8, 0.69, -0.043)].map((c, k) => ({ label: ['Top 20%', 'Next 20%', 'Middle 20%', 'Next 20%', 'Bottom 20%', 'All'][k], ...c })),
   thresholds: [25, 30, 35, 40, 50],

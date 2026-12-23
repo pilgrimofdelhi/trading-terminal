@@ -13,7 +13,8 @@ import '../components/quality.css';
 
 const rTxt = (r: number | null) => (r == null ? '–' : `${r > 0 ? '+' : ''}${r.toFixed(2)}R`);
 const retTxt = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
-const day = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : '–');
+/** A list day as the server counts them: days since 1970. */
+const day = (d: number | null | undefined) => (d ? new Date(d * 86_400_000).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : '–');
 
 /**
  * Clearly better (or worse) than the rest of the screen's setups: the server's test, which allows for every cell of
