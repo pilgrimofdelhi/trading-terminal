@@ -9,6 +9,9 @@
 //!   far ahead of NIFTY the stock had been, the market regime. Read from the days
 //!   *before* the buy and the price paid, never the day's own candle; what is of
 //!   the day itself (its volume, a pocket pivot) is named so (`day…`).
+//! - **What came after each sale** ([`After`]): the closes 21 and 63 sessions on and the highest
+//!   between, in the shares sold that day whatever split since; each stock's latest close, and
+//!   NIFTY 50's closes, for what is still held and to set either against the market.
 //! - **Charges**, estimated by the journal's model (crates/engine charges.rs)
 //!   at Zerodha's delivery brokerage of nothing: a tradebook has none.
 //!
@@ -52,6 +55,8 @@ const FRESH: i64 = 10;
 const OFF_CHART: f64 = 0.10;
 /// A day's close under this share of the day before's, with no action known.
 const JUMP: f64 = 0.55;
+/// Sessions after a sale it is looked at again: a month and three.
+const LATER: [usize; 2] = [21, 63];
 /// Stock-days worked out at most, the newest kept: many years of daily trading.
 const MOST_DAYS: usize = 60_000;
 
@@ -270,6 +275,45 @@ pub struct StockDay {
     pub charges: [f64; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<Entry>,
+    /// On a day more was sold than bought.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<After>,
+}
+
+/// A session after a sale, and the close then; no close: the stock had none for days (suspended, delisted, not here).
+pub type Later = (String, Option<f64>);
+
+/// The stock after a sale, in the shares of the day it was sold. A session not reached yet is absent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct After {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub d21: Option<Later>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub d63: Option<Later>,
+    /// The highest close of the 63 sessions and its day, once they are over: known only in hindsight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<(String, f64)>,
+}
+
+fn paise(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// What came after a sale on `day`, `scale` that of the day's price to the bars', by the market's `sessions`.
+fn after(bars: &[Bar], sessions: &[i64], day: i64, scale: f64) -> After {
+    let from = sessions.partition_point(|d| *d <= day);
+    let at = |n: usize| sessions.get(from + n - 1).copied();
+    let since = &bars[bars.partition_point(|b| b.day <= day)..];
+    let later = |n: usize| {
+        at(n).map(|on| {
+            let close = since[..since.partition_point(|b| b.day <= on)].last().filter(|b| on - b.day <= FRESH).map(|b| paise(b.close / scale));
+            (day_str(on), close)
+        })
+    };
+    let [d21, d63] = LATER.map(later);
+    // Only where the last of them has a close: half a window's highest is another figure.
+    let high = d63.as_ref().filter(|d| d.1.is_some()).and(at(LATER[1])).and_then(|on| since[..since.partition_point(|b| b.day <= on)].iter().max_by(|a, b| a.close.total_cmp(&b.close))).map(|b| (day_str(b.day), paise(b.close / scale)));
+    After { d21, d63, high }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -281,6 +325,9 @@ pub struct StockContext {
     pub sector: Option<String>,
     /// Day, factor and `split`, `bonus`, `other` (rights, a demerger) or `jump` (a fall nothing here explains).
     pub events: Vec<(String, f64, &'static str)>,
+    /// The latest close here and its day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<(String, f64)>,
     pub days: BTreeMap<String, StockDay>,
 }
 
@@ -288,6 +335,8 @@ pub struct StockContext {
 pub struct Context {
     /// Stock-days left out for there being too many, the oldest.
     pub left: usize,
+    /// NIFTY 50's closes from just before the first trade on, oldest first.
+    pub nifty: Vec<(String, f64)>,
     pub stocks: BTreeMap<String, StockContext>,
 }
 
@@ -335,7 +384,11 @@ pub fn work_out(book: &Book, prices: &dyn Prices) -> Context {
         stocks.entry(key).or_default().insert(date, rows);
     }
     let (nifty, regime, model) = (prices.nifty(), prices.regime(), zerodha(prices.charges()));
-    let mut out = Context { left, ..Context::default() };
+    let mut market: Vec<i64> = nifty.keys().copied().collect();
+    market.sort_unstable();
+    let begun = stocks.values().filter_map(|d| d.keys().next()).min().and_then(|d| parse_day(d)).unwrap_or(0) - FRESH;
+    let closes = market.iter().filter(|d| **d >= begun).map(|d| (day_str(*d), nifty[d])).collect();
+    let mut out = Context { left, nifty: closes, ..Context::default() };
     for (key, days) in stocks {
         let mut names: Vec<(String, String)> = Vec::new();
         for t in days.values().rev().flatten() {
@@ -357,16 +410,23 @@ pub fn work_out(book: &Book, prices: &dyn Prices) -> Context {
             }
         }
         told.sort_by_key(|e| e.0);
+        // The market's days: NIFTY's, and the stock's own, so a day either is missing is still one.
+        let mut sessions = market.clone();
+        sessions.extend(bars.iter().map(|b| b.day));
+        sessions.sort_unstable();
+        sessions.dedup();
         let days = days
             .iter()
             .map(|(date, rows)| {
+                let sold = rows.iter().map(|t| if t.buy { -t.qty } else { t.qty }).sum::<f64>() > 1e-9;
+                let after = parse_day(date).filter(|_| sold && !sessions.is_empty()).map(|day| after(&bars, &sessions, day, scale(day)));
                 let (value, qty) = rows.iter().filter(|t| t.buy).fold((0.0, 0.0), |(v, q), t| (v + t.price * t.qty, q + t.qty));
                 let entry = parse_day(date).filter(|_| qty > 0.0 && !bars.is_empty()).map(|day| entry(&bars, day, value / qty, scale(day), &nifty, &regime));
-                (date.to_string(), StockDay { charges: charges_of(rows, &model), entry })
+                (date.to_string(), StockDay { charges: charges_of(rows, &model), entry, after })
             })
             .collect();
         let (market, sector) = found.map_or((None, None), |f| (Some(format!("index:{}", f.symbol)), f.sector));
-        out.stocks.insert(key.to_string(), StockContext { market, sector, events: told.into_iter().map(|(d, f, k)| (day_str(d), f, k)).collect(), days });
+        out.stocks.insert(key.to_string(), StockContext { market, sector, last: bars.last().map(|b| (day_str(b.day), paise(b.close))), events: told.into_iter().map(|(d, f, k)| (day_str(d), f, k)).collect(), days });
     }
     out
 }

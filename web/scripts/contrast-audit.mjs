@@ -127,6 +127,8 @@ const PANELS = [
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
   // The tradebook's trades figured: tinted bars, groups too small to judge in grey, a trade held out.
   ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
+  ['holdings-since', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'since', 'trade-analytics-since': '2026-11-01' } }],
+  ['holdings-after', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'after' } }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-funds', { type: 'account', tab: 'funds' }],
   ['tradeplan', { type: 'tradeplan' }],
@@ -159,7 +161,7 @@ const PANELS = [
   ['signals', { type: 'signals' }],
 ];
 
-function workspaceWith({ _doc, _signedIn, ...panel }, theme) {
+function workspaceWith({ _doc, _signedIn, _prefs, ...panel }, theme) {
   return {
     ..._doc,
     v: 1,
@@ -918,14 +920,15 @@ async function judge(page, theme, scene, measured, shoot = true) {
 async function newPage(browser, theme, panel, extra = {}) {
   const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: 1, reducedMotion: 'reduce', ...extra });
   await mockRoutes(context, BASE);
-  await context.addInitScript(([doc, signedIn]) => {
+  await context.addInitScript(([doc, signedIn, prefs]) => {
     if (sessionStorage.getItem('audit-seeded')) return;
     sessionStorage.setItem('audit-seeded', '1');
     localStorage.clear();
     localStorage.setItem('tradoor:holdings', JSON.stringify([{ instrument: 'MACPOWER', qty: 12_345, avg: 1_234.56 }, { instrument: 'RELIANCE', qty: 10, avg: 1_400 }, { instrument: 'SAILIFE', qty: 50, avg: 812.3 }]));
     if (doc) localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
     if (signedIn) localStorage.setItem('tradoor:session', '5'.repeat(64));
-  }, [panel ? workspaceWith(panel, theme.colors) : null, !!panel?._signedIn]);
+    for (const [k, v] of Object.entries(prefs)) localStorage.setItem(`tradoor:${k}`, v);
+  }, [panel ? workspaceWith(panel, theme.colors) : null, !!panel?._signedIn, panel?._prefs ?? {}]);
   const page = await context.newPage();
   page.on('pageerror', (e) => console.log('  page error:', e.message));
   return { context, page };

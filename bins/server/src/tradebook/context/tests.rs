@@ -185,6 +185,38 @@ fn a_book_s_context_with_a_split_a_jump_and_a_stock_not_here() {
     let z = &c.stocks["INE999Z01"];
     assert!(z.market.is_none() && z.days[&day_str(DAY0 + 81)].entry.is_none() && z.days[&day_str(DAY0 + 81)].charges[1] > 0.0);
     assert_eq!(c.left, 0);
+    // What came after the sale of day 95, split and bonus over: NIFTY's days run on past the stock's last, day 149.
+    assert_eq!(a.last, Some((day_str(DAY0 + 149), 40.0)));
+    let sold = a.days[&day_str(DAY0 + 95)].after.clone().unwrap();
+    assert_eq!((sold.d21, sold.d63, sold.high), (Some((day_str(DAY0 + 116), Some(100.0))), Some((day_str(DAY0 + 158), Some(40.0))), Some((day_str(DAY0 + 119), 100.0))));
+    assert!(a.days[&day_str(DAY0 + 80)].after.is_none(), "nothing sold");
+    assert!(z.last.is_none());
+    assert_eq!((c.nifty[0].clone(), c.nifty.len()), ((day_str(DAY0 + 70), 100.0), 330));
+}
+
+#[test]
+fn after_a_sale_by_sessions_reached_missed_and_not_yet() {
+    // Closing at 100, 101, … a day.
+    let up: Vec<Bar> = bars(&(0..200).map(|i| 100.0 + i as f64).collect::<Vec<_>>());
+    let days: Vec<i64> = up.iter().map(|b| b.day).collect();
+    let on = |i: i64| day_str(DAY0 + i);
+    // Sold on day 10: day 31 closed at 131, day 73 at 173, the highest too.
+    assert_eq!(after(&up, &days, DAY0 + 10, 1.0), After { d21: Some((on(31), Some(131.0))), d63: Some((on(73), Some(173.0))), high: Some((on(73), 173.0)) });
+    // A 1-for-5 split since: in the shares sold, five times as much.
+    assert_eq!(after(&up, &days, DAY0 + 10, 0.2).d21, Some((on(31), Some(655.0))));
+    // Exactly 21 sessions ago, and one short; the same for 63.
+    assert_eq!((after(&up, &days, DAY0 + 178, 1.0).d21, after(&up, &days, DAY0 + 178, 1.0).d63), (Some((on(199), Some(299.0))), None));
+    assert_eq!(after(&up, &days, DAY0 + 179, 1.0), After::default());
+    assert!(after(&up, &days, DAY0 + 136, 1.0).high.is_some() && after(&up, &days, DAY0 + 137, 1.0).high.is_none());
+    // Its last close days before the session stands; one long before does not, and is no "not yet".
+    let gone = after(&up[..25], &days, DAY0 + 10, 1.0);
+    assert_eq!(gone, After { d21: Some((on(31), Some(124.0))), d63: Some((on(73), None)), high: None });
+    assert_eq!(after(&up[..11], &days, DAY0 + 10, 1.0).d21, Some((on(31), None)), "no close since the sale");
+    assert_eq!(after(&[], &days, DAY0 + 10, 1.0).d21, Some((on(31), None)));
+    // The highest close is of closes, whenever between.
+    let mut peak = up.clone();
+    peak[20].close = 500.0;
+    assert_eq!(after(&peak, &days, DAY0 + 10, 1.0).high, Some((on(20), 500.0)));
 }
 
 #[tokio::test]

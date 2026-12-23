@@ -44,9 +44,11 @@
 
 .ta-sort { padding: 0; color: inherit; font: inherit; background: none; border: 0; cursor: pointer; }
 .ta-sort:hover, .ta-sort.on { color: var(--text); }
-.ta-trades tr.active td { background: var(--surface-3); }
-.ta-trades .jr-tag { margin-left: 5px; }
+.ta-list tr.active td { background: var(--surface-3); }
+.ta-list .jr-tag { margin-left: 5px; }
 .ta-more { align-self: center; }
+
+.ta-since { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--muted); }
 
 @container (max-width: 560px) {
   .ta-charts { grid-template-columns: minmax(0, 1fr); }

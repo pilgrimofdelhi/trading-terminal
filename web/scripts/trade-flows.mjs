@@ -117,7 +117,8 @@
  *
  * - Tradebook analytics: Holdings → Analytics' figures against the same worked out from the mock's rows; its filters kept
  *   on reload; groups under 10 trades marked; the trade list sorted, a stock clicked and one opened by the keyboard on the
- *   linked chart; what is left out said; the server failing, a tradebook in the browser and none at all, each in words
+ *   linked chart; what is left out said; the trades started since a day, booked and open apart, and what stocks did after
+ *   each sale, against the mock's own; the server failing, a tradebook in the browser and none at all, each in words
  *   (--analytics-shot DIR keeps pictures).
  *
  * - Keep strongest: forty stocks for the next session ranked; nothing is benched until the click, then the
@@ -4803,7 +4804,7 @@ async function tradebookAnalytics(browser) {
   const done = [];
   for (const [k, rows] of days) {
     const [symbol, date] = k.split('|');
-    if (['HALFWAY', 'BONUSCO', 'PARTEDCO', 'OLDGIFT', 'LIQUIDBEES', 'STILLHELD'].includes(symbol)) continue;
+    if (['HALFWAY', 'BONUSCO', 'PARTEDCO', 'OLDGIFT', 'LIQUIDBEES', 'STILLHELD', 'SINKWELL', 'NEWLEAF'].includes(symbol)) continue;
     if (rows.some((t) => t[5]) && rows.some((t) => !t[5])) {
       intraday += 1;
       continue;
@@ -4841,7 +4842,7 @@ async function tradebookAnalytics(browser) {
   check('tradebook analytics: how far the tradebook goes, and that it is behind', /^Tradebook up to \d+ \w+ 2026/.test(await page.locator('.tb-upto').innerText()));
   const body = await page.locator('.ta').innerText();
   check('tradebook analytics: says the charges are estimated and the setups worked out', /after estimated charges/.test(body) && /does not say why you bought/.test(body));
-  check('tradebook analytics: what is left out is said', /3 positions still open/.test(body) && /1 trade held out for you to check/.test(body) && /1 sale left out/.test(body) && /1 trade in a liquid, gilt or bond fund left out/.test(body) && /2 trades were held through a split or bonus/.test(body));
+  check('tradebook analytics: what is left out is said', /5 positions still open/.test(body) && /1 trade held out for you to check/.test(body) && /1 sale left out/.test(body) && /1 trade in a liquid, gilt or bond fund left out/.test(body) && /2 trades were held through a split or bonus/.test(body));
   check('tradebook analytics: what stands out, four lines at most', await page.locator('.ta-found li').count().then((n) => n >= 1 && n <= 4), (await page.locator('.ta-found').innerText()).replaceAll('\n', ' ¦ '));
   const order = await page.locator('.ta-table tbody th > span').allInnerTexts();
   check('tradebook analytics: setups in their rules’ order, each with its rule', order.join('|') === 'Below the 200-day average|Extended|Breakout|Pullback to the 10 or 20-day average|Other' && (await page.locator('.ta-table tbody th small').count()) === 5, order.join(' | '));
@@ -4896,6 +4897,84 @@ async function tradebookAnalytics(browser) {
   check('tradebook analytics: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 
+  // The two other views: started since a date, and after each sale.
+  {
+    const two = await open(browser, PANEL, async () => null, { 'tradoor:workspace': JSON.stringify(both) }, async (c) => {
+      await c.addInitScript((now) => {
+        const real = Date.now.bind(Date);
+        const off = now - real();
+        Date.now = () => real() + off;
+      }, Date.UTC(2026, 11, 23, 6));
+    });
+    const p = two.page;
+    await p.waitForSelector('.ta-cards', { timeout: 10_000 });
+    const value = (label) => p.locator('.ta-cards .jr-card', { has: p.locator('.jr-card-l', { hasText: new RegExp(`^${label}$`) }) }).innerText();
+    await p.locator('.ta button', { hasText: 'Since a date' }).click();
+    const day = p.locator('.ta-since input');
+    check('since a date: two months back to begin with', (await day.inputValue()) === '2026-10-23', await day.inputValue());
+    // Nothing of the eight stocks is closed that was bought after 1 November but NILGIRIPOW's, bought on the 2nd.
+    await day.fill('2026-11-01');
+    await day.dispatchEvent('change');
+    const own = MOCK_TRADEBOOK.trades.filter((t) => t[0] === 'NILGIRIPOW' && t[2] >= '2026-11-02');
+    const costs = own.map((t) => MOCK_TRADEBOOK.context.stocks[t[1].slice(0, 9)].days[t[2]].charges.reduce((a, c) => a + c, 0));
+    const booked = own.reduce((a, t) => a + (t[5] ? -1 : 1) * t[6] * t[7], 0) - [...new Set(own.map((t) => t[2]))].reduce((a, d) => a + costs[own.findIndex((t) => t[2] === d)], 0);
+    const [b, o, both2] = [await value('Booked'), await value('Open, not final'), await value('Together')];
+    // NEWLEAF: 50 × (690 − 600). STILLHELD has no price: left out and said.
+    check('since a date: booked, open and together, apart', Math.abs(digits(b.split('\n')[1]) - booked) <= 1 && /\+₹4,500/.test(o) && /22 Dec 26/.test(o) && Math.abs(digits(both2.split('\n')[1]) - booked - 4500) <= 1 && /without 1 held with no price/.test(both2), [b, o, both2].join(' ¦ ').replaceAll('\n', ' '));
+    const text = await p.locator('.ta').innerText();
+    check('since a date: too few, begun earlier, and that nothing open is final', /Too few to judge\. 1 closed since then/.test(text) && /That leaves out 1\./.test(text) && /nothing open is final/.test(text));
+    const held = await p.locator('.ta-open tbody tr').allInnerTexts();
+    check('since a date: what is still open, with no price said', held.length === 2 && held.some((x) => /STILLHELD\s*no price/.test(x) && !/₹0/.test(x)) && held.some((x) => /NEWLEAF/.test(x) && /\+15\.0%/.test(x)), held.join(' ¦ '));
+    // 100 at 400 and 20 at 260, at 250: 30,000 for 45,200.
+    const under = await p.locator('.ta-under tbody tr').allInnerTexts();
+    check('since a date: well under cost whatever the date', under.length === 1 && /SINKWELL/.test(under[0]) && /−33\.6%/.test(under[0]) && /−₹15,200/.test(under[0]), under.join(' ¦ '));
+    if (dir) await p.screenshot({ path: `${dir}/since.png` });
+
+    await p.locator('.ta button', { hasText: 'After I sold' }).click();
+    await p.waitForSelector('.ta-after');
+    // By hand from the mock: each delivery sale day of the eight stocks and the rest, its 63rd session's close against its price.
+    const days = new Map();
+    for (const t of MOCK_TRADEBOOK.trades) days.set(`${t[1].slice(0, 9)}|${t[2]}`, [...(days.get(`${t[1].slice(0, 9)}|${t[2]}`) ?? []), t]);
+    let known = 0;
+    let yet = 0;
+    let none = 0;
+    for (const [k, rows] of days) {
+      const [key, date] = k.split('|');
+      if (['OLDGIFT', 'LIQUIDBEES', 'PARTEDCO'].includes(rows[0][0]) || rows.some((t) => t[5])) continue;
+      const then = MOCK_TRADEBOOK.context.stocks[key].days[date].after.d63;
+      if (!then) yet += 1;
+      else if (then[1] === null) none += 1;
+      else known += 1;
+    }
+    const counts = await p.locator('.ta-after tbody tr').evaluateAll((rows) => rows.map((x) => Number(x.querySelector('td').textContent)));
+    const notes = await p.locator('.ta-notes').first().innerText();
+    check('after I sold: every sale is in a figure or said not to be', counts.length === 4 && counts[1] + counts[3] === known && notes.includes(`${yet} sales`) && notes.includes(`${none} sales`) && none > 0 && yet > 0, `${counts.join(' / ')}, ${known} known, ${yet} not yet, ${none} no price`);
+    const said = await p.locator('.ta-after-said').innerText();
+    check('after I sold: said in words for both sides, the middle one beside the average', /After you sold winners, they went on to [+−][\d.]+% on average in 3 months \(NIFTY/.test(said) && /After you sold losers/.test(said) && /The middle one/.test(said) && /Added up/.test(said) && !/should/.test(said), said.replaceAll('\n', ' ¦ '));
+    const shut = await p.locator('.ta-sales tbody tr').first().innerText();
+    check('after I sold: too recent is not yet, not nothing', /not yet/.test(shut), shut);
+    await p.locator('.ta-sales .jr-sym', { hasText: 'KAYNES' }).first().click();
+    await p.waitForTimeout(1500);
+    check('after I sold: a stock clicked is on the linked chart', /KAYNES/.test(await p.locator('.chartcol').first().innerText()));
+    await p.locator('.ta-sales .ta-sort', { hasText: '3 months' }).click();
+    const top = await p.locator('.ta-sales tbody tr td:nth-child(6)').evaluateAll((c) => c.slice(0, 3).map((x) => parseFloat(x.textContent)));
+    check('after I sold: sorted by what came after, those with none last', top.every((v, i) => v > 0 && (!i || v <= top[i - 1])), top.join(' '));
+    if (dir) await p.screenshot({ path: `${dir}/after.png` });
+    await p.setViewportSize({ width: 800, height: 1000 });
+    await p.waitForTimeout(400);
+    for (const name of ['After I sold', 'Since a date']) {
+      await p.locator('.ta button', { hasText: name }).click();
+      await p.waitForTimeout(300);
+      const wide = await p.locator('.ta-body').evaluate((x) => [x.scrollWidth, x.clientWidth, [...x.querySelectorAll('.jr-scroll')].filter((e) => e.scrollWidth > e.clientWidth + 1).length]);
+      check(`${name.toLowerCase()}: a narrow panel scrolls only down`, wide[0] <= wide[1] && wide[2] === 0, wide.join(' / '));
+    }
+    await p.reload({ waitUntil: 'load' });
+    await p.waitForSelector('.ta-since', { timeout: 10_000 });
+    check('since a date: the view and the day kept after a reload', (await p.locator('.ta-since input').inputValue()) === '2026-11-01');
+    check('since a date, after I sold: no page errors', two.errors.length === 0, two.errors.join(' | '));
+    await two.context.close();
+  }
+
   // The server cannot read its prices: said, tried again by a button, the figures there before charges.
   let broken = true;
   const failed = await open(browser, PANEL, async () => null, undefined, async (c) => {
@@ -4904,6 +4983,9 @@ async function tradebookAnalytics(browser) {
   await failed.page.waitForSelector('.ta-trouble', { timeout: 10_000 });
   const said = await failed.page.locator('.ta').innerText();
   check('tradebook analytics: prices not read is said, and nothing guessed', /the prices could not be read/.test(said) && /before brokerage, STT and other charges/.test(said) && (await failed.page.locator('.ta-table').count()) === 0 && /no prices here for the stock/.test(said));
+  await failed.page.locator('.ta button', { hasText: 'After I sold' }).click();
+  check('after I sold: with no prices, said, and no sale called delisted', /which has not sent it/.test(await failed.page.locator('.ta').innerText()) && (await failed.page.locator('.ta-after').count()) === 0);
+  await failed.page.locator('.ta button', { hasText: 'All trades' }).click();
   broken = false;
   await failed.page.locator('.ta-trouble button').click();
   await failed.page.waitForSelector('.ta-table', { timeout: 10_000 });

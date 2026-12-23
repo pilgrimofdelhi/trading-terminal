@@ -2,7 +2,8 @@
  * An invented tradebook and what the server would say of its charts, for Holdings → Analytics: every stock, price and
  * trade here is made up. Three years of swing trades whose breakouts do better than the rest and whose extended buys do
  * worse, a few intraday ones, and one of each thing the figures leave out or adjust: a split, a bonus, a demerger, a sale never
- * bought, money parked in a liquid fund, positions still open.
+ * bought, money parked in a liquid fund, positions still open, one of them old and far under its cost. The last close here is 22
+ * December 2026's; what sold stocks did next is made up too, winners sold mostly rising on.
  */
 
 const DAY = 86_400_000;
@@ -100,6 +101,12 @@ function build() {
   day(liquid, '2024-09-02', [0, 0, 18.4]);
   add(held.symbol, held.isin, '2026-11-10', '10:00:00', true, 60, 512.5);
   day(held, '2026-11-10', [0, 37, 0]);
+  // Bought two years ago, added to lately, far under its cost; and one bought lately and up.
+  const [sinking, fresh] = [{ symbol: 'SINKWELL', isin: 'INE975Z01016', sector: 'Power' }, { symbol: 'NEWLEAF', isin: 'INE976Z01014', sector: 'Healthcare' }];
+  for (const [s, date, qty, price] of [[sinking, '2024-12-10', 100, 400], [sinking, '2026-11-20', 20, 260], [fresh, '2026-11-16', 50, 600]]) {
+    add(s.symbol, s.isin, date, '10:00:00', true, qty, price);
+    day(s, date, [0, 48, 0], chart('other', 1));
+  }
   // KAYNES has a chart in the mocks: one trade over, one still held (Holdings → Realised reads these too).
   const kaynes = { symbol: 'KAYNES', isin: 'INE000K01010', sector: 'Capital Goods' };
   stock(kaynes, { market: 'index:KAYNES_NS' });
@@ -107,8 +114,34 @@ function build() {
     add(kaynes.symbol, kaynes.isin, date, '10:01:00', buy, qty, price);
     day(kaynes, date, buy ? [0, 180, 0] : [0, 0, 345], buy ? chart('breakout', 1) : undefined);
   }
+  // Every weekday to the last close, NIFTY's rising from 17,500, and each sale's stock 21 and 63 of them on.
+  const sessions = [];
+  for (let d = Date.UTC(2023, 3, 3); dayOf(d) <= '2026-12-22'; d += DAY) if (![0, 6].includes(new Date(d).getUTCDay())) sessions.push(dayOf(d));
+  const nifty = sessions.map((d, i) => [d, +(17_500 + i * 9 + Math.sin(i / 25) * 600).toFixed(2)]);
+  const net = new Map();
+  for (const [s, isin, date, , , buy, qty, price] of trades) {
+    const key = `${isin.startsWith('INE') ? isin.slice(0, 9) : isin}|${date}`;
+    const at = net.get(key) ?? { s, qty: 0, got: 0, sold: 0 };
+    net.set(key, buy ? { ...at, qty: at.qty - qty } : { ...at, qty: at.qty + qty, got: at.got + qty * price, sold: at.sold + qty });
+  }
+  for (const [k, { s, qty, got, sold }] of net) {
+    if (qty <= 0) continue;
+    const [key, date] = k.split('|');
+    const price = got / sold;
+    const from = sessions.findIndex((d) => d > date);
+    const gone = s === 'TEESTACHEM' && date < '2024-04-01';
+    const later = (n, drift) => (from >= 0 && sessions[from + n - 1] ? [sessions[from + n - 1], gone ? null : +(price * (1 + (r() - 0.4) * drift)).toFixed(2)] : undefined);
+    const [d21, d63] = [later(21, 0.2), later(63, 0.5)];
+    const high = d63?.[1] ? [sessions[from + 40], +(Math.max(price, d21[1], d63[1]) * 1.06).toFixed(2)] : undefined;
+    stocks[key].days[date].after = { ...(d21 ? { d21 } : {}), ...(d63 ? { d63 } : {}), ...(high ? { high } : {}) };
+  }
+  const last = (key, close) => (stocks[key].last = ['2026-12-22', close]);
+  last('INE000K01', 6_400);
+  last('INE974Z01', 118);
+  last('INE975Z01', 250);
+  last('INE976Z01', 690);
   trades.sort((a, b) => (a[3] < b[3] ? -1 : 1));
-  return { trades, context: { left: 0, stocks } };
+  return { trades, context: { left: 0, nifty, stocks } };
 }
 
 export const MOCK_TRADEBOOK = build();

@@ -25,23 +25,57 @@ export type EventKind = 'split' | 'bonus' | 'other' | 'jump';
 /** A rights issue or demerger that moved the price by more than this is worth a warning. */
 export const MOVED = 0.05;
 
+/** A session after a sale and the close then, null where the stock had none for days. */
+export type Later = [string, number | null];
+
+/** The stock 21 and 63 sessions after a sale, and its highest close between, in the shares of that day; absent: not reached yet. */
+export interface After {
+  d21?: Later;
+  d63?: Later;
+  high?: [string, number];
+}
+
 export interface StockContext {
   market?: string;
   sector?: string;
   events: [string, number, EventKind][];
   /** By day: the charges of what was intraday, bought and sold, and the chart before a buy. */
-  days: Record<string, { charges: [number, number, number]; entry?: Entry }>;
+  days: Record<string, { charges: [number, number, number]; entry?: Entry; after?: After }>;
+  /** The latest close here and its day. */
+  last?: [string, number];
 }
 
 export interface Context {
   left: number;
+  /** NIFTY 50's closes, oldest first; none from a server before they were sent. */
+  nifty?: [string, number][];
   stocks: Record<string, StockContext>;
 }
 
 /** The server's answer, or null where it is not one. */
 export function readContext(raw: unknown): Context | null {
   const o = raw as Context | null;
-  return o && typeof o === 'object' && o.stocks && typeof o.stocks === 'object' ? { left: Number(o.left) || 0, stocks: o.stocks } : null;
+  return o && typeof o === 'object' && o.stocks && typeof o.stocks === 'object' ? { left: Number(o.left) || 0, ...(Array.isArray(o.nifty) ? { nifty: o.nifty } : {}), stocks: o.stocks } : null;
+}
+
+const DAY = 86_400_000;
+/** A close stands for a day it is missing for no longer than this many calendar days. */
+export const FRESH = 10;
+export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / DAY);
+
+/** NIFTY 50's close on a day, or the last before it where the day is missing; null with none near. */
+export function niftyOf(context: Context | null): (day: string) => number | null {
+  const list = context?.nifty ?? [];
+  return (day) => {
+    let [lo, hi] = [0, list.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid]![0] <= day) lo = mid + 1;
+      else hi = mid;
+    }
+    const at = list[lo - 1];
+    return at && at[1] > 0 && daysBetween(at[0], day) <= FRESH ? at[1] : null;
+  };
 }
 
 /** Each row's stock, as the server names it (context.rs `stock_keys`): rows in the order given. */

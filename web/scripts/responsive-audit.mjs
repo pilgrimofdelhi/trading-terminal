@@ -90,6 +90,8 @@ const PANELS = [
   ['holdings-both', { type: 'holdings', source: 'both', view: 'gains' }],
   ['holdings-reconcile', { type: 'holdings', source: 'both', view: 'reconcile' }],
   ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
+  ['holdings-since', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'since', 'trade-analytics-since': '2026-11-01' } }],
+  ['holdings-after', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'after' } }],
   ['account-holdings', { type: 'account', tab: 'holdings' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-trades', { type: 'account', tab: 'trades' }],
@@ -130,7 +132,7 @@ const PANELS = [
 ];
 
 /** A stored workspace holding just this panel (and what `_doc` adds to the workspace; `_signedIn` is the browser's, below). */
-function workspaceWith({ _doc, _signedIn, ...panel }) {
+function workspaceWith({ _doc, _signedIn, _prefs, ...panel }) {
   return {
     ..._doc,
     v: 1,
@@ -312,12 +314,13 @@ const viewportOf = (page) => page.viewportSize() ?? { width: 1500, height: 1000 
 
 async function auditPanel(browser, name, panel) {
   const { context, page } = await newPage(browser, { width: 1500, height: 1000 });
-  await context.addInitScript(([doc, signedIn]) => {
+  await context.addInitScript(([doc, signedIn, prefs]) => {
     if (sessionStorage.getItem('audit-doc')) return;
     sessionStorage.setItem('audit-doc', '1');
     localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
     if (signedIn) localStorage.setItem('tradoor:session', '5'.repeat(64));
-  }, [workspaceWith(panel), !!panel._signedIn]);
+    for (const [k, v] of Object.entries(prefs)) localStorage.setItem(`tradoor:${k}`, v);
+  }, [workspaceWith(panel), !!panel._signedIn, panel._prefs ?? {}]);
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
   await page.waitForTimeout(2500);
