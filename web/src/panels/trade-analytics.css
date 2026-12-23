@@ -50,6 +50,10 @@
 
 .ta-since { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--muted); }
 
+.ta-span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; color: var(--muted); }
+.ta-side th { color: var(--text) !important; font-weight: 600 !important; }
+
+@container (max-width: 860px) { .ta-hide-md { display: none; } }
 @container (max-width: 560px) {
   .ta-charts { grid-template-columns: minmax(0, 1fr); }
   .ta-table th[scope='row'] { min-width: 130px; }

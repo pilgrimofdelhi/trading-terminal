@@ -94,22 +94,27 @@ export const dateOr = (s: string | null, or: string): string => (s && /^\d{4}-\d
 
 // ---------------------------------------------------------------- after a sale
 
-export type Horizon = 'd21' | 'd63';
+/** Trading days after the sale, or its stock's latest close. */
+export type Horizon = 'd21' | 'd63' | 'd126' | 'd252' | 'now';
+export const HORIZONS: readonly Horizon[] = ['d21', 'd63', 'd126', 'd252', 'now'];
+/** Those as calendar days: how long a stretch of the market each sale of a span saw. */
+const STRETCH: Record<Exclude<Horizon, 'now'>, number> = { d21: 365.25 / 12, d63: 365.25 / 4, d126: 365.25 / 2, d252: 365.25 };
 /** What stands in the way of a figure: the day has not come, no price then, or a fall after the sale nothing explains. */
 export type NoAfter = 'yet' | 'none' | 'jump';
 
-export interface Later {
+export interface Then {
   /** From the sale's price, in percent. */
   pct: number;
   /** NIFTY 50's over the same days, where it has both. */
   nifty: number | null;
+  /** The highest close up to then, from the sale's price: hindsight. */
+  high: number | null;
+  /** Calendar days since the sale. */
+  days: number;
 }
 
 export interface Aftermath extends Sold {
-  d21: Later | NoAfter;
-  d63: Later | NoAfter;
-  /** The highest close of the 63 sessions, from the sale's price: hindsight. */
-  high: number | null;
+  then: Record<Horizon, Then | NoAfter>;
 }
 
 /** Each sale of the period with what the stock did next. */
@@ -119,22 +124,25 @@ export function aftermathOf(sales: readonly Sold[], context: Context | null, per
     .filter((s) => inPeriod(s.date, period, today))
     .map((s) => {
       const jumps = (context?.stocks[s.key]?.events ?? []).filter(([day, , kind]) => kind === 'jump' && day > s.date).map(([day]) => day);
-      const at = (h: Horizon): Later | NoAfter => {
-        const then = s.after?.[h];
-        if (!then) return s.after ? 'yet' : 'none';
-        if (then[1] === null || !(s.price > 0)) return 'none';
-        if (jumps.some((day) => day <= then[0])) return 'jump';
-        const [from, to] = [nifty(s.date), nifty(then[0])];
-        return { pct: (then[1] / s.price - 1) * 100, nifty: from && to ? (to / from - 1) * 100 : null };
+      const at = (h: Horizon): Then | NoAfter => {
+        const later = s.after?.[h];
+        if (!later) return s.after ? 'yet' : 'none';
+        const [day, close, high] = later;
+        if (close === null || !(s.price > 0)) return 'none';
+        if (jumps.some((j) => j <= day)) return 'jump';
+        const from = (v: number) => (v / s.price - 1) * 100;
+        const [was, is] = [nifty(s.date), nifty(day)];
+        return { pct: from(close), nifty: was && is ? (is / was - 1) * 100 : null, high: high === null ? null : from(high), days: daysBetween(s.date, day) };
       };
-      const d63 = at('d63');
-      return { ...s, d21: at('d21'), d63, high: typeof d63 === 'object' && s.after?.high ? (s.after.high[1] / s.price - 1) * 100 : null };
+      return { ...s, then: Object.fromEntries(HORIZONS.map((h) => [h, at(h)])) as Aftermath['then'] };
     });
 }
 
 /** Sales needed before their figures are read as more than a few cases, and the different days they must have been made on. */
 export const SALES = 2 * ENOUGH;
 export const SALE_DAYS = ENOUGH;
+/** Separate stretches of the market, each as long as the span, sales must be spread over before a gap to NIFTY is set against chance. */
+export const STRETCHES = 8;
 
 export interface AfterFigures {
   /** Sales whose day has come and that have a price. */
@@ -147,17 +155,27 @@ export interface AfterFigures {
   nifty: number | null;
   rose: number;
   fell: number;
-  /** The average gap to NIFTY, in points, and where it could lie, whole days of sales drawn together; null under the minimum. */
+  /**
+   * The average gap to NIFTY, in points, and where it could lie: whole stretches of sales as long as the span are drawn
+   * together, as sales nearer than that lived through much the same market. Null with too few, and to the latest close,
+   * where every sale's stretch is another.
+   */
   gap: number | null;
   likely: [number, number] | null;
-  /** The highest close's average, in hindsight; at 63 sessions only. */
+  stretches: number;
+  /** The highest close's average, in hindsight. */
   high: number | null;
+  /** The middle one of the calendar days since the sale. */
+  age: number | null;
   yet: number;
   none: number;
   jump: number;
   /** What the shares sold were worth later, less what they were sold for. */
   rupees: number;
+  /** Too few sales, or days they were made on, to say anything of. */
   few: boolean;
+  /** Enough of those, but in too few stretches to tell the gap to NIFTY from chance. */
+  thin: boolean;
 }
 
 export function median(xs: readonly number[]): number | null {
@@ -166,27 +184,42 @@ export function median(xs: readonly number[]): number | null {
 }
 
 export function afterFigures(list: readonly Aftermath[], h: Horizon): AfterFigures {
-  const known = list.flatMap((s) => (typeof s[h] === 'object' ? [{ s, ...(s[h] as Later) }] : []));
+  const known = list.flatMap((s) => {
+    const t = s.then[h];
+    return typeof t === 'object' ? [{ s, ...t }] : [];
+  });
   const paired = known.filter((k) => k.nifty !== null);
-  const days = new Map<string, number[]>();
-  for (const k of paired) days.set(k.s.date, [...(days.get(k.s.date) ?? []), k.pct - k.nifty!]);
-  const few = known.length < SALES || new Set(known.map((k) => k.s.date)).size < SALE_DAYS;
-  const count = (why: NoAfter) => list.filter((s) => s[h] === why).length;
+  const gaps = paired.map((k) => k.pct - k.nifty!);
+  const first = paired.reduce((a, k) => (!a || k.s.date < a ? k.s.date : a), '');
+  const stretches = new Map<number, number[]>();
+  if (h !== 'now')
+    paired.forEach((k, i) => {
+      const at = Math.floor(daysBetween(first, k.s.date) / STRETCH[h]);
+      stretches.set(at, [...(stretches.get(at) ?? []), gaps[i]!]);
+    });
+  const days = (of: typeof known) => new Set(of.map((k) => k.s.date)).size;
+  const tooFew = (of: typeof known) => of.length < SALES || days(of) < SALE_DAYS;
+  const few = tooFew(known);
+  const thin = h !== 'now' && !few && (tooFew(paired) || stretches.size < STRETCHES);
+  const count = (why: NoAfter) => list.filter((s) => s.then[h] === why).length;
   return {
     sales: known.length,
-    days: new Set(known.map((k) => k.s.date)).size,
+    days: days(known),
     avg: mean(known.map((k) => k.pct)),
     median: median(known.map((k) => k.pct)),
     nifty: mean(paired.map((k) => k.nifty!)),
     rose: known.filter((k) => k.pct > 0).length,
     fell: known.filter((k) => k.pct < 0).length,
-    gap: mean([...days.values()].flat()),
-    likely: few || days.size < SALE_DAYS || paired.length < SALES ? null : likelyMeanBy([...days.values()]),
-    high: h === 'd63' ? mean(known.flatMap((k) => (k.s.high === null ? [] : [k.s.high]))) : null,
+    gap: mean(gaps),
+    likely: h === 'now' || few || thin ? null : likelyMeanBy([...stretches.values()]),
+    stretches: stretches.size,
+    high: mean(known.flatMap((k) => (k.high === null ? [] : [k.high]))),
+    age: median(known.map((k) => k.days)),
     yet: count('yet'),
     none: count('none'),
     jump: count('jump'),
     rupees: sum(known.map((k) => (k.s.got * k.pct) / 100)),
     few,
+    thin,
   };
 }

@@ -42,8 +42,8 @@ export interface Column<T> {
   key: string;
   label: string;
   tip: string;
-  /** Not in a narrow panel. */
-  hide?: boolean;
+  /** Not in a narrow panel; `md`, nor in a middling one. */
+  hide?: boolean | 'md';
   /** Words: sorted from A first. */
   text?: boolean;
   /** What it sorts by; a row with none stays last either way. */
@@ -51,6 +51,8 @@ export interface Column<T> {
   cell(row: T): JSX.Element;
   tone?(row: T): string;
 }
+
+const hidden = (c: { hide?: boolean | 'md' }) => (c.hide === 'md' ? 'ta-hide-md' : c.hide ? 'jr-hide-sm' : '');
 
 /** A list that sorts by any column, each row opening its stock's chart; `first`: the column it starts by, the most first unless `up`. */
 export function SortTable<T extends { key: string; symbol: string }>(props: { class?: string; title: string; tip?: string; list: readonly T[]; columns: readonly Column<T>[]; first: string; up?: boolean; active: string; marketOf: MarketOf; open(market: string): void }) {
@@ -79,7 +81,7 @@ export function SortTable<T extends { key: string; symbol: string }>(props: { cl
               <tr>
                 <For each={props.columns}>
                   {(c) => (
-                    <th scope="col" classList={{ 'jr-hide-sm': !!c.hide }} aria-sort={sort().key === c.key ? (sort().down ? 'descending' : 'ascending') : 'none'}>
+                    <th scope="col" class={hidden(c)} aria-sort={sort().key === c.key ? (sort().down ? 'descending' : 'ascending') : 'none'}>
                       <button class="ta-sort" classList={{ on: sort().key === c.key }} data-tip={c.tip} onClick={() => by(c)}>
                         {tl(c.label)}
                         <Show when={sort().key === c.key}>
@@ -97,7 +99,7 @@ export function SortTable<T extends { key: string; symbol: string }>(props: { cl
                   const market = () => props.marketOf(r);
                   return (
                     <tr classList={{ pick: !!market(), active: market() === props.active }} onClick={() => market() && props.open(market()!)}>
-                      <For each={props.columns}>{(c) => <td class={`${c.hide ? 'jr-hide-sm ' : ''}${c.tone?.(r) ?? ''}`}>{c.cell(r)}</td>}</For>
+                      <For each={props.columns}>{(c) => <td class={`${hidden(c)} ${c.tone?.(r) ?? ''}`}>{c.cell(r)}</td>}</For>
                     </tr>
                   );
                 }}

@@ -9,8 +9,8 @@
 //!   far ahead of NIFTY the stock had been, the market regime. Read from the days
 //!   *before* the buy and the price paid, never the day's own candle; what is of
 //!   the day itself (its volume, a pocket pivot) is named so (`day…`).
-//! - **What came after each sale** ([`After`]): the closes 21 and 63 sessions on and the highest
-//!   between, in the shares sold that day whatever split since; each stock's latest close, and
+//! - **What came after each sale** ([`After`]): the closes 21, 63, 126 and 252 sessions on and the
+//!   latest, the highest before each, in the shares sold that day whatever split since; each stock's latest close, and
 //!   NIFTY 50's closes, for what is still held and to set either against the market.
 //! - **Charges**, estimated by the journal's model (crates/engine charges.rs)
 //!   at Zerodha's delivery brokerage of nothing: a tradebook has none.
@@ -55,8 +55,8 @@ const FRESH: i64 = 10;
 const OFF_CHART: f64 = 0.10;
 /// A day's close under this share of the day before's, with no action known.
 const JUMP: f64 = 0.55;
-/// Sessions after a sale it is looked at again: a month and three.
-const LATER: [usize; 2] = [21, 63];
+/// Sessions after a sale it is looked at again: one, three and six months, and a year.
+const LATER: [usize; 4] = [21, 63, 126, 252];
 /// Stock-days worked out at most, the newest kept: many years of daily trading.
 const MOST_DAYS: usize = 60_000;
 
@@ -280,8 +280,9 @@ pub struct StockDay {
     pub after: Option<After>,
 }
 
-/// A session after a sale, and the close then; no close: the stock had none for days (suspended, delisted, not here).
-pub type Later = (String, Option<f64>);
+/// A session after a sale, the close then and the highest close from the sale to it (known only in hindsight);
+/// neither where the stock had no close for days (suspended, delisted, not here).
+pub type Later = (String, Option<f64>, Option<f64>);
 
 /// The stock after a sale, in the shares of the day it was sold. A session not reached yet is absent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -290,9 +291,13 @@ pub struct After {
     pub d21: Option<Later>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub d63: Option<Later>,
-    /// The highest close of the 63 sessions and its day, once they are over: known only in hindsight.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub high: Option<(String, f64)>,
+    pub d126: Option<Later>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub d252: Option<Later>,
+    /// At its latest close, on that close's day; the market's latest where the stock's is long before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<Later>,
 }
 
 fn paise(v: f64) -> f64 {
@@ -302,18 +307,24 @@ fn paise(v: f64) -> f64 {
 /// What came after a sale on `day`, `scale` that of the day's price to the bars', by the market's `sessions`.
 fn after(bars: &[Bar], sessions: &[i64], day: i64, scale: f64) -> After {
     let from = sessions.partition_point(|d| *d <= day);
-    let at = |n: usize| sessions.get(from + n - 1).copied();
     let since = &bars[bars.partition_point(|b| b.day <= day)..];
-    let later = |n: usize| {
-        at(n).map(|on| {
-            let close = since[..since.partition_point(|b| b.day <= on)].last().filter(|b| on - b.day <= FRESH).map(|b| paise(b.close / scale));
-            (day_str(on), close)
-        })
+    let seen = |on: i64| {
+        let to = &since[..since.partition_point(|b| b.day <= on)];
+        let last = to.last().filter(|b| on - b.day <= FRESH)?;
+        let high = to.iter().map(|b| b.close).fold(f64::MIN, f64::max);
+        Some((last.day, paise(last.close / scale), paise(high / scale)))
     };
-    let [d21, d63] = LATER.map(later);
-    // Only where the last of them has a close: half a window's highest is another figure.
-    let high = d63.as_ref().filter(|d| d.1.is_some()).and(at(LATER[1])).and_then(|on| since[..since.partition_point(|b| b.day <= on)].iter().max_by(|a, b| a.close.total_cmp(&b.close))).map(|b| (day_str(b.day), paise(b.close / scale)));
-    After { d21, d63, high }
+    let [d21, d63, d126, d252] = LATER.map(|n| {
+        sessions.get(from + n - 1).map(|&on| {
+            let at = seen(on);
+            (day_str(on), at.map(|a| a.1), at.map(|a| a.2))
+        })
+    });
+    let now = sessions[from..].last().map(|&on| match seen(on) {
+        Some((day, close, high)) => (day_str(day), Some(close), Some(high)),
+        None => (day_str(on), None, None),
+    });
+    After { d21, d63, d126, d252, now }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

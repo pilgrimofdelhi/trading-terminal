@@ -114,7 +114,7 @@ function build() {
     add(kaynes.symbol, kaynes.isin, date, '10:01:00', buy, qty, price);
     day(kaynes, date, buy ? [0, 180, 0] : [0, 0, 345], buy ? chart('breakout', 1) : undefined);
   }
-  // Every weekday to the last close, NIFTY's rising from 17,500, and each sale's stock 21 and 63 of them on.
+  // Every weekday to the last close, NIFTY's rising from 17,500, and each sale's stock 21 to 252 of them on and at the last.
   const sessions = [];
   for (let d = Date.UTC(2023, 3, 3); dayOf(d) <= '2026-12-22'; d += DAY) if (![0, 6].includes(new Date(d).getUTCDay())) sessions.push(dayOf(d));
   const nifty = sessions.map((d, i) => [d, +(17_500 + i * 9 + Math.sin(i / 25) * 600).toFixed(2)]);
@@ -130,10 +130,11 @@ function build() {
     const price = got / sold;
     const from = sessions.findIndex((d) => d > date);
     const gone = s === 'TEESTACHEM' && date < '2024-04-01';
-    const later = (n, drift) => (from >= 0 && sessions[from + n - 1] ? [sessions[from + n - 1], gone ? null : +(price * (1 + (r() - 0.4) * drift)).toFixed(2)] : undefined);
-    const [d21, d63] = [later(21, 0.2), later(63, 0.5)];
-    const high = d63?.[1] ? [sessions[from + 40], +(Math.max(price, d21[1], d63[1]) * 1.06).toFixed(2)] : undefined;
-    stocks[key].days[date].after = { ...(d21 ? { d21 } : {}), ...(d63 ? { d63 } : {}), ...(high ? { high } : {}) };
+    const later = (on, drift) => (on && on > date ? [on, gone ? null : +(price * (1 + (r() - 0.4) * drift)).toFixed(2)] : undefined);
+    const spans = { d21: later(sessions[from + 20], 0.2), d63: later(sessions[from + 62], 0.5), d126: later(sessions[from + 125], 0.8), d252: later(sessions[from + 251], 1.2), now: later(from >= 0 ? sessions.at(-1) : undefined, 1.5) };
+    // Each span's highest close is no less than the last one's.
+    let high = price;
+    stocks[key].days[date].after = Object.fromEntries(Object.entries(spans).flatMap(([h, l]) => (l ? [[h, [...l, l[1] === null ? null : +(high = Math.max(high, l[1] * 1.03)).toFixed(2)]]] : [])));
   }
   const last = (key, close) => (stocks[key].last = ['2026-12-22', close]);
   last('INE000K01', 6_400);

@@ -1,8 +1,8 @@
 /** Trades since a date and what came after each sale, figured by hand. Invented trades only. */
 import { assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
-import { roundsOf } from './trade-analytics.ts';
+import { likelyMeanBy, roundsOf } from './trade-analytics.ts';
 import { type After, type Context, niftyOf } from './trade-context.ts';
-import { type Aftermath, afterFigures, aftermathOf, againstOf, dateOr, holdingsOf, median, SALE_DAYS, SALES, sinceOf, wellUnder } from './trade-views.ts';
+import { type Aftermath, afterFigures, aftermathOf, againstOf, dateOr, holdingsOf, HORIZONS, median, SALE_DAYS, SALES, sinceOf, STRETCHES, wellUnder } from './trade-views.ts';
 import type { Trade } from './tradebook.ts';
 
 const KEY = 'INE111A01';
@@ -80,25 +80,30 @@ Deno.test('well under cost: ten percent or more, the oldest first, of one day th
   assertEquals(wellUnder(holdingsOf(roundsOf(list, c), c, TODAY)).map((h) => h.symbol), ['S3', 'S2', 'S1']);
 });
 
-Deno.test('after each sale: a part sold too, against its price and NIFTY, and what stands in the way', () => {
+Deno.test('after each sale: every span against its price and NIFTY, and what stands in the way', () => {
   // 100 at 100; 60 sold at 120 on 5 October, 40 at 90 on 2 November.
   const list = [t('2026-09-01', 'B', 100, 100), t('2026-10-05', 'S', 60, 120), t('2026-11-02', 'S', 40, 90)];
-  const after = { '2026-10-05': { d21: ['2026-11-02', 132], d63: ['2026-12-22', 150], high: ['2026-12-01', 180] }, '2026-11-02': { d21: ['2026-12-01', null] } } as Record<string, After>;
-  const c = ctx({ [KEY]: stock(['2026-12-22', 150], [], after) });
+  const after: Record<string, After> = {
+    '2026-10-05': { d21: ['2026-11-02', 132, 144], d63: ['2026-12-01', 150, 180], now: ['2026-12-22', 108, 180] },
+    '2026-11-02': { d21: ['2026-12-01', null, null], now: ['2026-12-22', 99, 135] },
+  };
+  const c = ctx({ [KEY]: stock(['2026-12-22', 108], [], after) });
   const [a, b, ...more] = aftermathOf(roundsOf(list, c).sales, c, 'all', TODAY);
   assertEquals([more.length, a!.got, a!.net, b!.net], [0, 7200, 1200, -400]);
-  const at = a!.d21 as { pct: number; nifty: number };
-  assertAlmostEquals(at.pct, 10, 1e-9);
-  assertAlmostEquals(at.nifty, 5, 1e-9);
-  assertAlmostEquals((a!.d63 as { pct: number }).pct, 25, 1e-9);
-  assertAlmostEquals(a!.high!, 50, 1e-9);
-  assertEquals([b!.d21, b!.d63, b!.high], ['none', 'yet', null], 'no price then; not come yet');
+  const said = (x: Aftermath) => HORIZONS.map((h) => (typeof x.then[h] === 'string' ? x.then[h] : [x.then[h].pct, x.then[h].nifty, x.then[h].high].map((v) => Math.round(v! * 100) / 100)));
+  // NIFTY from 20,000: 21,000, 22,000, 22,000; from 21,000 to 22,000.
+  assertEquals(said(a!), [[10, 5, 20], [25, 10, 50], 'yet', 'yet', [-10, 10, 50]]);
+  assertEquals(said(b!), ['none', 'yet', 'yet', 'yet', [10, 4.76, 50]], 'no price then; not come yet; its latest close');
+  assertEquals((a!.then.now as { days: number }).days, 78);
+  // Its latest close long before the market's: the server sends none.
+  const gone = ctx({ [KEY]: stock(['2026-10-20', 108], [], { '2026-10-05': { now: ['2026-12-22', null, null] } }) });
+  assertEquals(aftermathOf(roundsOf(list.slice(0, 2), gone).sales, gone, 'all', TODAY)[0]!.then.now, 'none');
   // The period is by the day sold.
   assertEquals(aftermathOf(roundsOf(list, c).sales, c, '3m', '2027-01-20').length, 1);
-  // A fall nothing explains, between the two looks: the second is not told.
-  const fell = ctx({ [KEY]: stock(['2026-12-22', 150], [['2026-11-20', 0.5, 'jump']], after) });
-  assertEquals(typeof aftermathOf(roundsOf(list.slice(0, 2), fell).sales, fell, 'all', TODAY)[0]!.d21, 'object');
-  assertEquals(aftermathOf(roundsOf(list.slice(0, 2), fell).sales, fell, 'all', TODAY)[0]!.d63, 'jump');
+  // A fall nothing explains, between two looks: every span past it is not told.
+  const fell = ctx({ [KEY]: stock(['2026-12-22', 108], [['2026-11-20', 0.5, 'jump']], after) });
+  const { d21, d63, d126, now } = aftermathOf(roundsOf(list.slice(0, 2), fell).sales, fell, 'all', TODAY)[0]!.then;
+  assertEquals([typeof d21, d63, d126, now], ['object', 'jump', 'yet', 'jump']);
   // Two fills of a day are one sale; an intraday trade, shares never bought and parked cash are none.
   const other = roundsOf([t('2026-09-01', 'B', 100, 100), t('2026-10-05', 'S', 30, 120), { ...t('2026-10-05', 'S', 30, 124), id: 'x' }, t('2026-10-06', 'B', 5, 10, 2), t('2026-10-06', 'S', 5, 11, 2), t('2026-10-07', 'S', 5, 11, 3), { ...t('2026-09-01', 'B', 5, 1000, 4), symbol: 'LIQUIDBEES', isin: 'INF732E01037' }, { ...t('2026-10-07', 'S', 5, 1000, 4), symbol: 'LIQUIDBEES', isin: 'INF732E01037' }], null);
   assertEquals(other.sales.map((s) => [s.symbol, s.price, s.got]), [['S1', 122, 7320]]);
@@ -107,30 +112,40 @@ Deno.test('after each sale: a part sold too, against its price and NIFTY, and wh
   assertEquals(roundsOf(list, parted).sales.map((s) => s.date), ['2026-10-05']);
 });
 
-/** A sale of ₹1,000 on day `d` whose stock made `pct` in 63 days, NIFTY 2. */
-const sale = (d: number, pct: number | 'yet' | 'none', net = 100): Aftermath => {
-  const later = typeof pct === 'number' ? { pct, nifty: 2 } : pct;
-  return { id: `${d}${pct}`, key: KEY, symbol: 'S1', date: new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10), price: 100, cost: 900, got: 1000, charges: 0, net, pct: 10, d21: later, d63: later, high: typeof pct === 'number' ? pct + 5 : null };
+/** A sale of ₹1,000 `d` days into 2020 whose stock made `pct` at every span, NIFTY 2. */
+const sale = (d: number, pct: number | 'yet' | 'none', days = 91): Aftermath => {
+  const then = typeof pct === 'number' ? { pct, nifty: 2, high: pct + 5, days } : pct;
+  return { id: `${d}${pct}`, key: KEY, symbol: 'S1', date: new Date(Date.UTC(2020, 0, 1 + d)).toISOString().slice(0, 10), price: 100, cost: 900, got: 1000, charges: 0, net: 100, pct: 10, then: Object.fromEntries(HORIZONS.map((h) => [h, then])) as Aftermath['then'] };
 };
 
 Deno.test('figures after sales: average beside the middle one, those not come or not priced counted apart', () => {
-  const f = afterFigures([sale(1, 100), sale(1, -10), sale(2, 0), sale(3, -5), sale(4, 'yet'), sale(5, 'none')], 'd63');
-  assertEquals([f.sales, f.days, f.avg, f.median, f.nifty, f.rose, f.fell, f.yet, f.none, f.rupees, f.high], [4, 3, 21.25, -2.5, 2, 1, 2, 1, 1, 850, 26.25]);
-  assertEquals([f.few, f.likely], [true, null]);
+  const f = afterFigures([sale(1, 100, 10), sale(1, -10, 20), sale(2, 0, 400), sale(3, -5, 500), sale(4, 'yet'), sale(5, 'none')], 'd63');
+  assertEquals([f.sales, f.days, f.avg, f.median, f.nifty, f.gap, f.rose, f.fell, f.yet, f.none, f.rupees, f.high, f.age], [4, 3, 21.25, -2.5, 2, 19.25, 1, 2, 1, 1, 850, 26.25, 210]);
+  assertEquals([f.few, f.thin, f.likely], [true, false, null]);
   assertEquals([median([]), median([3]), median([4, 1])], [null, 3, 2.5]);
-  assertEquals(afterFigures([], 'd21').avg, null);
+  assertEquals(afterFigures([], 'd252').avg, null);
 });
 
-Deno.test('a claim needs enough sales on enough days, and is drawn by whole days', () => {
-  // 20 sales on 9 days, then on 10; 19 on 10.
-  const on = (n: number, days: number) => Array.from({ length: n }, (_, i) => sale(i % days, 10 + (i % 3)));
-  assertEquals([SALES, SALE_DAYS], [20, 10]);
-  assertEquals([on(20, 9), on(20, 10), on(19, 10)].map((l) => afterFigures(l, 'd63').few), [true, false, true]);
-  const clear = afterFigures(on(20, 10), 'd63').likely!;
-  assertEquals(clear[0] > 0, true, 'every sale 8 to 10 points over NIFTY');
-  // 60 sales on 10 days, all of a day alike, four days far up and six down: by sale it would look sure, by day it is not.
-  const days = Array.from({ length: 60 }, (_, i) => sale(i % 10, i % 10 < 4 ? 32 : -10));
-  const f = afterFigures(days, 'd63');
-  assertAlmostEquals(f.gap!, 4.8, 1e-9);
-  assertEquals(f.likely![0] < 0 && f.likely![1] > 0, true);
+Deno.test('a claim needs enough sales, on enough days, in enough separate stretches as long as the span', () => {
+  assertEquals([SALES, SALE_DAYS, STRETCHES], [20, 10, 8]);
+  /** `n` sales, one every `apart` days on `days` different days. */
+  const on = (n: number, days: number, apart: number) => Array.from({ length: n }, (_, i) => sale((i % days) * apart, 10 + (i % 3)));
+  assertEquals([on(20, 9, 100), on(20, 10, 100), on(19, 10, 100)].map((l) => afterFigures(l, 'd63').few), [true, false, true]);
+  // 40 sales on 40 days running, all 8 to 10 points over NIFTY: sure by day, but two stretches of a month, one of three.
+  const clustered = on(40, 40, 1);
+  assertEquals((['d21', 'd63', 'd252'] as const).map((h) => { const f = afterFigures(clustered, h); return [f.few, f.thin, f.stretches, f.likely]; }), [[false, true, 2, null], [false, true, 1, null], [false, true, 1, null]]);
+  // One every 30 days for 40 months: enough stretches at one, three months (14), not at six (7) nor a year (4).
+  const spread = HORIZONS.map((h) => afterFigures(on(40, 40, 30), h));
+  assertEquals(spread.map((f) => [f.stretches, f.thin, f.likely !== null]), [[39, false, true], [13, false, true], [7, true, false], [4, true, false], [0, false, false]]);
+  assertEquals(spread[1]!.likely![0] > 0, true);
+});
+
+Deno.test('sales near in time are drawn together: one good stretch is no pattern', () => {
+  // 8 stretches of three months, 10 sales in each: three stretches far up, five down. By day it would look sure.
+  const list = Array.from({ length: 80 }, (_, i) => sale(Math.floor(i / 10) * 92 + (i % 10), i < 30 ? 42 : -8));
+  const f = afterFigures(list, 'd63');
+  assertEquals([f.stretches, f.thin], [8, false]);
+  assertAlmostEquals(f.gap!, 8.75, 1e-9);
+  assertEquals(likelyMeanBy(list.map((s) => [(s.then.d63 as { pct: number }).pct - 2]))[0] > 0, true, 'each its own day');
+  assertEquals(f.likely![0] < 0 && f.likely![1] > 0, true, 'by stretch, chance could give it');
 });

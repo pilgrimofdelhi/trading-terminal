@@ -25,14 +25,16 @@ export type EventKind = 'split' | 'bonus' | 'other' | 'jump';
 /** A rights issue or demerger that moved the price by more than this is worth a warning. */
 export const MOVED = 0.05;
 
-/** A session after a sale and the close then, null where the stock had none for days. */
-export type Later = [string, number | null];
+/** A session after a sale, the close then and the highest close from the sale to it; null where the stock had none for days. */
+export type Later = [string, number | null, number | null];
 
-/** The stock 21 and 63 sessions after a sale, and its highest close between, in the shares of that day; absent: not reached yet. */
+/** The stock 21, 63, 126 and 252 sessions after a sale and at its latest close, in the shares of that day; absent: not reached yet. */
 export interface After {
   d21?: Later;
   d63?: Later;
-  high?: [string, number];
+  d126?: Later;
+  d252?: Later;
+  now?: Later;
 }
 
 export interface StockContext {

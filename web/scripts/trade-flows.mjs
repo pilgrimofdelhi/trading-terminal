@@ -4932,36 +4932,52 @@ async function tradebookAnalytics(browser) {
 
     await p.locator('.ta button', { hasText: 'After I sold' }).click();
     await p.waitForSelector('.ta-after');
-    // By hand from the mock: each delivery sale day of the eight stocks and the rest, its 63rd session's close against its price.
+    // By hand from the mock: each delivery sale day of the eight stocks and the rest, and what stands at each span after it.
     const days = new Map();
     for (const t of MOCK_TRADEBOOK.trades) days.set(`${t[1].slice(0, 9)}|${t[2]}`, [...(days.get(`${t[1].slice(0, 9)}|${t[2]}`) ?? []), t]);
-    let known = 0;
-    let yet = 0;
-    let none = 0;
+    const SPANS = ['d21', 'd63', 'd126', 'd252', 'now'];
+    const [known, yet, none] = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
     for (const [k, rows] of days) {
       const [key, date] = k.split('|');
       if (['OLDGIFT', 'LIQUIDBEES', 'PARTEDCO'].includes(rows[0][0]) || rows.some((t) => t[5])) continue;
-      const then = MOCK_TRADEBOOK.context.stocks[key].days[date].after.d63;
-      if (!then) yet += 1;
-      else if (then[1] === null) none += 1;
-      else known += 1;
+      SPANS.forEach((h, i) => {
+        const then = MOCK_TRADEBOOK.context.stocks[key].days[date].after[h];
+        (then ? (then[1] === null ? none : known) : yet)[i] += 1;
+      });
     }
-    const counts = await p.locator('.ta-after tbody tr').evaluateAll((rows) => rows.map((x) => Number(x.querySelector('td').textContent)));
-    const notes = await p.locator('.ta-notes').first().innerText();
-    check('after I sold: every sale is in a figure or said not to be', counts.length === 4 && counts[1] + counts[3] === known && notes.includes(`${yet} sales`) && notes.includes(`${none} sales`) && none > 0 && yet > 0, `${counts.join(' / ')}, ${known} known, ${yet} not yet, ${none} no price`);
-    const said = await p.locator('.ta-after-said').innerText();
-    check('after I sold: said in words for both sides, the middle one beside the average', /After you sold winners, they went on to [+−][\d.]+% on average in 3 months \(NIFTY/.test(said) && /After you sold losers/.test(said) && /The middle one/.test(said) && /Added up/.test(said) && !/should/.test(said), said.replaceAll('\n', ' ¦ '));
+    const rows = await p.locator('.ta-after tbody tr:not(.ta-side)').evaluateAll((all) => all.map((x) => Number(x.querySelector('td').textContent)));
+    const pairs = SPANS.map((_, i) => rows[i] + rows[i + 5]);
+    check('after I sold: five spans a side, each with its own sales', rows.length === 10 && pairs.join() === known.join() && known[0] > known[3], `${pairs.join(' / ')} against ${known.join(' / ')}`);
+    const said = () => p.locator('.ta-after-said').innerText();
+    const flat = (t) => t.replaceAll('\n', ' ¦ ');
+    const three = await said();
+    check('after I sold: 3 months to begin with, both sides in words, the middle one beside the average', /The winners you sold stood [+−][\d.]+% from your price on average after 3 months \(NIFTY/.test(three) && /The losers you sold/.test(three) && /The middle one/.test(three) && /Added up/.test(three) && /Only in hindsight/.test(three) && !/should/.test(three), flat(three));
+    const spanTo = (name) => p.locator('.ta-span button', { hasText: name }).click();
+    for (const [i, name] of ['1M', '3M', '6M', '1Y', 'Till today'].entries()) {
+      await spanTo(name);
+      const notes = await p.locator('.ta-notes').first().innerText();
+      check(`after I sold, ${name}: every sale is in a figure or said not to be`, known[i] + yet[i] + none[i] === known[4] + yet[4] + none[4] && (yet[i] ? new RegExp(`Too recent[^:]*: ${yet[i]} sales`).test(notes) : !/Too recent/.test(notes)) && new RegExp(`No price[^:]*: ${none[i]} sales`).test(notes), `${known[i]} known, ${yet[i]} not yet, ${none[i]} no price`);
+    }
+    const now = await said();
+    check('after I sold: till today says its date and the middle age, and claims nothing', /by 22 Dec 26/.test(now) && /middle time since the sale is \d+ days/.test(now) && !/chance/.test(now), flat(now));
+    await spanTo('1Y');
+    const year = await said();
+    check('after I sold: a year needs more separate years than there are', /Too few to judge against chance: these sales fall in \d separate stretches of that length, and 8 are needed/.test(year) && !/more than chance/.test(year), flat(year));
+    check('after I sold: the span kept', (await p.evaluate(() => localStorage.getItem('tradoor:trade-analytics-span'))) === 'd252');
+    await spanTo('3M');
     const shut = await p.locator('.ta-sales tbody tr').first().innerText();
     check('after I sold: too recent is not yet, not nothing', /not yet/.test(shut), shut);
     await p.locator('.ta-sales .jr-sym', { hasText: 'KAYNES' }).first().click();
     await p.waitForTimeout(1500);
     check('after I sold: a stock clicked is on the linked chart', /KAYNES/.test(await p.locator('.chartcol').first().innerText()));
-    await p.locator('.ta-sales .ta-sort', { hasText: '3 months' }).click();
+    await p.locator('.ta-sales .ta-sort', { hasText: '3M' }).click();
     const top = await p.locator('.ta-sales tbody tr td:nth-child(6)').evaluateAll((c) => c.slice(0, 3).map((x) => parseFloat(x.textContent)));
     check('after I sold: sorted by what came after, those with none last', top.every((v, i) => v > 0 && (!i || v <= top[i - 1])), top.join(' '));
     if (dir) await p.screenshot({ path: `${dir}/after.png` });
     await p.setViewportSize({ width: 800, height: 1000 });
     await p.waitForTimeout(400);
+    const heads = await p.locator('.ta-sales thead th:visible').allInnerTexts();
+    check('after I sold: in a narrow panel the span picked and today', heads.map((h) => h.replace(/[ ▾▴]/g, '')).join() === 'Stock,Sold,3M,Today', heads.join());
     for (const name of ['After I sold', 'Since a date']) {
       await p.locator('.ta button', { hasText: name }).click();
       await p.waitForTimeout(300);
