@@ -170,3 +170,6 @@
 .el-name .el-link:hover { color: inherit; text-decoration: underline; }
 .el-name.on b { color: var(--info-ink); }
 .el-mom .el-compare th { white-space: normal; min-width: 90px; max-width: 170px; vertical-align: bottom; line-height: 1.25; }
+/* The strongest of each list (StrengthView): a screen × entry's own line wraps, so its figures stay in view on a narrow panel. */
+.el-strength { display: grid; gap: 6px; min-width: 0; }
+.el-strength .el-mxg td { white-space: normal; }

@@ -110,6 +110,22 @@
  *   right-click menu, kept after a reload; paper outlined; in the saved picture; signed out, from the browser
  *   (--trades-shot DIR keeps pictures).
  *
+ * - Plan day: a shortlist pasted in the evening is the next session's and there in the morning; the last list
+ *   can be used again (--plan-shot FILE).
+ *
+ * - Tradebook analytics: Holdings → Analytics' figures against the same worked out from the mock's rows; its filters kept
+ *   on reload; groups under 10 trades marked; the trade list sorted, a stock clicked and one opened by the keyboard on the
+ *   linked chart; what is left out said; the server failing, a tradebook in the browser and none at all, each in words
+ *   (--analytics-shot DIR keeps pictures).
+ *
+ * - Keep strongest: forty stocks for the next session ranked; nothing is benched until the click, then the
+ *   strongest stay with their modes and the rest go to the bench, dimmed and counted; sorted by strength, one
+ *   brought back and one benched by hand, a stock pasted afterwards trades, Keep all undoes it, a list used again
+ *   comes whole, and a day later the bench is as it was left (--keep-shot DIR).
+ *
+ * - Realised gains: Holdings → Realised with a split and a bonus, a sale of many lots one row that opens to them, how far
+ *   the tradebook goes with a button to add to it, and the server failing said and tried again.
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -119,6 +135,7 @@
  */
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
@@ -289,6 +306,139 @@ async function chartTicketTimeout(browser) {
   check('chart ticket timeout: the earlier order is said to be the one placed', (await page.locator('.toast', { hasText: 'Already placed' }).count()) > 0);
   check('chart ticket timeout: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
+}
+
+/** A shortlist pasted in the evening is the next session's, and there in the morning; the day before's can be used again. */
+async function planDay(browser) {
+  const kept = { '2026-12-21': ['OLDCO_NS', 'MACPOWER_NS'] };
+  const row = (sym) => ({ market: `index:${sym}`, symbol: sym.replace('_NS', ''), mode: 'inherit', product: 'auto', mtf: { eligible: true, leverage: 4 }, state: { pdh: null, ltp: null, distPct: null, rvol: null, dayLow: null, atrDaily: null, status: 'waiting', reason: null, entries: 0 } });
+  const at = async (ist, step) => {
+    const { context, page, errors } = await open(browser, { type: 'tradeplan' }, async () => null, undefined, async (ctx) => {
+      await ctx.clock.setFixedTime(new Date(`${ist}:00+05:30`));
+      await ctx.route('**/api/trade/plan**', async (route) => {
+        const req = route.request();
+        let date = new URL(req.url()).searchParams.get('date');
+        if (req.method() === 'PUT') {
+          const b = req.postDataJSON();
+          date = b.date;
+          kept[date] = b.items.map((i) => i.market.replace('index:', ''));
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ date, items: (kept[date] ?? []).map(row) }) });
+      });
+    });
+    await step(page);
+    check(`plan day: no page errors (${ist})`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  };
+  const day = (page) => page.locator('.tp-sec-head [role=radio][aria-checked=true]').textContent();
+  const names = (page) => page.locator('.tp-list .tp-sym').allTextContents();
+  await at('2026-12-22T21:00', async (page) => {
+    check('plan day: in the evening the next session is shown', (await day(page)) === 'Tomorrow · Wed 23 Dec', await day(page));
+    await page.locator('.tp-btn', { hasText: 'Paste shortlist' }).click();
+    await page.locator('.tp-paste textarea').fill('MACPOWER');
+    await page.locator('.tp-paste .tp-primary').click();
+    await page.waitForSelector('.tp-list .tp-sym', { timeout: 4000 });
+    check('plan day: it is saved for that session', kept['2026-12-23']?.join() === 'MACPOWER_NS' && !kept['2026-12-22'], JSON.stringify(kept));
+    const i = args.indexOf('--plan-shot');
+    if (i >= 0) await page.screenshot({ path: args[i + 1] });
+    await page.locator('.tp-sec-head [role=radio]', { hasText: 'Today' }).click();
+    await page.waitForSelector('.tp-btn:has-text("Use the list of")', { timeout: 4000 });
+    check("plan day: today's list is its own, and offers the last one", (await names(page)).length === 0 && (await page.locator('.tp-btn', { hasText: 'Use the list of' }).textContent()).includes('Mon 21 Dec (2 stocks)'));
+    await page.locator('.tp-btn', { hasText: 'Use the list of' }).click();
+    await page.waitForSelector('.tp-list .tp-sym', { timeout: 4000 });
+    check('plan day: the last list is used again', (await names(page)).map((n) => n.trim()).join() === 'OLDCO,MACPOWER' && kept['2026-12-23'].length === 1, (await names(page)).join());
+  });
+  await at('2026-12-23T08:45', async (page) => {
+    check('plan day: in the morning the list made in the evening is there', (await day(page)) === 'Today · Wed 23 Dec' && (await names(page)).map((n) => n.trim()).join() === 'MACPOWER', `${await day(page)}: ${(await names(page)).join()}`);
+  });
+}
+
+/** "Keep strongest": only on the click, the rest benched and not lost, the bench kept with the day's list. */
+async function keepStrongest(browser) {
+  const names = Array.from({ length: 40 }, (_, i) => `STK${String(i + 1).padStart(2, '0')}_NS`);
+  const entry = (sym, i) => ({ market: `index:${sym}`, mode: i % 5 === 0 ? 'auto' : 'inherit', product: i % 7 === 0 ? 'swing' : 'auto', benched: false });
+  const kept = { '2026-12-23': names.map(entry) };
+  const puts = [];
+  let asked = 0;
+  // STK02 the strongest, then STK03 and on; STK01 has too little history.
+  const place = (m) => (m.includes('STK01') ? 0 : Number(/\d+/.exec(m)?.[0] ?? 90) - 1);
+  const strength = (date) => {
+    const list = (kept[date] ?? []).map((i) => i.market);
+    const ranked = list.filter(place).sort((a, b) => place(a) - place(b));
+    return { date, asOf: '2026-12-22', expected: '2026-12-22', ranked: ranked.length, rows: list.map((market) => (place(market) ? { market, order: ranked.indexOf(market) + 1, score: 100 - ranked.indexOf(market) * 2.5, ranks: [90, 80, 70], returns: [3.1, 8.2, 24.5], atrs: place(market) === 1 ? 8.1 : 2, stretched: place(market) === 1 } : { market, order: list.length, unranked: 'Too little history: traded on 30 of the last 64 trading days' })) };
+  };
+  const row = (i) => ({ ...i, symbol: i.market.replace('index:', '').replace('_NS', ''), mtf: { eligible: true, leverage: 4 }, state: { pdh: null, ltp: null, distPct: null, rvol: null, dayLow: null, atrDaily: null, status: 'waiting', reason: null, entries: 0 } });
+  const at = async (ist, step) => {
+    const { context, page, errors } = await open(browser, { type: 'tradeplan' }, async () => null, undefined, async (ctx) => {
+      await ctx.clock.setFixedTime(new Date(`${ist}:00+05:30`));
+      const json = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      await ctx.route('**/api/trade/strength**', (route) => (asked++, json(route, strength(new URL(route.request().url()).searchParams.get('date')))));
+      await ctx.route('**/api/trade/plan**', (route) => {
+        const req = route.request();
+        let date = new URL(req.url()).searchParams.get('date');
+        if (req.method() === 'PUT') {
+          const b = req.postDataJSON();
+          puts.push(b);
+          date = b.date;
+          kept[date] = b.items;
+        }
+        return json(route, { date, items: (kept[date] ?? []).map(row) });
+      });
+    });
+    await page.waitForSelector('.tp-sec-head', { timeout: 6000 });
+    await step(page);
+    check(`keep strongest: no page errors (${ist})`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  };
+  const list = (page, sel = '.tp-list .tp-row:not(.tp-head)') => page.locator(`${sel} .tp-sym`).allTextContents().then((t) => t.map((n) => n.trim()));
+  const benched = () => kept['2026-12-23'].filter((i) => i.benched).length;
+  const shot = async (page, name) => {
+    const i = args.indexOf('--keep-shot');
+    if (i >= 0) await page.screenshot({ path: `${args[i + 1]}/${name}.png` });
+  };
+  await at('2026-12-22T21:00', async (page) => {
+    await page.waitForSelector('.tp-list .tp-far', { timeout: 6000 });
+    check('keep strongest: ranked in one request, nothing benched by itself', asked === 1 && puts.length === 0 && (await page.locator('.tp-benched').count()) === 0, `${asked} asked, ${puts.length} saved`);
+    check('keep strongest: says which close', (await page.locator('.tp-keep').textContent()).includes('close of Tue 22 Dec'));
+    await page.locator('.tp-keep-n').fill('12');
+    await page.locator('.tp-keep-n').press('Enter');
+    await page.waitForSelector('.tp-benched', { timeout: 4000 });
+    const on = kept['2026-12-23'].filter((i) => !i.benched).map((i) => i.market.slice(6, 11));
+    check('keep strongest: the twelve strongest stay, the rest benched in one save', puts.length === 1 && on.join() === names.slice(1, 13).map((n) => n.slice(0, 5)).join() && benched() === 28, `${puts.length} saves: ${on.join()}`);
+    check('keep strongest: modes and products as they were', JSON.stringify(kept['2026-12-23'].map(({ benched: _, ...i }) => i)) === JSON.stringify(names.map(entry).map(({ benched: _, ...i }) => i)));
+    check('keep strongest: counted and said', /40 · 12 trading · 28 on the bench/.test(await page.locator('.tp-sec-head h3', { hasText: 'Shortlist' }).innerText()) && (await page.locator('.tp-said').textContent()).includes('Kept the strongest 12 of 40; 28 on the bench. 1 has no rank'), await page.locator('.tp-said').textContent());
+    check('keep strongest: the benched are still there, under the rest', (await list(page)).length === 40 && (await page.locator('.tp-benched').count()) === 28);
+    await page.locator('.tp-sort').click();
+    await page.waitForTimeout(150);
+    const by = await list(page);
+    check('keep strongest: sorted strongest first, no rank last', by[0] === 'STK02' && by[12] === 'STK14' && by[39] === 'STK01', by.join());
+    await shot(page, 'kept');
+    // One brought back by hand, one benched.
+    await page.locator('.tp-row', { hasText: 'STK40' }).locator('.tp-bench').click();
+    await page.waitForFunction(() => document.querySelectorAll('.tp-benched').length === 27);
+    await page.locator('.tp-row', { hasText: 'STK02' }).locator('.tp-bench').click();
+    await page.waitForFunction(() => document.querySelectorAll('.tp-benched').length === 28);
+    const of = (s) => kept['2026-12-23'].find((i) => i.market.includes(s));
+    check('keep strongest: brought back and benched by hand', of('STK40').benched === false && of('STK02').benched === true);
+    // A stock pasted afterwards trades; pasted again, a benched one stays.
+    await page.locator('.tp-btn', { hasText: 'Paste shortlist' }).click();
+    await page.locator('.tp-paste textarea').fill('MACPOWER');
+    await page.locator('.tp-paste .tp-primary').click();
+    await page.waitForSelector('.tp-list .tp-row:has-text("MACPOWER")', { timeout: 4000 });
+    check('keep strongest: a stock pasted afterwards is not benched', of('MACPOWER').benched === false && benched() === 28);
+  });
+  await at('2026-12-23T08:45', async (page) => {
+    await page.waitForSelector('.tp-benched', { timeout: 6000 });
+    check('keep strongest: in the morning the bench is as it was left', (await page.locator('.tp-benched').count()) === 28);
+    await page.locator('.tp-keep button', { hasText: 'Keep all' }).click();
+    await page.waitForFunction(() => !document.querySelector('.tp-benched'));
+    check('keep strongest: Keep all brings everyone back', benched() === 0 && kept['2026-12-23'].length === 41);
+    kept['2026-12-23'][3].benched = true;
+    await page.locator('.tp-sec-head [role=radio]', { hasText: 'Tomorrow' }).click();
+    await page.locator('.tp-btn', { hasText: 'Use the list of' }).click();
+    await page.waitForSelector('.tp-list .tp-sym', { timeout: 4000 });
+    check('keep strongest: a list used again comes whole', kept['2026-12-24'].length === 41 && kept['2026-12-24'].every((i) => i.benched === false));
+  });
 }
 
 async function manualTicket(browser) {
@@ -4601,11 +4751,214 @@ async function tradeMarks(browser) {
   }
 }
 
+/**
+ * Holdings → Analytics (owner, 2026-12-23: "Trade analytics from your Zerodha tradebook, such as win rate, average gain
+ * against loss, and which setups work for you"), beside a linked chart, on the invented tradebook of mock-tradebook.mjs.
+ */
+async function tradebookAnalytics(browser) {
+  const dir = args.includes('--analytics-shot') ? args[args.indexOf('--analytics-shot') + 1] : null;
+  const PANEL = { type: 'holdings', source: 'csv', view: 'analytics' };
+  const both = workspace(PANEL);
+  both.root = { kind: 'split', id: 's-flow', dir: 'row', sizes: [0.5, 0.5], children: [both.root, { kind: 'tabs', id: 'tabs-chart', panels: ['p-chart'], active: 'p-chart' }] };
+  both.panels['p-chart'] = { ...CHART, link: 'green', market: MOCK_STOCK, timeframe: '1d' };
+  const { context, page, errors } = await open(browser, PANEL, async () => null, { 'tradoor:workspace': JSON.stringify(both) });
+  const card = (label) => page.locator('.ta-cards .jr-card', { has: page.locator('.jr-card-l', { hasText: new RegExp(`^${label}$`) }) }).locator('.jr-card-v').innerText();
+  const ready = () => page.waitForSelector('.ta-cards', { timeout: 10_000 });
+  await ready();
+
+  // The same figures from the mock's rows, the plainest way: in it no stock is bought again before it is sold.
+  const sums = new Map();
+  let intraday = 0;
+  const days = new Map();
+  for (const t of MOCK_TRADEBOOK.trades) days.set(`${t[0]}|${t[2]}`, [...(days.get(`${t[0]}|${t[2]}`) ?? []), t]);
+  const done = [];
+  for (const [k, rows] of days) {
+    const [symbol, date] = k.split('|');
+    if (['HALFWAY', 'BONUSCO', 'PARTEDCO', 'OLDGIFT', 'LIQUIDBEES', 'STILLHELD'].includes(symbol)) continue;
+    if (rows.some((t) => t[5]) && rows.some((t) => !t[5])) {
+      intraday += 1;
+      continue;
+    }
+    const at = sums.get(symbol) ?? { qty: 0, net: 0, bought: 0, paid: 0, got: 0, buyCharges: 0, sellCharges: 0 };
+    sums.set(symbol, at);
+    const charges = MOCK_TRADEBOOK.context.stocks[rows[0][1].slice(0, 9)].days[date].charges;
+    for (const t of rows) {
+      at.qty += t[5] ? t[6] : -t[6];
+      at.net += (t[5] ? -1 : 1) * t[6] * t[7];
+      if (t[5]) [at.bought, at.paid] = [at.bought + t[6], at.paid + t[6] * t[7]];
+      else at.got += t[6] * t[7];
+    }
+    at.buyCharges += charges[1];
+    at.sellCharges += charges[2];
+    at.net -= charges[0] + charges[1] + charges[2];
+    if (at.qty === 0) {
+      done.push(at.net);
+      sums.delete(symbol);
+    }
+  }
+  // Of what is still held, the part sold: each was bought at one price, so its shares cost their part of all paid.
+  const parts = [...sums.values()].filter((at) => at.got > 0);
+  for (const at of parts) done.push(at.got - at.sellCharges - ((at.bought - at.qty) / at.bought) * (at.paid + at.buyCharges));
+  // The bonus one: half the 200 sold at 130 for half the 20,000 paid, less 30 and half of 24 of charges.
+  done.push(2_958);
+  // And the split one: 100 at 440 for 20 at 2,000, less 107.90 of charges.
+  done.push(3_892.1);
+  const net = done.reduce((a, v) => a + v, 0);
+  const wins = done.filter((v) => v > 0).length;
+  const got = [await card('Closed trades'), await card('Win rate'), await card('Net result')];
+  const digits = (s) => Number(s.replace(/[^0-9]/g, '')) * (/[−-]/.test(s) ? -1 : 1);
+  check('tradebook analytics: the count, win rate and net result by hand', Number(got[0]) === done.length && got[1] === `${Math.round((wins / done.length) * 100)}%` && Math.abs(digits(got[2]) - net) <= 1, `${got.join(' · ')} against ${done.length}, ${wins} won, ${net.toFixed(2)}`);
+  check('tradebook analytics: the part sold of positions still open is counted, and said', parts.length === 1 && new RegExp(`incl\\. ${parts.length + 1} part sold`).test(await page.locator('.ta-cards').innerText()), `KAYNES ${(done.at(-3) ?? 0).toFixed(2)}`);
+  check('tradebook analytics: how far the tradebook goes, and that it is behind', /^Tradebook up to \d+ \w+ 2026/.test(await page.locator('.tb-upto').innerText()));
+  const body = await page.locator('.ta').innerText();
+  check('tradebook analytics: says the charges are estimated and the setups worked out', /after estimated charges/.test(body) && /does not say why you bought/.test(body));
+  check('tradebook analytics: what is left out is said', /3 positions still open/.test(body) && /1 trade held out for you to check/.test(body) && /1 sale left out/.test(body) && /1 trade in a liquid, gilt or bond fund left out/.test(body) && /2 trades were held through a split or bonus/.test(body));
+  check('tradebook analytics: what stands out, four lines at most', await page.locator('.ta-found li').count().then((n) => n >= 1 && n <= 4), (await page.locator('.ta-found').innerText()).replaceAll('\n', ' ¦ '));
+  const order = await page.locator('.ta-table tbody th > span').allInnerTexts();
+  check('tradebook analytics: setups in their rules’ order, each with its rule', order.join('|') === 'Below the 200-day average|Extended|Breakout|Pullback to the 10 or 20-day average|Other' && (await page.locator('.ta-table tbody th small').count()) === 5, order.join(' | '));
+  if (dir) await page.screenshot({ path: `${dir}/analytics.png` });
+
+  // The running total read by the keyboard.
+  const line = page.locator('.ta-plot svg');
+  await line.focus();
+  await page.keyboard.press('ArrowLeft');
+  check('tradebook analytics: the running total steps with the arrow keys', (await line.getAttribute('aria-valuenow')) === String(done.length - 1), await line.getAttribute('aria-valuetext'));
+
+  const kaynes = page.locator('.ta-trades tbody tr', { hasText: 'part sold' });
+  check('tradebook analytics: a part sold is marked in the list, once a stock', (await kaynes.count()) >= 1 && /5 of 30 shares sold/.test(await kaynes.locator('.jr-tag').first().getAttribute('data-tip')), await kaynes.first().innerText());
+  // The list: by result, the largest first; then a stock with a chart, by the pointer and by the keyboard.
+  await page.locator('.ta-trades .ta-sort', { hasText: /^Result/ }).nth(1).click();
+  check('tradebook analytics: sorted by result, the largest first', digits(await page.locator('.ta-trades tbody tr td.pos').nth(1).innerText()) === digits(await card('Largest win')), await page.locator('.ta-trades tbody tr').first().innerText());
+  const linked = () => page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace')).links.green.market);
+  await page.locator('.ta-trades .jr-sym', { hasText: 'KAYNES' }).first().click();
+  await page.waitForTimeout(1500);
+  check('tradebook analytics: a stock clicked is on the linked chart', (await linked()) === 'index:KAYNES_NS' && /KAYNES/.test(await page.locator('.chartcol').first().innerText()), await linked());
+
+  // Filters: the counts shown are what the filter leaves, and it is kept.
+  await page.locator('.ta .seg button, .ta [role=radio], .ta button', { hasText: /^Intraday \(/ }).first().click();
+  check('tradebook analytics: intraday apart', Number(await card('Closed trades')) === intraday && (await page.locator('.ta-cards').innerText()).includes('Winners held') === false, `${await card('Closed trades')} of ${intraday}`);
+  await page.locator('.ta select').selectOption('FY2024-25');
+  const inYear = Number(await card('Closed trades'));
+  const dates = await page.locator('.ta-trades tbody tr').count();
+  await page.reload({ waitUntil: 'load' });
+  await ready();
+  check('tradebook analytics: a financial year, both filters kept after a reload', inYear > 0 && inYear < intraday && dates === inYear && Number(await card('Closed trades')) === inYear, `${inYear} trades`);
+  check('tradebook analytics: under 20 trades nothing stands out, and it says so', (await page.locator('.ta-found').count()) === 0 && /too few to say what stands out/.test(await page.locator('.ta').innerText()));
+  // Its small groups are marked and in no colour.
+  await page.locator('.ta-groups [role=tab]', { hasText: 'Sector' }).click();
+  const few = page.locator('.ta-table tr.few');
+  const small = await few.evaluateAll((rows) => rows.map((r) => [Number(r.querySelector('td').textContent), /too few to judge/.test(r.textContent), r.querySelectorAll('td.pos, td.neg').length]));
+  const all = await page.locator('.ta-table tbody tr').evaluateAll((rows) => rows.filter((r) => Number(r.querySelector('td').textContent) < 10).length);
+  check('tradebook analytics: groups under 10 trades say so, uncoloured', small.length > 0 && small.length === all && small.every(([n, said, inked]) => n < 10 && said && inked === 0), JSON.stringify(small));
+  await page.locator('.ta select').selectOption('all');
+  await page.locator('.ta button', { hasText: /^Delivery \(/ }).click();
+
+  // A narrow panel: no line wider than it, and the keyboard opens a chart from it.
+  await page.setViewportSize({ width: 800, height: 1000 });
+  await page.locator('.ta-out details').evaluateAll((all) => all.forEach((d) => (d.open = true)));
+  await page.waitForTimeout(500);
+  const wide = await page.locator('.ta-body').evaluate((b) => [b.scrollWidth, b.clientWidth, [...b.querySelectorAll('.jr-scroll')].filter((e) => e.scrollWidth > e.clientWidth + 1).length]);
+  check('tradebook analytics: a narrow panel scrolls only down', wide[0] <= wide[1] && wide[2] === 0, wide.join(' / '));
+  if (dir) await page.screenshot({ path: `${dir}/analytics-narrow.png` });
+  await page.locator('.ta-out details').evaluateAll((all) => all.forEach((d) => (d.open = false)));
+  await page.locator('.ta-out summary').first().focus();
+  await page.keyboard.press('Enter');
+  check('tradebook analytics: the open positions open by the keyboard', /STILLHELD/.test(await page.locator('.ta-out details').first().innerText()));
+  check('tradebook analytics: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+
+  // The server cannot read its prices: said, tried again by a button, the figures there before charges.
+  let broken = true;
+  const failed = await open(browser, PANEL, async () => null, undefined, async (c) => {
+    await c.route('**/api/tradebook/context', (route) => (broken ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"the prices could not be read"}' }) : route.fallback()));
+  });
+  await failed.page.waitForSelector('.ta-trouble', { timeout: 10_000 });
+  const said = await failed.page.locator('.ta').innerText();
+  check('tradebook analytics: prices not read is said, and nothing guessed', /the prices could not be read/.test(said) && /before brokerage, STT and other charges/.test(said) && (await failed.page.locator('.ta-table').count()) === 0 && /no prices here for the stock/.test(said));
+  broken = false;
+  await failed.page.locator('.ta-trouble button').click();
+  await failed.page.waitForSelector('.ta-table', { timeout: 10_000 });
+  check('tradebook analytics: and tried again', (await failed.page.locator('.ta-trouble').count()) === 0 && failed.errors.length === 0, failed.errors.join(' | '));
+  await failed.context.close();
+
+  // Signed out: nothing kept says where to add one; a file read in is figured from this browser, the server not asked.
+  let asked = 0;
+  const mine = await open(browser, PANEL, async () => null, undefined, async (c) => {
+    await tradeServer({ trades: [], fills: [], status: 401 }).before(c);
+    await c.route('**/api/tradebook/context', (route) => ((asked += 1), route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"sign in"}' })));
+  });
+  await mine.page.waitForSelector('.hd-empty button', { timeout: 10_000 });
+  check('tradebook analytics: with no tradebook, where to add one', /Console → Reports → Tradebook → Equity/.test(await mine.page.locator('.hd-empty').first().innerText()));
+  await mine.page.locator('.hd input[type=file][multiple]').setInputFiles({ name: 'FY26-27.csv', mimeType: 'text/csv', buffer: Buffer.from(tmCsv(TM_YEAR)) });
+  // MACPOWER: 150 bought, 60 sold, 30 bought, 30 sold: still open; on 9 December 40 bought and sold, +400.
+  await mine.page.waitForSelector('.ta-body', { timeout: 10_000 });
+  // First in, first out, all 90 sold are of the first 150, at (100×900 + 50×901) ÷ 150: 60×960 + 30×965 − 90×900.3333 = 5,520.
+  const part = await mine.page.locator('.ta').innerText();
+  check('tradebook analytics: what was sold of an open position is counted, its rest listed open', /\+₹5,520/.test(part) && /1 won · 0 lost · incl\. 1 part sold/.test(part) && /1 position still open/.test(part));
+  await mine.page.locator('.ta button', { hasText: 'Intraday (1)' }).click();
+  check('tradebook analytics: no losing trade is an endless profit factor, not an error', /\+₹400/.test(await mine.page.locator('.ta-cards').innerText()) && /∞/.test(await mine.page.locator('.ta-cards').innerText()));
+  check('tradebook analytics: a browser’s own tradebook, no server asked', asked === 0 && /kept in this browser only/.test(await mine.page.locator('.ta').innerText()), String(asked));
+  check('tradebook analytics: no page errors signed out', mine.errors.length === 0, mine.errors.join(' | '));
+  await mine.context.close();
+}
+
+/**
+ * Holdings → Realised on the invented tradebook of mock-tradebook.mjs: a split and a bonus as the server tells them, a sale
+ * of many lots one row, how far the file goes, and in words when there is no telling a split.
+ */
+async function realisedGains(browser) {
+  const PANEL = { type: 'holdings', source: 'csv', view: 'gains' };
+  const row = (p, name) => p.locator('.gn-lot', { hasText: name });
+  const year = (p, fy) => p.locator('.gn-row', { hasText: fy }).click();
+  const { context, page, errors } = await open(browser, PANEL, async () => null, undefined, async (c) => {
+    await c.addInitScript((now) => {
+      const real = Date.now.bind(Date);
+      const off = now - real();
+      Date.now = () => real() + off;
+    }, Date.UTC(2026, 11, 28, 12));
+  });
+  await page.waitForSelector('.gn-about', { timeout: 10_000 });
+  await page.waitForFunction(() => /adjusted for splits\. Bonus/.test(document.querySelector('.gn-about').textContent), null, { timeout: 10_000 });
+  await year(page, 'FY2024-25');
+  // 20 at 2,000 are 100 at 400; sold at 440.
+  const split = await row(page, 'HALFWAY').innerText();
+  check('realised gains: a split is no loss', /100/.test(split) && /400\.00/.test(split) && /₹4,000/.test(split) && !/−/.test(split), split.replaceAll('\n', ' '));
+  await year(page, 'FY2025-26');
+  // The 100 bought, at all they cost: the bonus shares, still held, cost nothing.
+  const sale = await row(page, 'BONUSCO').innerText();
+  check('realised gains: after a bonus the shares bought keep their cost, a sale one row', (await row(page, 'BONUSCO').count()) === 1 && /2 lots · 200\.00/.test(sale) && /−₹7,000/.test(sale), sale.replaceAll('\n', ' '));
+  const toggle = page.locator('.gn-tog[aria-label^="BONUSCO"]');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  const lots = await page.locator('.gn-part').allInnerTexts();
+  check('realised gains: opened by the keyboard to its lots', lots.length === 2 && /−₹4,200/.test(lots[0]) && /−₹2,800/.test(lots[1]) && (await toggle.getAttribute('aria-expanded')) === 'true', lots.join(' ¦ ').replaceAll('\n', ' '));
+  check('realised gains: a demerger is marked', (await row(page, 'PARTEDCO').locator('.hd-flag').count()) === 1);
+  const upto = page.locator('.tb-upto');
+  const said = await upto.innerText();
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), upto.locator('button').click()]);
+  check('realised gains: how far the file goes, behind, and its button opens the picker', /^Tradebook up to 21 Dec 2026/.test(said) && /Trades after that are not here/.test(said) && chooser.isMultiple(), said.replaceAll('\n', ' '));
+  check('realised gains: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+
+  let broken = true;
+  const bare = await open(browser, PANEL, async () => null, undefined, async (c) => {
+    await c.route('**/api/tradebook/context', (route) => (broken ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"the prices could not be read"}' }) : route.fallback()));
+  });
+  await bare.page.waitForSelector('p.gn-sub.warn', { timeout: 10_000 });
+  await year(bare.page, 'FY2024-25');
+  check('realised gains: with no word of the splits, shown and said', /Not adjusted for splits or bonuses: the prices could not be read/.test(await bare.page.locator('p.gn-sub.warn').innerText()) && /−₹31,200/.test(await row(bare.page, 'HALFWAY').first().innerText()));
+  broken = false;
+  await bare.page.locator('p.gn-sub.warn button').click();
+  await bare.page.waitForSelector('p.gn-sub.warn', { state: 'detached', timeout: 10_000 });
+  check('realised gains: tried again, adjusted', /₹4,000/.test(await row(bare.page, 'HALFWAY').innerText()) && bare.errors.length === 0, bare.errors.join(' | '));
+  await bare.context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['type on chart', typeOnChart], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

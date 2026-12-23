@@ -55,6 +55,7 @@ pub mod risk;
 pub mod rung_stops;
 pub mod settings;
 pub mod sizing;
+pub mod strength;
 
 pub use action::{Action, OrderRole, Outcome};
 pub use entry::{EntryEval, EntryInput, EntrySignal, ItemMode, ItemProduct, ItemStatus};

@@ -572,11 +572,7 @@ impl Indices {
             return crate::intraday::Daily::default();
         }
         // The broker's older days too, for the intraday bars before the bhavcopy's first.
-        let days = match crate::dhan_daily::handle().filter(|_| Self::joins_older(stocks)) {
-            Some(o) => stocks.bars_joined(symbol, Interval::D1, None, None, usize::MAX, &o),
-            None => stocks.bars(symbol, Interval::D1, None, None, usize::MAX),
-        };
-        let closes = days.into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect();
+        let closes = self.days_of(symbol).into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect();
         crate::intraday::Daily { actions, closes }
     }
 }
@@ -1467,6 +1463,16 @@ impl Indices {
     /// NSE's stocks, when the server reads them: the live planner's shortlist and turnover.
     pub fn nse_stocks(&self) -> Option<Arc<Bhavcopy>> {
         self.exchange(crate::bhavcopy::Exch::Nse).cloned()
+    }
+
+    /// A listed stock's or NSE index's days, oldest first, the broker's older ones joined before
+    /// NSE's: for the owner's own figures.
+    pub(crate) fn days_of(&self, symbol: &str) -> Vec<tradoor_core::Candle> {
+        let Some(stocks) = self.stock(symbol) else { return Vec::new() };
+        match crate::dhan_daily::handle().filter(|_| Self::joins_older(stocks)) {
+            Some(o) => stocks.bars_joined(symbol, Interval::D1, None, None, usize::MAX, &o),
+            None => stocks.bars(symbol, Interval::D1, None, None, usize::MAX),
+        }
     }
 
     /// A screen's export rows (screen_export.rs), for the owner: an NSE stock's

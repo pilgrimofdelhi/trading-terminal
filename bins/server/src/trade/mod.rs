@@ -74,6 +74,10 @@ pub trait MarketInfo: Send + Sync {
     fn nifty_closes(&self, today: IstDate) -> Vec<(IstDate, f64)>;
     /// The stock's results and board-meeting dates from `today` on, `YYYY-MM-DD`.
     fn events(&self, market: &str, today: IstDate) -> Vec<String>;
+    /// `events` of several stocks at once.
+    fn events_of(&self, markets: &[String], today: IstDate) -> HashMap<String, Vec<String>> {
+        markets.iter().map(|m| (m.clone(), self.events(m, today))).collect()
+    }
     /// `None`: not MTF-eligible; else its leverage, when the list gives one.
     fn mtf(&self, market: &str) -> Option<Option<f64>>;
     /// Time-of-day RVol now, of the markets that have a reading.
@@ -127,10 +131,22 @@ impl MarketInfo for ServerInfo {
     }
 
     fn events(&self, market: &str, today: IstDate) -> Vec<String> {
-        let Some(nse) = self.indices.nse_stocks() else { return Vec::new() };
-        let symbol = symbol_of(market);
+        let market = market.to_string();
+        self.events_of(std::slice::from_ref(&market), today).remove(&market).unwrap_or_default()
+    }
+
+    /// The month's meeting files are read once for all of them.
+    fn events_of(&self, markets: &[String], today: IstDate) -> HashMap<String, Vec<String>> {
+        let Some(nse) = self.indices.nse_stocks().filter(|_| !markets.is_empty()) else { return HashMap::new() };
+        let asked: HashMap<&str, &String> = markets.iter().map(|m| (symbol_of(m), m)).collect();
         let (_, _, by_ticker) = nse.maps();
-        nse.meetings_from(today.0).into_iter().filter(|(ticker, _, _)| by_ticker.get(ticker).is_some_and(|s| s == symbol)).map(|(_, day, _)| IstDate(day).to_string()).collect()
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        for (ticker, day, _) in nse.meetings_from(today.0) {
+            if let Some(m) = by_ticker.get(&ticker).and_then(|s| asked.get(s.as_str())) {
+                out.entry((*m).clone()).or_default().push(IstDate(day).to_string());
+            }
+        }
+        out
     }
 
     fn mtf(&self, market: &str) -> Option<Option<f64>> {

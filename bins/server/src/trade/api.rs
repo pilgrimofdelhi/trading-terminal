@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, header};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -19,7 +20,7 @@ use serde_json::Value;
 use tradoor_brokers::{BoxFuture, IstDate};
 use tradoor_engine::Settings;
 
-use super::service::{ManualOrder, PlanItem, Trade};
+use super::service::{ManualOrder, PlanAsk, Trade};
 use crate::api::{ApiError, ApiResult};
 use crate::brokers::{owner_only, Caller};
 
@@ -39,6 +40,7 @@ pub fn router<S>(api: TradeApi) -> Router<S> {
     Router::new()
         .route("/settings", get(settings_get).put(settings_put))
         .route("/plan", get(plan_get).put(plan_put))
+        .route("/strength", get(strength))
         .route("/tickets", get(tickets))
         .route("/tickets/{id}/confirm", post(confirm))
         .route("/tickets/{id}/reject", post(reject))
@@ -133,7 +135,7 @@ async fn plan_get(State(api): State<TradeApi>, headers: HeaderMap, Query(ask): Q
 #[derive(Deserialize)]
 struct PlanBody {
     date: Option<String>,
-    items: Vec<PlanItem>,
+    items: Vec<PlanAsk>,
 }
 
 async fn plan_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
@@ -142,6 +144,13 @@ async fn plan_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes)
     let date = date_of(b.date.as_deref(), api.trade.now())?;
     api.trade.put_plan(date, b.items).await?;
     Ok(Json(api.trade.plan_view(date).await))
+}
+
+/// The day's list ranked by strength against itself: read off its saved plan, one request for the whole list.
+async fn strength(State(api): State<TradeApi>, headers: HeaderMap, Query(ask): Query<DateAsk>) -> ApiResult<impl IntoResponse> {
+    owner(&api, headers).await?;
+    let date = date_of(ask.date.as_deref(), api.trade.now())?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(api.trade.strength_view(date).await)))
 }
 
 async fn tickets(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {

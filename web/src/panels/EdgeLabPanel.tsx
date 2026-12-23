@@ -54,7 +54,7 @@ import { everyVisible } from '../lib/visible-poll';
 import { setShownPattern, setShownTrades } from '../app/ui';
 import { activate, tabsOf, type ChartPanelState, type EdgeLabPanelState } from '../workspace/model';
 import { doc, focusPanel, marketOf, setLinkMarket, setPanelMarket, setPanelTimeframe, targetChart, update } from '../workspace/store';
-import { MatrixView, MomentumForm, MomentumView, shortlistBody, shortlistDefaults, type ShortlistChoice, ShortlistForm, TodayPairsView } from './edgelab-modes';
+import { MatrixView, MomentumForm, MomentumView, shortlistBody, shortlistDefaults, type ShortlistChoice, ShortlistForm, StrengthView, TodayPairsView } from './edgelab-modes';
 import './edgelab.css';
 import { lazy } from '../lib/lazy';
 
@@ -242,6 +242,7 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
                           <For each={r().warnings?.filter((w) => !w.includes('pairs tested'))}>{(w) => <li>{w}</li>}</For>
                         </ul>
                       </Show>
+                      <Show when={m().strength}>{(s) => <StrengthView s={s()} m={m()} onPick={(p) => void pickPair(p)} />}</Show>
                       <MatrixView m={m()} picked={pairId()} onPick={(p) => void pickPair(p)} />
                       <Show when={pair()}>
                         {(pl) => (
@@ -1036,9 +1037,11 @@ function TodayTab(props: { panel: EdgeLabPanelState }) {
     const date = forDay();
     const plan = await tradeApi.plan(date);
     if (!plan.ok) return setMsg(plan.trouble.text);
-    const saved = await tradeApi.savePlan(date, planWithPicks(plan.value.items, markets));
+    const next = planWithPicks(plan.value.items, markets);
+    const saved = await tradeApi.savePlan(date, next);
+    const still = next.filter((i) => i.benched && markets.includes(i.market)).length;
     setAsking(false);
-    setMsg(saved.ok ? `Added ${markets.length} to the Trade Plan of ${date} in confirm mode: a ticket asks you before anything is bought. Change it there.` : saved.trouble.text);
+    setMsg(saved.ok ? `Added ${markets.length} to the Trade Plan of ${date} in confirm mode: a ticket asks you before anything is bought. Change it there.${still ? ` ${still} ${still === 1 ? 'was' : 'were'} on the bench there and stay${still === 1 ? 's' : ''} so until you bring ${still === 1 ? 'it' : 'them'} back.` : ''}` : saved.trouble.text);
     if (saved.ok) setChosen(new Set<string>());
   }
   const chart = (sym: string) => {

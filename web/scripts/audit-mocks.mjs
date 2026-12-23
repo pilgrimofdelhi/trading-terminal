@@ -5,6 +5,7 @@
  * make is answered here; anything not listed gets a 404 `{error}`, which shows
  * the panel's own error or empty state (worth auditing too).
  */
+import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 11, 15, 6, 0);
@@ -408,13 +409,12 @@ export function answer(path, q) {
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
-    // The owner's own trades (Chart settings → Trades, Holdings → Realised): invented, on a stock no scene's chart
-    // shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
-    case '/api/tradebook': {
-      const row = (date, buy, qty, price, k) => ['KAYNES', 'INE000K01010', date, `${date}T10:0${k}:00`, 'NSE', buy, qty, price, String(k), `O${k}`];
-      const trades = [row('2023-06-05', true, 100, 1_500, 1), row('2024-02-12', false, 40, 2_900.5, 2), row('2026-05-04', false, 30, 5_800, 3), row('2026-12-08', true, 25, 6_100.25, 4)];
-      return { trades, total: 4, first: trades[0][2], last: trades[3][2], years: [], trouble: null };
-    }
+    // The owner's own trades (Chart settings → Trades, Holdings → Realised and Analytics): invented (mock-tradebook.mjs),
+    // on stocks no scene's chart shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
+    case '/api/tradebook':
+      return { trades: MOCK_TRADEBOOK.trades, total: MOCK_TRADEBOOK.trades.length, first: MOCK_TRADEBOOK.trades[0][2], last: MOCK_TRADEBOOK.trades.at(-1)[2], years: [], trouble: null };
+    case '/api/tradebook/context':
+      return MOCK_TRADEBOOK.context;
     case '/api/isins':
       return { nse: Object.fromEntries(STOCKS.map(([s], i) => [s === 'KAYNES' ? 'INE000K01010' : `INE${String(100000 + i)}A01011`, `${s}_NS`])), bse: {} };
     case '/api/journal/fills':
@@ -499,7 +499,10 @@ export function answer(path, q) {
     case '/api/trade/settings':
       return { capital: 10_00_000, mode: 'confirm', paper: true };
     case '/api/trade/plan':
-      return { date: '2026-12-15', items: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, mode: ['inherit', 'off', 'confirm', 'auto'][i % 4], product: ['auto', 'mis', 'swing'][i % 3], mtf: { eligible: i % 2 === 0, leverage: 4.5 }, state: { pdh: 2_400.55, ltp: 2_480.4, distPct: i % 2 ? -0.42 : 1.3, rvol: 2.4, dayLow: 2_350, atrDaily: 84.3, status: ['waiting', 'armed', 'ticket', 'in-trade', 'done', 'skipped', 'blocked', 'waiting'][i], reason: i === 6 ? 'daily loss limit hit — no new entries until tomorrow' : 'waiting for a 5-min close above PDH', entries: i % 2 } })) };
+      return { date: q.get('date') ?? '2026-12-15', items: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, mode: ['inherit', 'off', 'confirm', 'auto'][i % 4], product: ['auto', 'mis', 'swing'][i % 3], benched: i > 4, mtf: { eligible: i % 2 === 0, leverage: 4.5 }, state: { pdh: 2_400.55, ltp: 2_480.4, distPct: i % 2 ? -0.42 : 1.3, rvol: 2.4, dayLow: 2_350, atrDaily: 84.3, status: ['waiting', 'armed', 'ticket', 'in-trade', 'done', 'skipped', 'blocked', 'waiting'][i], reason: i === 6 ? 'daily loss limit hit — no new entries until tomorrow' : 'waiting for a 5-min close above PDH', entries: i % 2 } })) };
+    // The list ranked against itself (lib/plan-strength): one stretched, one with too little history.
+    case '/api/trade/strength':
+      return { date: q.get('date') ?? '2026-12-15', asOf: '2026-12-14', expected: '2026-12-15', ranked: 7, rows: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, order: i + 1, ...(i === 7 ? { unranked: 'Too little history: traded on 30 of the last 64 trading days' } : { score: 100 - i * 15.2, ranks: [100 - i * 12, 95 - i * 14, 90 - i * 10], returns: [4.2 - i, 12.5 - i * 3, 31.8 - i * 9], atrs: 8.3 - i, stretched: i === 0 }) })) };
     case '/api/trade/tickets':
       return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000, regime: { state: 'choppy', probability: 0.66, multiplier: 0.6, fullQty: 2_066 } }];
     case '/api/trade/positions':
@@ -628,6 +631,16 @@ const EL_MATRIX = {
   cells: EL_SCREENS.flatMap((_, r) => EL_COLS.map((__, c) => EL_CELL(r, c))),
   pairs: 98, judged: 87, minTrades: 50, familyAlpha: 0.05, expectedFalse: 4.35, naiveEdges: 11, edges: 3,
   method: 'Each pair with at least 50 trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm’s step-down over the 87 judged pairs keeps the chance of any false edge at 5%; the corrected interval is Bonferroni’s (±3.25 standard errors); an edge also needs at least 15 out-of-sample trades with a positive expectancy.',
+};
+// The strongest of each list against the whole of it and its weakest: every verdict.
+const EL_SIDE = (e, trades) => ({ trades, entryDays: 512, expectancyR: e, winRate: 41.7, profitFactor: e > 0 ? 1.42 : 0.81, net: e * 12_34_567, maxDdPct: 12.3, maxDdR: 14.7 });
+EL_MATRIX.strength = {
+  keep: 30,
+  verdict: { kind: 'orders', text: 'Strength put the trades in order, but keeping only the strongest is not shown to beat the whole list: the strongest 30 made +0.12R a trade, the whole list +0.10R, the weakest 30 -0.07R; their lead of +0.02R (90% interval -0.05R…+0.09R) over it is not enough after testing 87 pairs and 12 strength comparisons together. In total the strongest made less: ₹14.81L against ₹24.69L for the whole list, on 1234 trades against 2345.' },
+  pairs: ['edge', 'orders', 'noEdge', 'decays', 'inconclusive', 'insufficient'].map((kind, i) => {
+    const gap = (d) => ({ diffR: d, ci90: [d - 0.21, d + 0.21], oosDiffR: kind === 'decays' ? -0.08 : d - 0.03, pValue: 0.002, holm: kind === 'edge' });
+    return { row: i, col: 0, days: 612 - i * 100, listDays: 1_234, block: 1, strongest: EL_SIDE(0.21 - i * 0.1, 1_234), whole: EL_SIDE(0.05, 2_345), weakest: EL_SIDE(-0.12, 987), vsWeakest: gap(0.33 - i * 0.1), vsWhole: gap(0.16 - i * 0.1), verdict: { kind, text: `${kind}: a sentence that says what the three made and whether it stands.` } };
+  }),
 };
 const EL_SL_CONFIG = { ...EL_CONFIG, stress: { fill: 'stopFirst', slippageMult: 2 }, mode: 'shortlists', shortlist: { screens: EL_SCREENS.map((s) => s[0]), models: [], minTrades: 50, familyAlpha: 0.05 } };
 const EL_SL_RUN = { ...EL_RUN, id: '20261217-061500-b2c3d4', mode: 'shortlists', pairs: 98, judged: 87, edges: 3, variants: [] };

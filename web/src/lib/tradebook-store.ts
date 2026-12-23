@@ -13,6 +13,7 @@ import { createMemo, createRoot, createSignal } from 'solid-js';
 import { authHeaders } from './owner';
 import { readPref } from './prefs';
 import { fyOf, loadTrades, mergeTrades, readTradebook, rowOf, saveTrades, tradeOf, type Trade, type TradeRow } from './tradebook';
+import { readContext, type Context } from './trade-context';
 import { Isins } from './trade-marks';
 
 const KEY = 'tradebook';
@@ -149,6 +150,41 @@ if (typeof addEventListener === 'function')
     // Another tab of a browser that keeps its own.
     if ((e as StorageEvent).key === `tradoor:${KEY}` && kept().where === 'browser') setKept({ where: 'browser', trades: loadTrades(), trouble: null });
   });
+
+// ---------------------------------------------------------------- the charts behind it
+
+/** What the server said of the tradebook's charts: asked for, here, not to be had, or not for a tradebook kept in this browser. */
+export type ContextAsked = { state: 'loading' } | { state: 'ok'; context: Context } | { state: 'failed'; why: string } | { state: 'browser' };
+
+const [asked, setAsked] = createSignal<ContextAsked>({ state: 'loading' });
+export { asked as contextAsked };
+/** The server's word on the trades shown, or null while there is none. */
+export const tradebookContext = (): Context | null => {
+  const a = asked();
+  return a.state === 'ok' ? a.context : null;
+};
+/** The trades it was last asked for. */
+let askedFor: Trade[] | null = null;
+
+/** The context of the trades kept, asked for once for each tradebook however many views want it; again when `fresh`. */
+export async function loadContext(fresh = false): Promise<void> {
+  const { where, trades } = kept();
+  if (where === 'loading' || !trades.length || (trades === askedFor && !fresh)) return;
+  askedFor = trades;
+  if (where === 'browser') return void setAsked({ state: 'browser' });
+  setAsked({ state: 'loading' });
+  let got: ContextAsked;
+  try {
+    const res = await fetch('/api/tradebook/context', { headers: authHeaders() });
+    const raw = (await res.json().catch(() => null)) as { error?: string } | null;
+    const context = res.ok ? readContext(raw) : null;
+    got = context ? { state: 'ok', context } : { state: 'failed', why: raw?.error ?? `the server answered ${res.status}` };
+  } catch {
+    got = { state: 'failed', why: 'the server did not answer' };
+  }
+  // The tradebook changed meanwhile: the later asking's answer is the one.
+  if (askedFor === trades) setAsked(got);
+}
 
 // ---------------------------------------------------------------- the listed stocks
 

@@ -6,28 +6,33 @@
  * holdings' returns beside NIFTY 50's. The holdings file never leaves the
  * browser: the server sends every stock's health, and the holdings are picked
  * from it here. The tradebook is the owner's on his server, anyone else's in
- * the browser (lib/tradebook-store).
+ * the browser (lib/tradebook-store); its Analytics view is panels/TradeAnalytics.
  * Or, for the server's owner, the holdings of the Dhan account (lib/account):
  * the source switch picks, Dhan by default where the account answers; Both puts
  * the two in one table, a stock a row (lib/holdings mergeHoldings).
  */
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show, Suspense } from 'solid-js';
 import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
 import { Segmented } from '../components/controls';
-import { analyse, flowsOf, isLong, xirr, type Book, type Closed, type Open } from '../lib/tradebook';
-import { forgetTradebook, importTradebooks, loadTradebook, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
+import { analyse, flowsOf, isLong, salesOf, xirr, type Book, type Closed, type Open, type Sale } from '../lib/tradebook';
+import { contextAsked, forgetTradebook, importTradebooks, loadContext, loadTradebook, tradebookContext, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
 import { MarketLogo } from '../lib/exchanges';
 import { Icon } from '../lib/icons';
+import { TradebookUpTo } from '../components/TradebookUpTo';
 import { loadHoldings, mergeHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Merged, type Position, type StopRule } from '../lib/holdings';
 import { symbolOf } from '../lib/markets';
 import { toast } from '../lib/toasts';
 import type { HoldingsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
-import { tl } from '../lib/i18n';
+import { tl, tlf } from '../lib/i18n';
 import { KeyedFor } from '../components/KeyedFor';
 import { MarketNote } from '../components/MarketNote';
 import { useFeed } from '../lib/live-market';
 import { healthFeed, screensFeed } from '../lib/market-feeds';
+import { lazy } from '../lib/lazy';
+
+/** Loaded when its view is first opened. */
+const TradeAnalytics = lazy(() => import('./TradeAnalytics').then((m) => ({ default: m.TradeAnalytics })));
 
 /** NIFTY 50's daily closes, for its returns beside the holdings'. */
 async function niftyCloses(): Promise<number[]> {
@@ -104,7 +109,8 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   });
   const [sort, setSort] = createSignal<SortKey>('weight');
   void loadTradebook();
-  const book = createMemo<Book | null>(() => (trades().length ? analyse(trades()) : null));
+  const book = createMemo<Book | null>(() => (trades().length ? analyse(trades(), tradebookContext()) : null));
+  createEffect(on(tradebookKept, () => void loadContext()));
   /** What is still open from the tradebook, by symbol as the holdings name it. */
   const openBy = createMemo(() => new Map([...(book()?.open.values() ?? [])].map((o) => [o.symbol, o])));
   const today = new Date().toISOString().slice(0, 10);
@@ -220,6 +226,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           items={[
             { id: 'holdings', label: tl('Holdings'), tip: 'Each holding’s health, risk and returns' },
             { id: 'gains', label: tl('Realised'), tip: 'Gains realised from the tradebook, by financial year: intraday, short and long-term' },
+            { id: 'analytics', label: tl('Analytics'), tip: 'How your closed trades went, from the tradebook: win rate, gains against losses, and which setups they came from' },
             { id: 'reconcile', label: tl('Reconcile'), tip: 'The holdings file against what the tradebook leaves open' },
           ]}
           value={props.panel.view}
@@ -255,7 +262,12 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         <div class="empty warn" role="alert">{tradebookKept().trouble}</div>
       </Show>
       <Show when={props.panel.view === 'gains'}>
-        <Gains book={book()} fy={fy()} onFy={setFy} open={open} />
+        <Gains book={book()} fy={fy()} onFy={setFy} open={open} onAdd={() => tradeFiles.click()} />
+      </Show>
+      <Show when={props.panel.view === 'analytics'}>
+        <Suspense fallback={<div class="empty">{tl('Loading…')}</div>}>
+          <TradeAnalytics open={open} active={marketOf(props.panel)} onAdd={() => tradeFiles.click()} />
+        </Suspense>
       </Show>
       <Show when={props.panel.view === 'reconcile'}>
         {/* The tradebook is Zerodha's: in Both, it is set against the Zerodha file alone, not Dhan's holdings. */}
@@ -441,9 +453,23 @@ const DATE = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN
 const KIND: Record<Closed['kind'], string> = { intraday: 'Intraday', short: 'Short-term', long: 'Long-term' };
 
 /** Gains realised, a financial year a row; a year chosen lists what was sold in it. */
-function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string | null) => void; open: (market: string) => void }) {
+function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string | null) => void; open: (market: string) => void; onAdd: () => void }) {
   const chosen = () => props.fy ?? props.book?.years[0]?.fy ?? null;
-  const sold = createMemo(() => (props.book?.closed ?? []).filter((c) => chosen() && c.sellDate >= `${chosen()!.slice(2, 6)}-04-01` && c.sellDate <= `${Number(chosen()!.slice(2, 6)) + 1}-03-31`).sort((a, b) => (a.sellDate < b.sellDate ? 1 : -1)));
+  const sold = createMemo(() => (props.book?.closed ?? []).filter((c) => chosen() && c.sellDate >= `${chosen()!.slice(2, 6)}-04-01` && c.sellDate <= `${Number(chosen()!.slice(2, 6)) + 1}-03-31`));
+  const sales = createMemo(() => salesOf(sold()));
+  /** Sales opened to their lots. */
+  const [opened, setOpened] = createSignal<ReadonlySet<string>>(new Set());
+  const toggle = (id: string) =>
+    setOpened((o) => {
+      const n = new Set(o);
+      if (!n.delete(id)) n.add(id);
+      return n;
+    });
+  const show = (symbol: string) => props.open(`index:${symbol.replace(/[^A-Z0-9]/g, '_')}_NS`);
+  const why = () => {
+    const a = contextAsked();
+    return a.state === 'failed' ? tl(a.why) : a.state === 'browser' ? tl('this tradebook is kept in this browser only, and the splits are read by the owner’s own server') : null;
+  };
   return (
     <Show
       when={props.book}
@@ -456,9 +482,29 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
     >
       {(b) => (
         <div class="sc-list">
-          <p class="sc-about">
-            {tl('Matched first in, first out from')} {DATE(b().first!)} {tl('to')} {DATE(b().last!)}. {tl('Before brokerage, STT and other charges. The tax is an estimate for listed equity at the rates of each sale (15%/20% short-term, 10%/12.5% long-term over the year’s exemption); intraday is business income taxed at your slab, and Other (debt, gold, government securities) has its own rules. Not tax advice.')}
+          <TradebookUpTo onAdd={props.onAdd} />
+          <p class="sc-about gn-about">
+            {tl('Matched first in, first out from')} {DATE(b().first!)} {tl('to')} {DATE(b().last!)}. {tl('Before brokerage, STT and other charges. The tax is an estimate for listed equity at the rates of each sale (15%/20% short-term, 10%/12.5% long-term over the year’s exemption); intraday is business income taxed at your slab, and Other (debt, gold, government securities) has its own rules. Not tax advice.')}{' '}
+            <Show when={contextAsked().state === 'ok'}>
+              {tl('Shares and prices are adjusted for splits. Bonus shares count at no cost from the day they came, as for tax, so the totals can differ from Analytics while some are still held.')}
+              <Show when={b().unchecked}> {tlf('{0} of the stocks sold have no prices here, so a split of theirs is not known.', b().unchecked)}</Show>
+            </Show>
           </p>
+          <Show when={contextAsked().state === 'loading'}>
+            <p class="gn-sub" role="status">{tl('Looking for splits and bonuses: the gains are worked out again when they are in.')}</p>
+          </Show>
+          <Show when={why()}>
+            {(w) => (
+              <p class="gn-sub warn" role="alert">
+                {tlf('Not adjusted for splits or bonuses: {0}. A stock that split while you held it can show a loss that never happened.', w())}{' '}
+                <Show when={contextAsked().state === 'failed'}>
+                  <button class="tb" onClick={() => void loadContext(true)}>
+                    {tl('Try again')}
+                  </button>
+                </Show>
+              </p>
+            )}
+          </Show>
           <div class="gn-head">
             <span>{tl('Year')}</span>
             <span>{tl('Intraday')}</span>
@@ -481,7 +527,7 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
           </For>
           <Show when={chosen()}>
             <div class="gn-sub">
-              {tl('Sold in')} {chosen()} · {sold().length} {tl('lots')}
+              {tl('Sold in')} {chosen()} · {tlf(sales().length === 1 ? '{0} sale' : '{0} sales', sales().length)} · {tlf(sold().length === 1 ? '{0} lot' : '{0} lots', sold().length)}
             </div>
             <div class="gn-lot gn-lot-head">
               <span>{tl('Stock')}</span>
@@ -491,31 +537,25 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
               <span>{tl('Sold')}</span>
               <span>{tl('Gain')}</span>
             </div>
-            <For each={sold()}>
-              {(c) => (
-                <div class="gn-lot" onClick={() => props.open(`index:${c.symbol.replace(/[^A-Z0-9]/g, '_')}_NS`)}>
-                  <span class="name">{c.symbol}</span>
-                  <span class={`gn-kind ${c.kind}`}>{c.other ? tl('Other') : tl(KIND[c.kind])}</span>
-                  <span class="num r">{c.qty}</span>
-                  <span class="num r">
-                    {DATE(c.buyDate)} · {fixed(c.buyPrice, 2)}
-                  </span>
-                  <span class="num r">
-                    {DATE(c.sellDate)} · {fixed(c.sellPrice, 2)}
-                  </span>
-                  <span class="num r" classList={{ bull: c.gain > 0, bear: c.gain < 0 }}>{rupees(c.gain)}</span>
-                </div>
+            <For each={sales()}>
+              {(s) => (
+                <Show when={s.lots.length > 1} fallback={<LotRow lot={s.lots[0]!} name onOpen={() => show(s.symbol)} />}>
+                  <SaleRow sale={s} opened={opened().has(s.id)} onToggle={() => toggle(s.id)} onOpen={() => show(s.symbol)} />
+                  <Show when={opened().has(s.id)}>
+                    <For each={s.lots}>{(c) => <LotRow lot={c} onOpen={() => show(s.symbol)} />}</For>
+                  </Show>
+                </Show>
               )}
             </For>
           </Show>
           <Show when={b().unmatched.length}>
-            <div class="gn-sub warn">{tl('Sold with no buy before it in the tradebook: shares from before its first day, a bonus, a rights entitlement or units paid as a dividend. Their cost is unknown, so they are left out of the gains.')}</div>
+            <div class="gn-sub warn">{tl('Sold with no buy before it in the tradebook: shares from before its first day, a rights entitlement or units paid as a dividend. Their cost is unknown, so they are left out of the gains.')}</div>
             <For each={b().unmatched}>
               {(u) => (
                 <div class="gn-lot">
                   <span class="name">{u.symbol}</span>
                   <span class="dim">{tl('No cost')}</span>
-                  <span class="num r">{u.qty}</span>
+                  <span class="num r">{amount(u.qty)}</span>
                   <span class="num r dim">–</span>
                   <span class="num r">
                     {DATE(u.date)} · {fixed(u.price, 2)}
@@ -531,12 +571,74 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
   );
 }
 
+const amount = (v: number) => Number(v.toFixed(2)).toLocaleString('en-IN');
+const DOUBT: Record<NonNullable<Closed['doubt']>, string> = {
+  action: 'The price was adjusted for a rights issue or demerger while you held this: part of the fall may be value you received another way. It is not adjusted here.',
+  jump: 'The price fell by almost half or more in one day while you held this, and no split or bonus is recorded for it here: the loss may not be one.',
+};
+
+/** Which kinds a sale's lots are, in words: `Short-term`, or `Mixed`. */
+const kindOf = (c: Closed) => (c.other ? 'Other' : KIND[c.kind]);
+
+/** A stock's sale of a day, its lots added up. */
+function SaleRow(props: { sale: Sale; opened: boolean; onToggle(): void; onOpen(): void }) {
+  const kinds = () => [...new Set(props.sale.lots.map(kindOf))];
+  const doubt = () => props.sale.lots.find((c) => c.doubt)?.doubt;
+  return (
+    <div class="gn-lot" onClick={() => props.onOpen()}>
+      <span class="name">
+        <button class="gn-tog" aria-expanded={props.opened} aria-label={`${props.sale.symbol}: ${tlf('{0} lots', props.sale.lots.length)}`} data-tip="Each lot this sale was matched to" onClick={(e) => (e.stopPropagation(), props.onToggle())}>
+          {props.opened ? '▾' : '▸'}
+        </button>
+        {props.sale.symbol}
+        <Show when={doubt()}>{(d) => <i class="hd-flag" role="img" aria-label={tl(DOUBT[d()])} data-tip={DOUBT[d()]}>!</i>}</Show>
+      </span>
+      <span class={`gn-kind ${kinds().length === 1 ? props.sale.lots[0]!.kind : ''}`} data-tip={kinds().length > 1 ? kinds().join(' + ') : undefined}>{kinds().length === 1 ? tl(kinds()[0]!) : tl('Mixed')}</span>
+      <span class="num r">{amount(props.sale.qty)}</span>
+      <span class="num r" data-tip="The average price paid for the shares sold">
+        {tlf('{0} lots', props.sale.lots.length)} · {fixed(props.sale.buyPrice, 2)}
+      </span>
+      <span class="num r">
+        {DATE(props.sale.sellDate)} · {fixed(props.sale.sellPrice, 2)}
+      </span>
+      <span class="num r" classList={{ bull: props.sale.gain > 0, bear: props.sale.gain < 0 }}>{rupees(props.sale.gain)}</span>
+    </div>
+  );
+}
+
+/** One lot sold; named where it is the whole sale. */
+function LotRow(props: { lot: Closed; name?: boolean; onOpen(): void }) {
+  return (
+    <div class="gn-lot" classList={{ 'gn-part': !props.name }} onClick={() => props.onOpen()}>
+      <span class="name">
+        {props.name ? props.lot.symbol : ''}
+        <Show when={props.lot.bonus}>
+          <em class="gn-mark" data-tip="Bonus shares: no cost, held from the day they came, as for tax">{tl('bonus')}</em>
+        </Show>
+        <Show when={props.lot.split}>
+          <em class="gn-mark" data-tip="Held through a split: shares and price are as they are after it">{tl('split')}</em>
+        </Show>
+        <Show when={props.lot.doubt}>{(d) => <i class="hd-flag" role="img" aria-label={tl(DOUBT[d()])} data-tip={DOUBT[d()]}>!</i>}</Show>
+      </span>
+      <span class={`gn-kind ${props.lot.kind}`}>{tl(kindOf(props.lot))}</span>
+      <span class="num r">{amount(props.lot.qty)}</span>
+      <span class="num r">
+        {DATE(props.lot.buyDate)} · {fixed(props.lot.buyPrice, 2)}
+      </span>
+      <span class="num r">
+        {DATE(props.lot.sellDate)} · {fixed(props.lot.sellPrice, 2)}
+      </span>
+      <span class="num r" classList={{ bull: props.lot.gain > 0, bear: props.lot.gain < 0 }}>{rupees(props.lot.gain)}</span>
+    </div>
+  );
+}
+
 /** The holdings file against what the tradebook leaves open, each difference with what usually explains it. */
 function Reconcile(props: { book: Book | null; holdings: Holding[]; note: string }) {
   const rows = createMemo(() => {
     const b = props.book;
     if (!b) return [];
-    const open = new Map([...b.open.values()].map((o) => [o.symbol, o.qty]));
+    const open = new Map([...b.open.values()].map((o) => [o.symbol, Number(o.qty.toFixed(2))]));
     const held = new Map(props.holdings.map((h) => [h.instrument.replace(/-(SM|ST|BE|BZ|EQ)$/, ''), h.qty]));
     const names = [...new Set([...open.keys(), ...held.keys()])].sort();
     return names.map((symbol) => {
@@ -547,7 +649,7 @@ function Reconcile(props: { book: Book | null; holdings: Holding[]; note: string
           : h > t
             ? t === 0
               ? `Not bought in the tradebook: an IPO allotment, a transfer in, or bought after ${DATE(b.last!)}`
-              : `More held than bought: bonus shares, a rights issue, units paid as a dividend, or bought after ${DATE(b.last!)}`
+              : `More held than bought: ${tradebookContext() ? '' : 'a split, bonus shares, '}a rights issue, units paid as a dividend, or bought after ${DATE(b.last!)}`
             : h === 0
               ? `Not in the holdings: sold or transferred after ${DATE(b.last!)}, a buyback, or renamed or merged`
               : `Fewer held than bought: sold after ${DATE(b.last!)}, a buyback or a consolidation`;
@@ -575,7 +677,7 @@ function Reconcile(props: { book: Book | null; holdings: Holding[]; note: string
               <span class="name">{r.symbol}</span>
               <span class="num r">{r.h}</span>
               <span class="num r">{r.t}</span>
-              <span class="num r" classList={{ bull: r.h > r.t, bear: r.h < r.t }}>{r.h === r.t ? '✓' : `${r.h > r.t ? '+' : ''}${r.h - r.t}`}</span>
+              <span class="num r" classList={{ bull: r.h > r.t, bear: r.h < r.t }}>{r.h === r.t ? '✓' : `${r.h > r.t ? '+' : ''}${Number((r.h - r.t).toFixed(2))}`}</span>
               <span class="dim rc-why">{r.why}</span>
             </div>
           )}
