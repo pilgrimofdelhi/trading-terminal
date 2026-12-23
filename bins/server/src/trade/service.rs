@@ -66,6 +66,24 @@ pub struct PlanItem {
     pub benched: bool,
 }
 
+/// One plan item as asked for. A page from before the bench sends no `benched`: what is saved for the stock stays.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanAsk {
+    pub market: String,
+    #[serde(default)]
+    pub mode: ItemMode,
+    #[serde(default)]
+    pub product: ItemProduct,
+    pub benched: Option<bool>,
+}
+
+impl From<PlanItem> for PlanAsk {
+    fn from(i: PlanItem) -> Self {
+        Self { market: i.market, mode: i.mode, product: i.product, benched: Some(i.benched) }
+    }
+}
+
 /// A day's plan, as kept in `plan/{YYYYMMDD}.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -475,6 +493,8 @@ pub struct Trade {
     refreshing: tokio::sync::Mutex<()>,
     /// The daily bars the shortlist is ranked on, apart from `inner`: ranking never keeps a tick waiting.
     strength: tokio::sync::Mutex<StrengthBars>,
+    /// Held while a plan is saved: one is read and written whole before the next.
+    planning: tokio::sync::Mutex<()>,
 }
 
 /// Daily bars kept for the strength ranking, all of days before `before`.
@@ -2724,9 +2744,12 @@ impl Trade {
         {
             let env = Env { hub: hub.as_deref(), clock: &clock, now: now() };
             inner.reconcile(&env);
+            // The plan is newer than the book when the server went down between the two: an entry left
+            // working in a stock benched meanwhile goes now.
+            inner.bench(&env);
             inner.book_costs();
         }
-        let me = Arc::new(Self { now, clock, hub, info, store, inner: Mutex::new(inner), refreshing: tokio::sync::Mutex::new(()), strength: tokio::sync::Mutex::default() });
+        let me = Arc::new(Self { now, clock, hub, info, store, inner: Mutex::new(inner), refreshing: tokio::sync::Mutex::new(()), strength: tokio::sync::Mutex::default(), planning: tokio::sync::Mutex::default() });
         me.sync_markets();
         {
             let mut inner = me.lock();
@@ -3046,7 +3069,10 @@ impl Trade {
         tokio::task::spawn_blocking(move || Store::read(&path).and_then(|b| serde_json::from_slice::<Plan>(&b).ok())).await.ok().flatten().unwrap_or(Plan { date: date.to_string(), items: Vec::new() })
     }
 
-    pub async fn put_plan(&self, date: IstDate, items: Vec<PlanItem>) -> Result<Plan, ApiError> {
+    pub async fn put_plan(&self, date: IstDate, items: Vec<impl Into<PlanAsk>>) -> Result<Plan, ApiError> {
+        let items: Vec<PlanAsk> = items.into_iter().map(Into::into).collect();
+        let turn = self.planning.lock().await;
+        let saved: HashMap<String, bool> = if items.iter().any(|i| i.benched.is_none()) { self.plan_of(date).await.items.into_iter().map(|i| (i.market, i.benched)).collect() } else { HashMap::new() };
         let mut seen = BTreeSet::new();
         let mut list = Vec::new();
         for i in items {
@@ -3056,7 +3082,8 @@ impl Trade {
                 return Err(ApiError::bad_request(format!("{m:?} is not an NSE stock (index:SYMBOL_NS)")));
             }
             if seen.insert(m.clone()) {
-                list.push(PlanItem { market: m, ..i });
+                let benched = i.benched.unwrap_or_else(|| saved.get(&m).copied().unwrap_or(false));
+                list.push(PlanItem { market: m, mode: i.mode, product: i.product, benched });
             }
         }
         if list.len() > MAX_ITEMS {
@@ -3076,6 +3103,7 @@ impl Trade {
                 inner.mark();
                 self.after(&mut inner);
             }
+            drop(turn);
             self.refresh_daily().await;
         } else {
             // Read back from its file, by the answer to this very request.
@@ -3161,25 +3189,32 @@ impl Trade {
         if kept.before != Some(before) {
             *kept = StrengthBars { before: Some(before), by: HashMap::new() };
         }
+        if kept.by.len() > 2 * MAX_ITEMS {
+            kept.by.retain(|m, _| markets.contains(m));
+        }
         let last_day = |b: &[Candle]| b.last().map(|c| IstDate::of_ms(c.open_time));
-        let due: Vec<String> = markets.iter().filter(|m| kept.by.get(*m).is_none_or(|(at, b)| now - at >= if last_day(b) == expected { STRENGTH_KEPT_MS } else { STRENGTH_RETRY_MS })).cloned().collect();
-        if !due.is_empty() {
-            let info = self.info.clone();
-            let read = tokio::task::spawn_blocking(move || {
-                due.into_iter()
-                    .map(|m| {
-                        let mut bars = info.daily(&m, before);
-                        bars.drain(..bars.len().saturating_sub(STRENGTH_BARS));
-                        (m, bars)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
-            if kept.by.len() > 2 * MAX_ITEMS {
-                kept.by.retain(|m, _| markets.contains(m));
+        let mut due: Vec<String> = markets.iter().filter(|m| kept.by.get(*m).is_none_or(|(at, b)| now - at >= if last_day(b) == expected { STRENGTH_KEPT_MS } else { STRENGTH_RETRY_MS })).cloned().collect();
+        // Twice at most: a day's file landing between two reads leaves some of the bars a day behind the rest,
+        // so those are read again at once. What still differs is ranked at one close (`strength::sessions_of`).
+        for _ in 0..2 {
+            if !due.is_empty() {
+                let info = self.info.clone();
+                let read = tokio::task::spawn_blocking(move || {
+                    due.into_iter()
+                        .map(|m| {
+                            let mut bars = info.daily(&m, before);
+                            bars.drain(..bars.len().saturating_sub(STRENGTH_BARS));
+                            (m, bars)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+                kept.by.extend(read.into_iter().map(|(m, b)| (m, (now, Arc::new(b)))));
             }
-            kept.by.extend(read.into_iter().map(|(m, b)| (m, (now, Arc::new(b)))));
+            let last = |m: &String| kept.by.get(m).and_then(|(_, b)| last_day(b));
+            let newest = markets.iter().filter_map(last).max();
+            due = markets.iter().filter(|m| last(m) < newest).cloned().collect();
         }
         let bars: Vec<Arc<Vec<Candle>>> = markets.iter().map(|m| kept.by.get(m).map(|k| k.1.clone()).unwrap_or_default()).collect();
         drop(kept);

@@ -168,9 +168,14 @@ impl Ranked {
     }
 }
 
+/// The latest sessions that may be passed over for one every stock has.
+const LATE: usize = 5;
+
 /// The last [`SESSIONS`] trading days of a list, oldest first, from its stocks' own days: a day counts when
-/// at least half of the stocks kept by then traded on it. The last is the close the list is ranked at, so one
-/// stock's early (or missing) bar does not set it.
+/// at least half of the stocks kept by then traded on it. The last is the one close the list is ranked at: a
+/// day that more than one in twenty of those that traded the session before have no bar of (its file still
+/// coming in) is left for the session before, where they do. A stock that has stopped trading so holds a short
+/// list back one session at most.
 pub fn sessions_of(stocks: &[Vec<i64>]) -> Vec<i64> {
     let mut on: BTreeMap<i64, usize> = BTreeMap::new();
     for d in stocks.iter().flatten() {
@@ -178,8 +183,18 @@ pub fn sessions_of(stocks: &[Vec<i64>]) -> Vec<i64> {
     }
     let mut starts: Vec<i64> = stocks.iter().filter_map(|d| d.first().copied()).collect();
     starts.sort_unstable();
-    let mut out: Vec<i64> = on.iter().rev().filter(|(d, n)| **n * 2 >= starts.partition_point(|s| s <= d)).map(|(d, _)| *d).take(SESSIONS).collect();
+    let mut out: Vec<i64> = on.iter().rev().filter(|(d, n)| **n * 2 >= starts.partition_point(|s| s <= d)).map(|(d, _)| *d).take(SESSIONS + LATE).collect();
     out.reverse();
+    for _ in 0..LATE {
+        let [.., before, last] = out[..] else { break };
+        let traded = stocks.iter().filter(|d| d.contains(&before));
+        let (n, both) = traded.fold((0, 0), |(n, both), d| (n + 1, both + d.contains(&last) as usize));
+        if both * 20 >= n * 19 {
+            break;
+        }
+        out.pop();
+    }
+    out.drain(..out.len().saturating_sub(SESSIONS));
     out
 }
 
@@ -330,12 +345,20 @@ mod tests {
     fn the_trading_days_are_what_most_of_the_list_traded() {
         let full: Vec<i64> = (0..100).collect();
         let but = |gone: &[i64]| full.iter().copied().filter(|d| !gone.contains(d)).collect::<Vec<_>>();
-        // One stock has a bar of day 100 already and one lacks day 99: neither sets the close.
+        // One stock has a bar of day 100 already: it does not set the close.
         let mut early = full.clone();
         early.push(100);
-        let s = sessions_of(&[full.clone(), but(&[99]), early, but(&[50])]);
+        let s = sessions_of(&[full.clone(), full.clone(), early, but(&[50])]);
         assert_eq!((s.len(), s.last(), s.first()), (SESSIONS, Some(&99), Some(&36)));
         assert!(s.contains(&50));
+        // Day 99 in for three of four: all four are ranked at 98.
+        let s = sessions_of(&[full.clone(), but(&[99]), full.clone(), full.clone()]);
+        assert_eq!((s.len(), s.last()), (SESSIONS, Some(&98)));
+        // One stopped trading days ago, or one in twenty lacks the day: the rest are not held back.
+        assert_eq!(sessions_of(&[full.clone(), but(&[98, 99]), full.clone()]).last(), Some(&99));
+        let mut twenty = vec![full.clone(); 19];
+        twenty.push(but(&[99]));
+        assert_eq!(sessions_of(&twenty).last(), Some(&99));
         // Stocks listed lately do not take the older days away.
         let young: Vec<i64> = (90..100).collect();
         assert_eq!(sessions_of(&[full.clone(), young.clone(), young.clone(), young]).len(), SESSIONS);

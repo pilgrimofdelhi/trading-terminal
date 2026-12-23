@@ -689,20 +689,34 @@ on the list differs. All of them are pairs of the matrix.
 
 **The comparison** (`crates/edgelab/src/strongest.rs`), above the matrix, reads only
 the days whose list had more than N ranked names: on the rest the three are the
-same trades. It shows trades, expectancy, win rate, profit factor and drawdown (of
-realised P&L) for each, and tests one number a pair: the strongest's expectancy
-less the weakest's, whole days resampled with both books' trades together. All
-pairs together, each compared only with itself, give the run's one line. Every
-judged comparison joins the matrix's family, so Holm's correction (§13) counts it
-with the pairs.
+same trades. It shows trades, expectancy, win rate, profit factor, net ₹ and
+drawdown (of realised P&L) for each, and tests two numbers a pair: the strongest's
+expectancy less the *weakest's* (does strength order the trades?) and less the
+*whole list's* (is it worth pruning for? the whole list is what he would trade
+otherwise). Both gaps of every judged comparison join the matrix's family, so
+Holm's correction (§13) counts them with the pairs.
+
+- **Noise.** The run's sessions are resampled with all three books' trades of a
+  session together, so the gaps are paired by day. A trade held for days overlaps
+  the next, so sessions are drawn in blocks of consecutive ones (a circular block
+  bootstrap) as long as nine in ten of the trades were held: one session for
+  intraday entries, about a week for the dip. This is for these comparisons; the
+  matrix's own cells keep §4's plain days.
+- **All pairs together** give the run's one line. Each is compared only with
+  itself, and a stock entered on one day under several screens or exits counts as
+  one entry shared among them, not several.
 
 | The line says | When |
 |---|---|
-| Too thin | under 20 such days, or under `minTrades` trades on either side (or no list ever longer than N) |
+| Too thin | on any side under `minTrades` entries, or entries on under 20 different days (ten blocks' worth when trades are held longer); or no list ever longer than N |
 | No help | the strongest did no better than the weakest |
-| Did not hold | better overall, not in the held-out latest part |
-| Not proven | not through the correction; or under 15 held-out trades a side; or the whole list is not between the two, as it would be if strength were the reason |
-| Strength helps | all of it holds. If the strongest still lost money after costs it says so: less bad is not good |
+| Did not hold | better than the weakest overall, not in the held-out latest part |
+| Not proven | the lead on the weakest is not through the correction; or under 15 held-out entries, or 10 days with one, a side; or the whole list did no better than the weakest |
+| In order, not better | the lead on the weakest stands, the one on the whole list does not (correction or held-out part): nothing gained by pruning is shown |
+| Strength helps | both stand, in the held-out part too. If the strongest still lost money after costs it says so |
+
+Whenever the strongest made less ₹ in total than the whole list, on fewer trades,
+the line says that too.
 
 **Reading it.** Each screen, entry and exit added is another test and raises the
 bar for all: pick one or two screens and one exit. A list between N and 2N names

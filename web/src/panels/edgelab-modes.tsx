@@ -36,6 +36,7 @@ import {
   type ScreenInfo,
   type Setups,
   SLIP_MULTS,
+  type StrengthGap,
   type StrengthReport,
   type StrengthSide,
   STRENGTH_WORD,
@@ -138,7 +139,7 @@ export function ShortlistForm(props: { setups: Setups | null; choice: ShortlistC
           <StressFields value={c().stress} onChange={(stress) => set({ stress })} />
         </div>
         <div class="el-row">
-          <label class="el-check" data-tip="Tests the Trade Plan's Keep strongest, by the same score: each screen's list also runs as its strongest names and as its weakest, ranked at the close before. If strength matters the strongest do best and the weakest worst">
+          <label class="el-check" data-tip="Tests the Trade Plan's Keep strongest, by the same score: each screen's list also runs as its strongest names and as its weakest, ranked at the close before. If strength matters the strongest do best and the weakest worst; to be worth using, the strongest must also beat the whole list">
             <input type="checkbox" checked={c().strongest !== null} onChange={(e) => set({ strongest: e.currentTarget.checked ? 30 : null })} /> Also test the strongest and weakest
           </label>
           <Show when={c().strongest !== null}>
@@ -352,12 +353,14 @@ const SIDES: { key: 'strongest' | 'whole' | 'weakest'; label: (n: number) => str
 export function StrengthView(props: { s: StrengthReport; m: Matrix; onPick: (pair: string) => void }) {
   const tone = (kind: string) => VERDICT_TONE[kind] ?? '';
   const cell = (row: number, col: number) => props.m.cells.find((c) => c.row === row && c.col === col)?.pair;
+  const gap = (g: StrengthGap) => `${rTxt(g.diffR)}${g.ci90 ? ` (90% ${rTxt(g.ci90[0])}…${rTxt(g.ci90[1])})` : ''}${g.oosDiffR == null ? '' : `, latest part ${rTxt(g.oosDiffR)}`}`;
   const figures = (x: StrengthSide) => (
     <>
       <td>{x.trades}</td>
       <td class={toneOf(x.expectancyR)}>{rTxt(x.expectancyR)}</td>
       <td>{pctTxt(x.winRate, 0)}</td>
       <td>{x.trades ? pfTxt(x.profitFactor) : '–'}</td>
+      <td class={toneOf(x.net)}>{rsTxt(x.net)}</td>
       <td class={x.maxDdR > 0 ? 'neg' : ''}>{`${rTxt(-x.maxDdR, 1)} · ${pctTxt(-x.maxDdPct)}`}</td>
     </>
   );
@@ -376,6 +379,7 @@ export function StrengthView(props: { s: StrengthReport; m: Matrix; onPick: (pai
                 <th data-tip="Mean net R a trade, after every cost">Expectancy</th>
                 <th>Win</th>
                 <th data-tip="Net wins ÷ net losses">PF</th>
+                <th data-tip="Net ₹ in all, after every cost: fewer trades can earn less even when each is better">Net</th>
                 <th data-tip="The deepest fall of realised P&L from a peak, in R and percent">Drawdown</th>
               </tr>
             </thead>
@@ -384,13 +388,11 @@ export function StrengthView(props: { s: StrengthReport; m: Matrix; onPick: (pai
                 {(p) => (
                   <>
                     <tr class="el-mxg">
-                      <td colSpan={6} data-tip={p.verdict.text}>
+                      <td colSpan={7} data-tip={p.verdict.text}>
                         {props.m.rows[p.row]?.name} × {props.m.cols[p.col]?.label} · {p.days} of {p.listDays} days · <b class={tone(p.verdict.kind)}>{STRENGTH_WORD[p.verdict.kind] ?? p.verdict.kind}</b>
                         <Show when={p.strongest.trades && p.weakest.trades}>
                           {' '}
-                          · gap {rTxt(p.diffR)}
-                          {p.ci90 ? ` (90% ${rTxt(p.ci90[0])}…${rTxt(p.ci90[1])})` : ''}
-                          {p.oosDiffR == null ? '' : `, latest part ${rTxt(p.oosDiffR)}`}
+                          · the strongest against the whole list {gap(p.vsWhole)} · against the weakest {gap(p.vsWeakest)}
                         </Show>
                       </td>
                     </tr>

@@ -537,7 +537,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
             {(d) => (
               <span class="dim tp-small">
                 Strength at the close of {closeDay(d())}
-                {strength()!.expected && strength()!.expected! > d() ? `; ${closeDay(strength()!.expected!)}'s is not in yet` : ''}
+                {strength()!.expected && strength()!.expected! > d() ? `; ${closeDay(strength()!.expected!)}'s is not in for all of them yet` : ''}
               </span>
             )}
           </Show>
