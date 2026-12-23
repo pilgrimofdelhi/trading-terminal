@@ -148,8 +148,21 @@ fn the_answers_whole() {
     let less = stop["pct"].as_f64().unwrap() - of("net", 3)["pct"].as_f64().unwrap();
     assert!(less > 1.6 && less < 1.9, "{less}");
     assert_eq!(v["net"]["rules"][2]["verdict"], "few");
+    // The same buy built up five ways: 200 sessions on, old enough for six months and not for twelve.
+    let build = &v["build"]["readings"];
+    let of = |r: usize, k: &str| build[r][k].as_u64();
+    assert_eq!([of(0, "n"), of(1, "n"), of(1, "young"), of(2, "young")], [Some(0), Some(1), Some(0), Some(1)]);
+    let once = &build[1]["plans"][0];
+    assert_eq!((once["id"].as_str(), build[1]["plans"][1]["verdict"].as_str()), (Some("once"), Some("few")));
+    // 40% down on all of it, and the charges of one buy.
+    let ret = once["ret"].as_f64().unwrap();
+    assert!((-40.2..-40.1).contains(&ret), "{ret}");
+    // Fewer rupees lost by the plan that skips days under its average.
+    assert!(build[1]["plans"][4]["ret"].as_f64().unwrap() > ret);
     let s = weekly(&m);
     assert_eq!((s.stocks, s.short, s.verdict), (1, true, "few"));
+    let s = trends(&m);
+    assert_eq!((s.stocks, s.starts, s.readings[0].verdict), (1, 0, "few"));
 }
 
 #[tokio::test]
@@ -170,14 +183,14 @@ async fn both_are_the_owner_s_alone_private_and_kept() {
     let book = Tradebook::new(&d);
     book.add(vec![t("AAA", AAA, 0, true, 10.0, 100.0)]).unwrap();
     let m = Arc::new(made(&[("AAA", bars([100.0; 300]), vec![])]));
-    let app: Router = Router::new().nest("/api", router(ExitsApi { book: book.clone(), prices: m.clone(), auth, kept: Default::default(), weekly: Default::default() }));
+    let app: Router = Router::new().nest("/api", router(ExitsApi { book: book.clone(), prices: m.clone(), auth, kept: Default::default(), weekly: Default::default(), trends: Default::default() }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/tradebook/exits", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let ask = |path: &str, who: &'static str| http.get(format!("{base}{path}")).header("x-who", who).send();
     let asked = || m.asked.load(Ordering::SeqCst);
-    for path in ["", "/rsi"] {
+    for path in ["", "/rsi", "/trends"] {
         assert_eq!(ask(path, "").await.unwrap().status().as_u16(), 401);
         assert_eq!(ask(path, "other").await.unwrap().status().as_u16(), 403);
         assert_eq!(asked(), 0, "nothing worked out for anyone else");
@@ -188,6 +201,8 @@ async fn both_are_the_owner_s_alone_private_and_kept() {
     assert_eq!((ask("", "owner").await.unwrap().text().await.unwrap() == first, asked()), (true, 1), "the same answer, not worked out again");
     let week = ask("/rsi", "owner").await.unwrap().text().await.unwrap();
     assert!(week.contains("\"stocks\":1") && ask("/rsi", "owner").await.unwrap().text().await.unwrap() == week);
+    let trend = ask("/trends", "owner").await.unwrap().text().await.unwrap();
+    assert!(trend.contains("\"stocks\":1") && trend.contains("\"build\"") && ask("/trends", "owner").await.unwrap().text().await.unwrap() == trend);
     // A new trade: his own again. New days: again.
     book.add(vec![t("AAA", AAA, 9, false, 10.0, 110.0)]).unwrap();
     assert!(ask("", "owner").await.unwrap().text().await.unwrap().contains("\"open\":0"));
@@ -253,5 +268,8 @@ fn time_the_market_from_its_files() {
     let started = std::time::Instant::now();
     let s = weekly(&files);
     println!("2,300 stocks x 2,000 days from their files: {:?}; {} second times", started.elapsed(), s.groups["second"][0].n);
+    let started = std::time::Instant::now();
+    let s = trends(&files);
+    println!("uptrends of the same: {:?}; {} starts", started.elapsed(), s.starts);
     std::fs::remove_dir_all(d).unwrap();
 }

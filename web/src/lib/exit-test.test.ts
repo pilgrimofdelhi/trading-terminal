@@ -3,7 +3,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { MOCK_EXITS, MOCK_WEEKLY_RSI } from '../../scripts/mock-exits.mjs';
 import { exitFindings, type Exits, readExits, readStudy, type Report, type Results, RSI_VERDICT, rsiFindings, type RsiStudy, RULES, VERDICT } from './exit-test.ts';
 
-const X = MOCK_EXITS as Exits;
+const X = MOCK_EXITS as unknown as Exits;
 const S = MOCK_WEEKLY_RSI as RsiStudy;
 const said = (f: { text: string; values: (string | number)[] }[]) => f.map((x) => x.text.replace(/\{(\d)\}/g, (_, i) => String(x.values[Number(i)])));
 const judged = (verdict: Report['verdict'], more: Partial<Results> = {}): Results => ({ ...X.net, rules: X.net.rules.map((r) => (r.id === 'yours' ? r : { ...r, verdict })), ...more });

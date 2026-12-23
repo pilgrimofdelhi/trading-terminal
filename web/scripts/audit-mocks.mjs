@@ -5,7 +5,7 @@
  * make is answered here; anything not listed gets a 404 `{error}`, which shows
  * the panel's own error or empty state (worth auditing too).
  */
-import { MOCK_EXITS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
+import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 
 const DAY = 86_400_000;
@@ -421,6 +421,8 @@ export function answer(path, q) {
       return MOCK_EXITS;
     case '/api/tradebook/exits/rsi':
       return MOCK_WEEKLY_RSI;
+    case '/api/tradebook/exits/trends':
+      return MOCK_TRENDS;
     case '/api/isins':
       return { nse: Object.fromEntries(STOCKS.map(([s], i) => [s === 'KAYNES' ? 'INE000K01010' : `INE${String(100000 + i)}A01011`, `${s}_NS`])), bse: {} };
     case '/api/journal/fills':

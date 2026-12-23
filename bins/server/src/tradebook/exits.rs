@@ -5,6 +5,9 @@
 //! - `GET /api/tradebook/exits/rsi`: what followed a weekly RSI of 80 the first,
 //!   second and third time, on every stock listed on NSE (crates/edgelab
 //!   `rsi_weeks`).
+//! - `GET /api/tradebook/exits/trends`: how long uptrends lasted on the same
+//!   stocks (`uptrends`), and ways to build a position begun on each. The same
+//!   ways on the owner's own first buys are in the first answer (`building`).
 //!
 //! **A position** is web lib/trade-analytics' `roundsOf`'s, the whole of it: from
 //! nothing held to nothing held, or to today, one with a part sold not cut in
@@ -16,8 +19,8 @@
 //! trades stays in, at its last close: without them the worst would be missing.
 //!
 //! The owner's alone, `private, no-store`, never in a log. The first is kept
-//! until the tradebook or the stocks' days change, the second until the days do;
-//! one of each is worked out at a time, off the async threads, the second on a
+//! until the tradebook or the stocks' days change, the others until the days do;
+//! one of each is worked out at a time, off the async threads, the others on a
 //! few threads of the lowest priority.
 
 use std::collections::BTreeMap;
@@ -34,7 +37,8 @@ use serde::Serialize;
 use serde_json::json;
 use tradoor_edgelab::data::{day_str, parse_day, DayBar};
 use tradoor_edgelab::exits::{self, Lot, Position, Results, Sale, RULES, SLIPPAGE_PCT};
-use tradoor_edgelab::rsi_weeks::{self, Market, Part, Study};
+use tradoor_edgelab::rsi_weeks::{self, Market, Study};
+use tradoor_edgelab::{building, uptrends};
 use tradoor_engine::charges::ChargesModel;
 use tradoor_screens::Bar;
 
@@ -241,6 +245,15 @@ pub fn replay(book: &Book, prices: &dyn Prices) -> serde_json::Value {
     let positions: Vec<&Position> = found.positions.iter().filter(|p| exits::outcomes(p, &index, false).is_some()).collect();
     let entries: Vec<i64> = positions.iter().map(|p| p.lots[0].day).collect();
     let results = |charged: bool| -> Results { exits::report(&entries, positions.iter().filter_map(|p| exits::outcomes(p, &index, charged)).collect()) };
+    let market = Market::new(prices.index().iter().map(day_bar).collect());
+    let cases: Vec<building::Case> = positions
+        .iter()
+        .filter_map(|p| {
+            let from = p.bars.partition_point(|b| b.day < p.lots[0].day);
+            let day = p.bars.get(from)?.day;
+            Some(building::case(&p.bars, from, p.lots[0].price, building::HORIZONS.map(|n| market.after_sessions(day, n).map(|e| e.0)), &p.charges))
+        })
+        .collect();
     let left = Left { none: found.left.none + found.positions.len() - positions.len(), ..found.left };
     json!({
         "asOf": nifty.last().map(|n| day_str(n.0)),
@@ -254,16 +267,30 @@ pub fn replay(book: &Book, prices: &dyn Prices) -> serde_json::Value {
         "net": results(true),
         // Before charges: what the export without amounts holds, as some of them are a fixed sum a sale.
         "gross": results(false),
+        // The same planned money in each: nothing of his sizes in it.
+        "build": building::report(&cases),
     })
 }
 
-/// The second answer (blocking): the listed stocks read a few at a time, each let go once read.
+/// The second answer (blocking).
 pub fn weekly(prices: &dyn Prices) -> Study {
     let market = Market::new(prices.index().iter().map(day_bar).collect());
+    rsi_weeks::study(every(prices, |symbol, bars| rsi_weeks::read(symbol, bars, &market)), &market)
+}
+
+/// The third (blocking).
+pub fn trends(prices: &dyn Prices) -> uptrends::Study {
+    let market = Market::new(prices.index().iter().map(day_bar).collect());
+    let model = zerodha(prices.charges());
+    uptrends::study(every(prices, |_, bars| uptrends::read(bars, &market, &model)))
+}
+
+/// What `read` makes of each listed stock, in the list's order: read a few at a time, each let go once read.
+fn every<T: Send>(prices: &dyn Prices, read: impl Fn(&str, &[DayBar]) -> T + Sync) -> Vec<T> {
     let stocks = prices.universe();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).clamp(1, THREADS);
-    let mut parts: Vec<(usize, Part)> = std::thread::scope(|scope| {
+    let mut parts: Vec<(usize, T)> = std::thread::scope(|scope| {
         let work = || {
             crate::edgelab::lower_priority();
             let mut mine = Vec::new();
@@ -271,7 +298,7 @@ pub fn weekly(prices: &dyn Prices) -> Study {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(symbol) = stocks.get(i) else { return mine };
                 let bars: Vec<DayBar> = prices.bars(symbol).iter().map(day_bar).collect();
-                mine.push((i, rsi_weeks::read(symbol, &bars, &market)));
+                mine.push((i, read(symbol, &bars)));
             }
         };
         let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
@@ -279,7 +306,7 @@ pub fn weekly(prices: &dyn Prices) -> Study {
     });
     // In the list's order, whichever thread read it: the same answer each time.
     parts.sort_by_key(|p| p.0);
-    rsi_weeks::study(parts.into_iter().map(|p| p.1).collect(), &market)
+    parts.into_iter().map(|p| p.1).collect()
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -291,13 +318,14 @@ pub struct ExitsApi {
     pub book: Arc<Tradebook>,
     pub prices: Arc<dyn Prices>,
     pub auth: Auth,
-    /// The answers kept: for the book and the days, and for the days.
+    /// The answers kept: for the book and the days, and two for the days.
     pub kept: Kept<(Arc<Book>, u64)>,
     pub weekly: Kept<u64>,
+    pub trends: Kept<u64>,
 }
 
 pub fn router<S>(api: ExitsApi) -> Router<S> {
-    Router::new().route("/tradebook/exits", get(own)).route("/tradebook/exits/rsi", get(rsi)).with_state(api)
+    Router::new().route("/tradebook/exits", get(own)).route("/tradebook/exits/rsi", get(rsi)).route("/tradebook/exits/trends", get(uptrend)).with_state(api)
 }
 
 async fn owner(api: &ExitsApi, headers: HeaderMap) -> ApiResult<()> {
@@ -336,23 +364,34 @@ async fn own(State(api): State<ExitsApi>, headers: HeaderMap) -> ApiResult<Respo
     .await
 }
 
-async fn rsi(State(api): State<ExitsApi>, headers: HeaderMap) -> ApiResult<Response> {
+/// One of the two answers on every stock, kept for the days.
+async fn market<T: Serialize + 'static>(api: ExitsApi, headers: HeaderMap, kept: Kept<u64>, name: &'static str, work: fn(&dyn Prices) -> T) -> ApiResult<Response> {
     owner(&api, headers).await?;
     let (prices, now) = (api.prices.clone(), api.prices.clone());
     answer(
-        &api.weekly,
+        &kept,
         move |was: Option<&u64>| {
             let key = now.generation();
             Ok((was != Some(&key)).then_some(key))
         },
         move |_| {
             let started = std::time::Instant::now();
-            let study = weekly(prices.as_ref());
-            tracing::info!(stocks = study.stocks, ms = started.elapsed().as_millis() as u64, "weekly RSI worked out");
+            let study = work(prices.as_ref());
+            tracing::info!(name, ms = started.elapsed().as_millis() as u64, "every stock read");
             serde_json::to_vec(&study).map_err(|e| e.to_string())
         },
     )
     .await
+}
+
+async fn rsi(State(api): State<ExitsApi>, headers: HeaderMap) -> ApiResult<Response> {
+    let kept = api.weekly.clone();
+    market(api, headers, kept, "weekly RSI", weekly).await
+}
+
+async fn uptrend(State(api): State<ExitsApi>, headers: HeaderMap) -> ApiResult<Response> {
+    let kept = api.trends.clone();
+    market(api, headers, kept, "uptrends", trends).await
 }
 
 #[cfg(test)]

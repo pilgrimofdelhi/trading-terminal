@@ -56,7 +56,7 @@ const SESSIONS: usize = 5;
 pub const MIN_VALUE: f64 = 1e8;
 pub const MIN_PRICE: f64 = 50.0;
 /// A close stands in for a day it is missing for no longer than this, calendar days.
-const FRESH: i64 = 10;
+pub(crate) const FRESH: i64 = 10;
 /// Strong stocks a week needs to be compared with.
 const PEERS: usize = 5;
 /// What a test needs: events, the weeks they fell in, and separate stretches as long as the span.
@@ -189,6 +189,13 @@ impl Market {
         self.bars.last().map(|b| b.day)
     }
 
+    /// The market's day `n` sessions on, `day`'s own the first of them, and NIFTY's change from that open to its close, percent; none before it is reached.
+    pub fn after_sessions(&self, day: Day, n: usize) -> Option<(Day, f64)> {
+        let s = self.bars.partition_point(|b| b.day < day);
+        let end = self.bars.get(s + n - 1)?;
+        Some((end.day, (end.close / self.bars[s].open - 1.0) * 100.0))
+    }
+
     /// From the open after bar `i`, over each span the market has reached; none with no open for days.
     fn after(&self, bars: &[DayBar], i: usize) -> [Option<After>; 4] {
         let Some(entry) = bars.get(i + 1).filter(|b| b.day - bars[i].day <= FRESH && b.open > 0.0) else { return [None; 4] };
@@ -206,7 +213,7 @@ impl Market {
 }
 
 /// Liquid enough at bar `i`'s close.
-fn liquid(bars: &[DayBar], i: usize) -> bool {
+pub(crate) fn liquid(bars: &[DayBar], i: usize) -> bool {
     i + 1 >= 20 && bars[i].close >= MIN_PRICE && bars[i + 1 - 20..=i].iter().map(|b| b.close * b.volume).sum::<f64>() / 20.0 >= MIN_VALUE
 }
 

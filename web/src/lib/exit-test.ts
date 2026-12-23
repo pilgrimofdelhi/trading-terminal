@@ -6,6 +6,7 @@
  * when first looked at (lib/exit-test-store). Here: their shapes, and the words the
  * page and the export share, as sentences with values for lib/i18n `tlf`. Pure.
  */
+import type { Built } from './exit-trends';
 import { type Finding, signedPct } from './trade-analytics';
 
 // ---------------------------------------------------------------- shapes
@@ -97,6 +98,8 @@ export interface Exits {
   net: Results;
   /** Before charges: for the export without amounts. */
   gross: Results;
+  /** Ways to build a position on his first buys; a server from before it has none. */
+  build?: Built;
 }
 
 export interface GroupFigures {
