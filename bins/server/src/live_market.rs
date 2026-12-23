@@ -1,9 +1,11 @@
 //! The market read live from Dhan while it trades: breadth, screens, sectors, stock
 //! health and the regime of the day so far, for the owner's own page alone.
 //!
-//! **When.** Only while a page asks (`live=1` within the last `DEMAND_MS`, three
-//! minutes), one reading a minute for NSE's stocks, one every two and a half for
-//! BSE's, never two at once: one task takes them in turn. The first comes
+//! **When.** NSE's stocks all through the session: one reading a minute while a page asks
+//! (`live=1` within the last `DEMAND_MS`, three minutes), else one every two and a half, so a
+//! page opened, or come back to, has today at once (owner, 2026-12-23: it showed yesterday
+//! until refreshed). BSE's only while a page asks, every two and a half. Never two at once:
+//! one task takes them in turn. The first comes
 //! `SETTLE_MS` (three minutes) after the open: earlier, half the smaller stocks have
 //! not traded and the opening auction's prices are most of what there is. One more
 //! is taken a minute after the close, and stands until the day's end-of-day build
@@ -21,7 +23,7 @@
 //! most: two seconds. Today that is dhan_eod.rs alone; orders, tickets and the live
 //! prices do not use it. NSE's take is three or four requests a minute of the thirty.
 //! A refusal (429, the token, the network) is asked again after one, two, four… up to
-//! fifteen minutes; a refused token at once when a new one is set.
+//! five minutes, fifteen for the token; a refused token at once when a new one is set.
 //!
 //! **Who.** Nothing is written, and nothing but these answers reads it: the trades'
 //! regime sizing, Top Picks' live planner, setup quality, the exports and Edge Lab
@@ -55,6 +57,8 @@ const DEMAND_MS: i64 = 3 * MINUTE;
 /// Between readings: NSE's stocks, and BSE's (under `FRESH_MS`, the taking of it included).
 const NSE_EVERY_MS: i64 = MINUTE;
 const BSE_EVERY_MS: i64 = 150_000;
+/// NSE's with no page asking: still never older than `FRESH_MS`.
+const NSE_IDLE_EVERY_MS: i64 = 150_000;
 /// The oldest reading shown while the session is open.
 const FRESH_MS: i64 = 3 * MINUTE;
 /// The first reading after the open, and the last after the close.
@@ -62,7 +66,9 @@ const SETTLE_MS: i64 = 3 * MINUTE;
 const CLOSE_SETTLE_MS: i64 = MINUTE;
 /// After a failure: doubled each time in a row, to the most.
 const RETRY_MS: i64 = MINUTE;
-const RETRY_MAX_MS: i64 = 15 * MINUTE;
+const RETRY_MAX_MS: i64 = 5 * MINUTE;
+/// The most after a refused token: a new one is taken up at once.
+const REFUSED_MAX_MS: i64 = 15 * MINUTE;
 /// With too few stocks traded: soon again early in the session, seldom later (a holiday no calendar knew).
 const THIN_FOR_MS: i64 = 30 * MINUTE;
 const THIN_RETRY_MS: i64 = 5 * MINUTE;
@@ -194,7 +200,12 @@ impl LiveMarket {
         self.clock.next_open(now - SETTLE_MS).map_or(Plan::Never, |o| Plan::At(o + SETTLE_MS))
     }
 
-    /// When `m` is read next, were a page asking.
+    /// Read whether or not a page asks.
+    fn always(m: &Market) -> bool {
+        m.book.exchange() == Exch::Nse
+    }
+
+    /// When `m` is read next: BSE's, were a page asking.
     fn plan(&self, m: &Market, now: i64) -> Plan {
         let date = IstDate::of_ms(now);
         let (Some(open), Some(close)) = (self.clock.session_open_ms(date), self.clock.session_close_ms(date)) else { return self.next_session(now) };
@@ -211,7 +222,8 @@ impl LiveMarket {
         let retry_at = if renewed { 0 } else { inner.retry_at };
         let last = inner.reading.as_ref().filter(|r| r.day == date.0).map(|r| r.at);
         let at = if now < close {
-            last.map_or(first, |l| l + m.every)
+            let idle = Self::always(m) && inner.asked.is_none_or(|a| now - a > DEMAND_MS);
+            last.map_or(first, |l| l + if idle { NSE_IDLE_EVERY_MS } else { m.every })
         } else {
             let end = close + CLOSE_SETTLE_MS;
             if last.is_some_and(|l| l >= end) {
@@ -229,8 +241,8 @@ impl LiveMarket {
             for m in &self.markets {
                 let now = (self.now)();
                 let asked = m.lock().asked;
-                if asked.is_none_or(|a| now - a > DEMAND_MS) {
-                    if m.book.exchange() == Exch::Bse && asked.is_some_and(|a| now - a > BSE_IDLE_MS) {
+                if !Self::always(m) && asked.is_none_or(|a| now - a > DEMAND_MS) {
+                    if asked.is_some_and(|a| now - a > BSE_IDLE_MS) {
                         m.book.drop_live_base();
                         m.lock().asked = None;
                     }
@@ -269,7 +281,7 @@ impl LiveMarket {
                 if inner.trouble.as_ref().is_none_or(|t| t.state != state) {
                     tracing::warn!(exchange = ?m.book.exchange(), state, error, "the market could not be read live: the end of day's figures stand");
                 }
-                let backoff = (RETRY_MS << inner.fails.min(4)).min(RETRY_MAX_MS);
+                let backoff = (RETRY_MS << inner.fails.min(4)).min(if state == "token-refused" { REFUSED_MAX_MS } else { RETRY_MAX_MS });
                 inner.fails = if state == "no-session" { 0 } else { inner.fails + 1 };
                 inner.retry_at = now + wait.unwrap_or(0).max(if state == "no-session" { 0 } else { backoff });
                 inner.trouble = Some(Trouble { day, state, message, token: self.source.token() });
@@ -394,9 +406,9 @@ impl LiveMarket {
         let now = (self.now)();
         let shown = self.current(m, now).map(|r| r.at);
         let asked = m.lock().asked.is_some_and(|a| now - a <= DEMAND_MS);
-        // In a session none comes unless a page asks.
+        // In a session none of BSE's comes unless a page asks.
         let next = match self.plan(m, now) {
-            _ if !asked && self.is_open(now) => None,
+            _ if !asked && !Self::always(m) && self.is_open(now) => None,
             Plan::Take(_) => Some(now),
             Plan::At(at) => Some(at),
             Plan::Never => None,

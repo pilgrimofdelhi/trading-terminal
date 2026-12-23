@@ -7,7 +7,8 @@ use tradoor_core::num::Within;
 ///
 /// A bar is one column wide unless a warp says otherwise: a TPO chart stands its
 /// profiles side by side at their own widths, so a day of bars may take only the
-/// columns its widest row needs. Spacing and offsets are in columns; positions
+/// columns its widest row needs, and volume candles stand side by side as wide
+/// as their volume. Spacing and offsets are in columns; positions
 /// stay in bars, so whatever is pinned to a time stays on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimeScale {
@@ -77,6 +78,26 @@ impl TimeScale {
 
     fn total_columns(&self) -> f64 {
         self.edge_column(self.bars as f64) - self.edge_column(0.0)
+    }
+
+    /// Columns free right of the newest bar's own right side; below zero, some of it or more is off the plot.
+    /// `right_offset` where no bar is wider than another.
+    pub fn room(&self) -> f64 {
+        self.right_column() + 1.0 - self.edge_column(self.bars as f64)
+    }
+
+    pub fn set_room(&mut self, room: f64) {
+        self.right_offset = self.edge_column(self.bars as f64) + room - 1.0 - self.column(self.bars as f64 - 1.0);
+    }
+
+    /// The plot's right edge at a logical position.
+    pub fn end_at(&mut self, logical: f64) {
+        self.right_offset = self.column(logical) - 0.5 - self.column(self.bars as f64 - 1.0);
+    }
+
+    /// How wide bar `i` is, in pixels.
+    pub fn slot(&self, i: usize) -> f64 {
+        (self.edge_column(i as f64 + 1.0) - self.edge_column(i as f64)) * self.bar_spacing
     }
 
     /// The x of a column's centre, columns counted as `column` counts them.
@@ -160,7 +181,7 @@ impl TimeScale {
         let n = self.bars as f64;
         let columns = self.edge_column(n) - self.edge_column(n - count.max(1.0));
         self.bar_spacing = (self.width / (columns.max(1.0) + margin)).within(self.min_spacing, self.max_spacing());
-        self.right_offset = margin;
+        self.set_room(margin);
         self.clamp();
     }
 
@@ -172,7 +193,7 @@ impl TimeScale {
         let right = self.logical(self.width);
         self.warp = warp;
         if self.width > 0.0 && self.bar_spacing > 0.0 && right.is_finite() {
-            self.right_offset = self.column(right) - 0.5 - self.column(self.bars as f64 - 1.0);
+            self.end_at(right);
             self.clamp();
         }
     }

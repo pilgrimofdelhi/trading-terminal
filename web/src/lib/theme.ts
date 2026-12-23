@@ -97,7 +97,18 @@ export function candleStyles(theme: Record<string, string | undefined>): string 
  * bar of typical volume as wide as a plain candle) and how hard (`volExag`, %: 100 as is, 200 the heavy bars
  * wider and the quiet ones thinner still). VOLUME_REFS are the choices offered.
  */
-export const VOLUME_CANDLES = { ref: 'volRef', size: 'volSize', exag: 'volExag' } as const;
+export const VOLUME_CANDLES = { ref: 'volRef', size: 'volSize', exag: 'volExag', overlap: 'volOverlap' } as const;
+/** How volume candles stand (owner, 2026-12-23): `0` side by side, each taking the room its volume asks for, as
+ *  Zerodha's; `1` evenly spaced, a heavy one over its neighbours. */
+export const VOLUME_SPACING = [
+  { value: '0', label: 'Side by side', tip: 'Heavy bars take more room, quiet ones less: none covers another. Volume columns stand under their candles' },
+  { value: '1', label: 'Overlapping', tip: 'Every bar gets the same room: time runs evenly, and a heavy candle reaches over its neighbours' },
+];
+/** Side by side, a width cannot go by the bars on screen: it would change as the chart is scrolled. */
+export const VOLUME_WINDOWS = [
+  { value: '0', label: 'Last 100 bars', tip: 'Each bar against the typical volume of the 100 bars up to it' },
+  { value: '50', label: 'Last 50 bars', tip: 'Each bar against the typical volume of the 50 bars up to it: quicker to take a busier market as usual' },
+];
 export const VOLUME_REFS = [
   { value: '0', label: 'Visible range', tip: 'Every body against the typical volume of the bars on the chart: the widest are the heaviest days on screen' },
   { value: '50', label: 'Rolling 50 bars', tip: 'Each body against the typical volume of the 50 bars up to it: a bar keeps its width however the chart is scrolled' },
@@ -114,7 +125,7 @@ function byVolume(theme: Record<string, string | undefined>): string[] {
 
 /** The engine's entries for volume candles: none unless the chart is drawn as them. */
 export function volumeCandleStyles(theme: Record<string, string | undefined>, on: boolean): string {
-  return on ? ['price/volBody=1', ...byVolume(theme)].join(';') : '';
+  return on ? ['price/volBody=1', ...(theme[VOLUME_CANDLES.overlap] === '1' ? ['price/volOverlap=1'] : []), ...byVolume(theme)].join(';') : '';
 }
 
 /** The engine's entries for bars: none unless the chart is drawn as them. */

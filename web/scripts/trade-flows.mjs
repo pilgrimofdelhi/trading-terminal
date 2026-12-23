@@ -2880,6 +2880,45 @@ async function barsType(browser) {
   await context.close();
 }
 
+/** Volume candles: side by side as they come, over one another where asked (Chart settings), and kept so.
+ *  `--volc-shot DIR` keeps pictures. */
+async function volumeCandles(browser) {
+  const dir = args.includes('--volc-shot') ? args[args.indexOf('--volc-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { ...CHART, volCandles: true, studies: 'fx-tradoor.ppv' }, async () => null);
+  await page.waitForTimeout(2000);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const shot = async (name) => { await page.mouse.move(5, 5); await page.waitForTimeout(600); return page.screenshot({ clip: { x: box.x + 10, y: box.y + 60, width: box.width - 480, height: box.height - 100 }, ...(dir ? { path: `${dir}/volc-${name}.png` } : {}) }); };
+  const dialog = page.locator('.dialog.cs-dialog');
+  const seg = (name) => dialog.getByRole('button', { name, exact: true }).or(dialog.getByRole('radio', { name, exact: true })).first();
+  const settings = async () => { await page.locator('.chartcol .cs-gear').click(); await dialog.waitFor({ timeout: 6000 }); await page.waitForTimeout(400); };
+  const size = dialog.locator('input[aria-label="Candle size"]');
+  const beside = await shot('beside');
+  await settings();
+  if (dir) await page.screenshot({ path: `${dir}/volc-settings.png` });
+  check('volume candles: side by side as they come, no size of their own', (await seg('Side by side').count()) === 1 && (await size.count()) === 0 && (await seg('Last 100 bars').count()) === 1);
+  await seg('Overlapping').click();
+  await page.waitForTimeout(300);
+  check('volume candles: overlapping, their size and the visible range are offered', (await size.count()) === 1 && (await seg('Visible range').count()) === 1);
+  await dialog.locator('footer button', { hasText: /^Close$/ }).first().click();
+  const over = await shot('over');
+  check('volume candles: drawn otherwise', Buffer.compare(beside, over) !== 0);
+  await page.waitForTimeout(900);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(2000);
+  const kept = await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('tradoor:workspace')).panels)[0].chartTheme?.volOverlap);
+  await settings();
+  check('volume candles: overlapping kept after a reload', kept === '1' && (await size.count()) === 1, String(kept));
+  await dialog.locator('footer button', { hasText: /^Close$/ }).first().click();
+  await shot('reload');
+  await settings();
+  await seg('Side by side').click();
+  await dialog.locator('footer button', { hasText: /^Close$/ }).first().click();
+  check('volume candles: and side by side again', Buffer.compare(over, await shot('back')) !== 0);
+  check('volume candles: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /**
  * TradingView's keys and gestures: Cmd or Ctrl + drag copies a drawing (a text, a line, a mark of Markup's) and
  * leaves it, several picked go together as one step to undo, the arrows move what is picked or the chart, a
@@ -4311,7 +4350,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

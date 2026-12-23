@@ -15,7 +15,7 @@ import { ThemePreview } from './ThemePreview';
 import TradesSettings from './TradesSettings';
 import { SCALE_MODES, scaleMode, scaleModePatch } from './ScaleMenu';
 import { contrastLib } from '../lib/contrast-lazy';
-import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VOLUME_REFS, WATERMARK } from '../lib/theme';
+import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VOLUME_REFS, VOLUME_SPACING, VOLUME_WINDOWS, WATERMARK } from '../lib/theme';
 import { THEME_KEYS, THEMES, themeDefault, type ThemePreset } from '../lib/themes';
 import { TRADE_DEFAULTS } from '../lib/trade-marks';
 import { tl } from '../lib/i18n';
@@ -32,7 +32,7 @@ const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
 
 /** Values where neither the chart nor the workspace sets one. */
 const DEFAULTS: Record<string, string> = {
-  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.size]: '100', [VOLUME_CANDLES.exag]: '100', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
+  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.size]: '100', [VOLUME_CANDLES.exag]: '100', [VOLUME_CANDLES.overlap]: '0', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
   marginTop: '20', marginBottom: '10', rightBars: '2', separatorOff: '0', [FONT_PX.name]: FONT_PX.value, [WATERMARK.on]: '0',
   ...TRADE_DEFAULTS,
   [LEGEND.bar]: '1', [LEGEND.inputs]: '1', [LEGEND.values]: '1',
@@ -186,6 +186,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
   );
   const line = () => props.panel.line === true;
   const volCandles = () => props.panel.volCandles === true && !line();
+  const apart = () => volCandles() && get(VOLUME_CANDLES.overlap) !== '1';
   const bars = () => props.panel.bars === true && !line() && !volCandles();
   const STYLES = [
     { value: 'candles', label: 'Candles' },
@@ -228,22 +229,30 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
             </label>
           </Row>
         </Show>
+        <Show when={volCandles()}>
+          <Row label="Spacing" tip="Side by side: a heavy candle takes more room and none covers another. Overlapping: every candle has the same room, so time runs evenly">
+            <Seg label="Spacing" value={apart() ? '0' : '1'} options={VOLUME_SPACING} onPick={(v) => set(VOLUME_CANDLES.overlap, v)} />
+          </Row>
+        </Show>
         <Show when={volCandles() || (bars() && props.panel.barVol)}>
           <Row label="Width by" tip="What a body's volume is measured against: a day of typical volume is as wide as a plain candle, a quieter one thinner, a heavier one wider">
-            <Seg label="Width by" value={get(VOLUME_CANDLES.ref) === '0' ? '0' : '50'} options={VOLUME_REFS} onPick={(v) => set(VOLUME_CANDLES.ref, v)} />
+            <Seg label="Width by" value={get(VOLUME_CANDLES.ref) === '0' ? '0' : '50'} options={apart() ? VOLUME_WINDOWS : VOLUME_REFS} onPick={(v) => set(VOLUME_CANDLES.ref, v)} />
           </Row>
-          <Row label={bars() ? 'Bar size' : 'Candle size'} tip="How big every one is, quiet and heavy alike: 100%, a day of typical volume as wide as a plain candle">
-            <input
-              type="range"
-              aria-label={tl('Candle size')}
-              min="50"
-              max="200"
-              step="10"
-              value={get(VOLUME_CANDLES.size)}
-              onInput={(e) => set(VOLUME_CANDLES.size, e.currentTarget.value)}
-            />
-            <span class="dim num">{get(VOLUME_CANDLES.size)}%</span>
-          </Row>
+          {/* Side by side, a candle fills its room: zooming is its size. */}
+          <Show when={!apart()}>
+            <Row label={bars() ? 'Bar size' : 'Candle size'} tip="How big every one is, quiet and heavy alike: 100%, a day of typical volume as wide as a plain candle">
+              <input
+                type="range"
+                aria-label={tl('Candle size')}
+                min="50"
+                max="200"
+                step="10"
+                value={get(VOLUME_CANDLES.size)}
+                onInput={(e) => set(VOLUME_CANDLES.size, e.currentTarget.value)}
+              />
+              <span class="dim num">{get(VOLUME_CANDLES.size)}%</span>
+            </Row>
+          </Show>
           <Row label="Exaggeration" tip="How much volume changes the width: more makes heavy days much wider and quiet ones thinner, less evens them out">
             <input
               type="range"

@@ -86,6 +86,8 @@ pub struct Plotting<'a> {
     pub column: f32,
     /// Each bar's width by its volume, from bar `i0`, where a type asks for it: none where no bar has a volume.
     pub by_volume: Option<&'a [f32]>,
+    /// Those widths leave every bar clear of the next: drawn as they come.
+    pub apart: bool,
     /// What lies behind the plot: the hair between columns that overlap.
     pub ground: Color,
     pub width: f32,
@@ -110,10 +112,10 @@ pub struct Column {
     pub ink: Color,
 }
 
-/// Columns side by side, as they come; where some are wider than others (by volume), the widest first
-/// so they lie behind, a hair of `ground` round each one over another: two of a colour still read as two.
-pub fn columns(f: &mut Frame, mut bars: Vec<Column>, ground: Color) {
-    let varied = bars.windows(2).any(|p| (p[0].w - p[1].w).abs() > 0.01);
+/// Columns side by side, as they come; where some are wider than others (by volume, the widest first
+/// and not `apart`) so they lie behind, a hair of `ground` round each one over another: two of a colour still read as two.
+pub fn columns(f: &mut Frame, mut bars: Vec<Column>, ground: Color, apart: bool) {
+    let varied = !apart && bars.windows(2).any(|p| (p[0].w - p[1].w).abs() > 0.01);
     if varied {
         bars.sort_by(|a, b| b.w.total_cmp(&a.w));
     }
@@ -150,7 +152,7 @@ pub fn paint(f: &mut Frame, ty: PlotType, values: &[Option<f64>], i0: usize, i1:
     match ty {
         PlotType::Columns | PlotType::Histogram | PlotType::VolumeColumns => {
             let w = if ty == PlotType::Histogram { p.width } else { p.column }.max(1.0 / f.dpr);
-            let wide = p.by_volume.filter(|_| ty == PlotType::VolumeColumns);
+            let wide = p.by_volume.filter(|_| ty == PlotType::VolumeColumns || (p.apart && ty == PlotType::Columns));
             let bars = (i0..=end).filter_map(|i| {
                 let v = values[i]?;
                 let ink = (p.ink)(i, v)?;
@@ -158,7 +160,7 @@ pub fn paint(f: &mut Frame, ty: PlotType, values: &[Option<f64>], i0: usize, i1:
                 Some(Column { x: f.snap((p.x)(i)), w: wide.and_then(|w| w.get(i - i0).copied()).unwrap_or(w), top: y.min(p.base), foot: y.max(p.base), ink })
             });
             let bars = bars.collect();
-            columns(f, bars, p.ground);
+            columns(f, bars, p.ground, p.apart);
         }
         PlotType::Circles | PlotType::Cross => {
             let r = p.width.max(1.0) + 1.5;
@@ -282,7 +284,7 @@ mod tests {
 
     /// Bars 10 px apart from x = 10, a value v at y = 100 − v, the base at 100.
     fn plotting<'a>(x: &'a dyn Fn(usize) -> f32, y: &'a dyn Fn(f64) -> f32, ink: &'a dyn Fn(usize, f64) -> Option<Color>, turned: &'a dyn Fn(usize) -> bool) -> Plotting<'a> {
-        Plotting { x, y, ink, turned, base: 100.0, column: 9.0, by_volume: None, ground: Color::rgba(0x0000_00ff), width: 2.0, pattern: Pattern::Solid, cut: None }
+        Plotting { x, y, ink, turned, base: 100.0, column: 9.0, by_volume: None, apart: false, ground: Color::rgba(0x0000_00ff), width: 2.0, pattern: Pattern::Solid, cut: None }
     }
 
     fn inked(f: &Frame, c: Color) -> Vec<(f32, f32)> {

@@ -1,6 +1,10 @@
 //! Volume candles: each candle's body as wide as its bar's volume against a
-//! typical one, after TradingView's "Volume candles". A bar keeps its slot, so
-//! the wicks, drawings and studies stand where they always did.
+//! typical one, after TradingView's "Volume candles".
+//!
+//! Side by side (`Slots`, how they come; owner, 2026-12-23, as Zerodha's are): a
+//! bar takes as much of the time axis as its volume asks for, so none covers
+//! another, and everything pinned to a bar moves with it. Or overlapping
+//! (`widths`), where a bar keeps its slot and only its body grows:
 //!
 //! A bar of typical volume is as wide as a plain candle or three quarters of its
 //! slot, whichever is more, so the chart reads as usual; a quiet one is thinner, and a heavy one grows past its slot, behind
@@ -100,6 +104,83 @@ pub fn widths(first: usize, last: usize, z: Sizing, reference_kind: Reference, v
     }
 }
 
+/// The widest a bar's slot gets side by side, in columns: come near, never reached, so of two very heavy bars the heavier is still the wider.
+pub const SLOT_MOST: f64 = 8.0;
+/// The narrowest: a bar with next to no volume can still be told and pointed at.
+pub const SLOT_LEAST: f64 = 0.35;
+/// The bars a slot is measured against, up to its own, where the reader asked for no number. Never the bars on
+/// screen: slots that changed as the chart is scrolled would move it under the pointer.
+pub const SLOT_BARS: usize = 100;
+
+/// A bar's slot in columns: one for a typical volume.
+pub fn slot_columns(volume: f64, typical: f64, exaggeration: f64) -> f64 {
+    if !(typical > 0.0) {
+        return 1.0;
+    }
+    if !(volume.is_finite() && volume > 0.0) {
+        return SLOT_LEAST;
+    }
+    let times = (volume / typical).powf(POWER * exaggeration.clamp(0.25, 4.0).sqrt()).min(1e12);
+    (SLOT_MOST * times / (times + SLOT_MOST - 1.0)).max(SLOT_LEAST)
+}
+
+/// The bars side by side: each one's slot by its volume, as the time scale's warp.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Slots {
+    volumes: Vec<f64>,
+    window: usize,
+    exaggeration: f64,
+    /// `(bar edge, column)`, the first edge at 0; empty where no bar has a volume (an index).
+    pub warp: Vec<(f64, f64)>,
+}
+
+impl Slots {
+    /// For these bars. Where only the newest differs from last time (a live one, or one more), only its slot is worked out again.
+    pub fn refresh(&mut self, volumes: Vec<f64>, reference_kind: Reference, exaggeration: f64) {
+        let window = match reference_kind {
+            Reference::Visible => SLOT_BARS,
+            Reference::Rolling(n) => n,
+        };
+        let same = self.window == window && self.exaggeration == exaggeration;
+        if same && self.volumes == volumes {
+            return;
+        }
+        let n = volumes.len();
+        // The bars before the newest as they were: their slots are too.
+        let kept = if same && n > 0 && self.warp.len() == self.volumes.len() + 1 && self.volumes.len() + 1 >= n && self.volumes[..(n - 1).min(self.volumes.len())] == volumes[..n - 1] { n - 1 } else { 0 };
+        self.window = window;
+        self.exaggeration = exaggeration;
+        self.volumes = volumes;
+        if !self.volumes.iter().any(|v| v.is_finite() && *v > 0.0) {
+            self.warp.clear();
+            return;
+        }
+        self.warp.truncate(kept + 1);
+        if kept == 0 {
+            self.warp = vec![(0.0, 0.0)];
+        }
+        // The window's volumes in order, so its median is at hand.
+        let counts = |v: &f64| v.is_finite() && *v > 0.0;
+        let mut sorted: Vec<f64> = self.volumes[(kept + 1).saturating_sub(window)..kept].iter().copied().filter(counts).collect();
+        sorted.sort_by(f64::total_cmp);
+        for i in kept..n {
+            if i >= window && i > kept {
+                let old = self.volumes[i - window];
+                if counts(&old) {
+                    sorted.remove(sorted.partition_point(|v| *v < old));
+                }
+            }
+            let v = self.volumes[i];
+            if counts(&v) {
+                sorted.insert(sorted.partition_point(|s| *s < v), v);
+            }
+            let typical = if sorted.is_empty() { 0.0 } else { sorted[(sorted.len() - 1) / 2] };
+            let at = self.warp[i].1 + slot_columns(v, typical, exaggeration);
+            self.warp.push((i as f64 + 1.0, at));
+        }
+    }
+}
+
 /// The order to draw the bodies in: the widest first, so a heavy bar lies behind its neighbours.
 pub fn order(widths: &[f32]) -> Vec<usize> {
     let mut o: Vec<usize> = (0..widths.len()).collect();
@@ -113,6 +194,48 @@ mod tests {
 
     fn z(slot: f32, plain: f32) -> Sizing {
         Sizing { slot, plain, size: 1.0, exaggeration: 1.0 }
+    }
+
+    #[test]
+    fn side_by_side_a_slot_grows_with_volume_and_never_stops_telling() {
+        assert_eq!(slot_columns(100.0, 100.0, 1.0), 1.0, "a typical bar, one column");
+        let at = |v: f64| slot_columns(v, 100.0, 1.0);
+        assert!(at(200.0) > 1.4 && at(50.0) < 0.75, "{} {}", at(200.0), at(50.0));
+        assert!(at(10_000.0) > at(8_000.0) && at(8_000.0) > at(3_000.0) && at(1e300) <= SLOT_MOST);
+        assert_eq!((at(0.0), at(f64::NAN)), (SLOT_LEAST, SLOT_LEAST));
+        assert_eq!(slot_columns(5.0, 0.0, 1.0), 1.0, "nothing to go by");
+        assert!(slot_columns(400.0, 100.0, 4.0) > at(400.0));
+    }
+
+    #[test]
+    fn slots_worked_out_bar_by_bar_are_those_worked_out_at_once() {
+        let volumes: Vec<f64> = (0..400).map(|i| if i % 37 == 5 { 0.0 } else { f64::from((i * 7919) % 997) * if i % 50 == 0 { 30.0 } else { 1.0 } }).collect();
+        for reference_kind in [Reference::Visible, Reference::Rolling(20)] {
+            let mut whole = Slots::default();
+            whole.refresh(volumes.clone(), reference_kind, 1.0);
+            assert_eq!(whole.warp.len(), 401);
+            assert!(whole.warp.windows(2).all(|w| w[1].1 - w[0].1 >= SLOT_LEAST - 1e-9 && w[1].1 - w[0].1 <= SLOT_MOST));
+            // By the median of its window, as `reference` has it.
+            let n = if reference_kind == Reference::Visible { SLOT_BARS } else { 20 };
+            for i in [0, 3, 57, 250, 399usize] {
+                let typical = reference(volumes[(i + 1).saturating_sub(n)..=i].iter().copied()).unwrap_or(0.0);
+                assert!((whole.warp[i + 1].1 - whole.warp[i].1 - slot_columns(volumes[i], typical, 1.0)).abs() < 1e-9, "bar {i}");
+            }
+            // Live: the newest bar grows, then one more comes.
+            let mut live = Slots::default();
+            live.refresh(volumes[..300].to_vec(), reference_kind, 1.0);
+            for k in 300..400 {
+                let mut part = volumes[..=k].to_vec();
+                part[k] = 1.0;
+                live.refresh(part.clone(), reference_kind, 1.0);
+                part[k] = volumes[k];
+                live.refresh(part, reference_kind, 1.0);
+            }
+            assert_eq!(live.warp, whole.warp);
+        }
+        let mut none = Slots::default();
+        none.refresh(vec![0.0; 50], Reference::Visible, 1.0);
+        assert!(none.warp.is_empty(), "an index: every bar a column");
     }
 
     #[test]

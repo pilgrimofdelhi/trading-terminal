@@ -79,6 +79,21 @@ export function whyNotLive(s: MarketStatus | null | undefined): string | null {
   }
 }
 
+/** The same in a few words, in plain sight: a close shown while the market is open must not pass for today. */
+function shortWhy(s: MarketStatus | null | undefined): string {
+  switch (s?.state) {
+    case 'starting':
+      return ' · live figures loading…';
+    case 'token-refused':
+      return ' · not live: Dhan token expired';
+    case 'no-session':
+    case 'failed':
+      return ' · not live yet';
+    default:
+      return '';
+  }
+}
+
 export interface MarketNote {
   text: string;
   tip: string;
@@ -100,5 +115,5 @@ export function marketNote(a: { live: Live | null; provisional: Provisional | nu
     };
   }
   const why = whyNotLive(a.status);
-  return { text: eodNote(a.provisional), tip: `${eodTip(a.provisional)}${why ? ` ${why}` : ''}${trouble}`, dot: null };
+  return { text: `${eodNote(a.provisional)}${shortWhy(a.status)}`, tip: `${eodTip(a.provisional)}${why ? ` ${why}` : ''}${trouble}`, dot: null };
 }

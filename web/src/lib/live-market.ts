@@ -27,6 +27,8 @@ export const TICK_MS = 10_000;
 export const LIVE_MS = 60_000;
 /** Its pace otherwise: a new close, or a special session, shows without a reload. */
 export const SLOW_MS = 10 * 60_000;
+/** How long after the open the server's `closed` is not taken for a holiday. */
+const OPENING_MS = 15 * 60_000;
 /** A request with no answer is given up after this, so one that hangs does not stop the feed. */
 const TIMEOUT_MS = 60_000;
 
@@ -151,7 +153,8 @@ export function createLiveMarket(deps: Deps) {
       // Dhan not set up: nothing to wait for.
       if (s?.state === 'off') return SLOW_MS;
       // `closed`, said while this page's clock has the market open: a holiday the page does not know. Said before the open: old.
-      if (s?.state === 'closed' && clockOpen(status.askedAt())) return SLOW_MS;
+      // So is one said in the first minutes: the server's clock may be behind this one.
+      if (s?.state === 'closed' && clockOpen(status.askedAt()) && clockOpen(status.askedAt() - OPENING_MS)) return SLOW_MS;
       return clockOpen(now) ? LIVE_MS : SLOW_MS;
     };
 
@@ -198,6 +201,8 @@ export function createLiveMarket(deps: Deps) {
         provisional: () => got()?.provisional ?? null,
         refresh: () => {
           denied = false;
+          // The reader asks: an account refused while the server was only starting is asked for again.
+          refused = false;
           return ask();
         },
         watch() {
