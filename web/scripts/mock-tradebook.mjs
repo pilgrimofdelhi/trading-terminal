@@ -135,6 +135,15 @@ function build() {
     // Each span's highest close is no less than the last one's.
     let high = price;
     stocks[key].days[date].after = Object.fromEntries(Object.entries(spans).flatMap(([h, l]) => (l ? [[h, [...l, l[1] === null ? null : +(high = Math.max(high, l[1] * 1.03)).toFixed(2)]]] : [])));
+    const at = stocks[key].days[date].after;
+    if (at.now?.[1]) {
+      // What it fell on the way: at least to where it stands, some from a high made since.
+      const down = Math.max(0, 100 - (at.now[1] / price) * 100);
+      const under = +Math.min(90, down + r() * 15).toFixed(2);
+      const worst = +Math.min(92, under + (r() < 0.5 ? 0 : r() * 20)).toFixed(2);
+      const day = (part) => sessions[Math.min(sessions.length - 1, from + Math.floor((sessions.length - from) * part))];
+      at.fall = { worst, from: worst > under ? day(0.2) : date, to: day(0.5), ...(at.now[1] > price * 1.1 ? { back: day(0.8) } : {}), under, ...(under ? { underOn: day(worst > under ? 0.1 : 0.5) } : {}) };
+    }
   }
   const last = (key, close) => (stocks[key].last = ['2026-12-22', close]);
   last('INE000K01', 6_400);

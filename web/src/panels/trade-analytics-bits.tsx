@@ -50,6 +50,8 @@ export interface Column<T> {
   value(row: T): string | number | null;
   cell(row: T): JSX.Element;
   tone?(row: T): string;
+  /** More to say of a row than the cell holds: a press opens it under the row. Null for a row with nothing more. */
+  more?(row: T): string | null;
 }
 
 const hidden = (c: { hide?: boolean | 'md' }) => (c.hide === 'md' ? 'ta-hide-md' : c.hide ? 'jr-hide-sm' : '');
@@ -58,6 +60,9 @@ const hidden = (c: { hide?: boolean | 'md' }) => (c.hide === 'md' ? 'ta-hide-md'
 export function SortTable<T extends { key: string; symbol: string }>(props: { class?: string; title: string; tip?: string; list: readonly T[]; columns: readonly Column<T>[]; first: string; up?: boolean; active: string; marketOf: MarketOf; open(market: string): void }) {
   const [sort, setSort] = createSignal({ key: props.first, down: !props.up });
   const [most, setMost] = createSignal(PAGE);
+  /** The row opened to say more, and by which column. */
+  const [opened, setOpened] = createSignal<{ row: T; key: string } | null>(null);
+  const more = (r: T) => (opened()?.row === r ? (props.columns.find((c) => c.key === opened()!.key)?.more?.(r) ?? null) : null);
   createEffect(on(() => props.list, () => setMost(PAGE), { defer: true }));
   const sorted = createMemo(() => {
     const { key, down } = sort();
@@ -98,9 +103,30 @@ export function SortTable<T extends { key: string; symbol: string }>(props: { cl
                 {(r) => {
                   const market = () => props.marketOf(r);
                   return (
-                    <tr classList={{ pick: !!market(), active: market() === props.active }} onClick={() => market() && props.open(market()!)}>
-                      <For each={props.columns}>{(c) => <td class={`${hidden(c)} ${c.tone?.(r) ?? ''}`}>{c.cell(r)}</td>}</For>
-                    </tr>
+                    <>
+                      <tr classList={{ pick: !!market(), active: market() === props.active }} onClick={() => market() && props.open(market()!)}>
+                        <For each={props.columns}>
+                          {(c) => (
+                            <td class={`${hidden(c)} ${c.tone?.(r) ?? ''}`}>
+                              <Show when={c.more?.(r)} fallback={c.cell(r)}>
+                                {(words) => (
+                                  <button class="ta-tell" aria-expanded={more(r) !== null} data-tip={words()} onClick={(e) => (e.stopPropagation(), setOpened((o) => (o?.row === r && o.key === c.key ? null : { row: r, key: c.key })))}>
+                                    {c.cell(r)}
+                                  </button>
+                                )}
+                              </Show>
+                            </td>
+                          )}
+                        </For>
+                      </tr>
+                      <Show when={more(r)}>
+                        {(words) => (
+                          <tr class="ta-told">
+                            <td colspan={props.columns.length}>{words()}</td>
+                          </tr>
+                        )}
+                      </Show>
+                    </>
                   );
                 }}
               </For>

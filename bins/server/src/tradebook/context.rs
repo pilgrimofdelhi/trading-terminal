@@ -298,14 +298,60 @@ pub struct After {
     /// At its latest close, on that close's day; the market's latest where the stock's is long before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub now: Option<Later>,
+    /// Its falls from the sale to that latest close.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fall: Option<Fall>,
+}
+
+/// The falls a holder would have sat through after a sale, by the closes of the days after it (the sale day's own is not
+/// one, as for the highest), the sale's price the first high.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fall {
+    /// The deepest fall from a high to a later close, in percent of the high; 0 where each close was the highest yet.
+    pub worst: f64,
+    /// The high's day (the sale's, where its price was the high) and the low's.
+    pub from: String,
+    pub to: String,
+    /// The first day it closed at that high again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back: Option<String>,
+    /// The lowest close under the sale's price, in percent of it, and its day; 0 and none where it never was.
+    pub under: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub under_on: Option<String>,
+}
+
+/// The falls over `since`, the days after a sale on `day` at `price`, in the bars' scale.
+fn fall(since: &[Bar], day: i64, price: f64) -> Option<Fall> {
+    let lowest = since.iter().min_by(|a, b| a.close.total_cmp(&b.close)).filter(|_| price > 0.0)?;
+    let (mut high, mut worst) = ((day, price), (0.0, (day, price), day));
+    for b in since {
+        if b.close >= high.1 {
+            high = (b.day, b.close);
+        } else if 1.0 - b.close / high.1 > worst.0 {
+            worst = (1.0 - b.close / high.1, high, b.day);
+        }
+    }
+    let (depth, (from, peak), to) = worst;
+    let hundredth = |v: f64| (v * 10_000.0).round() / 100.0;
+    let under = (1.0 - lowest.close / price).max(0.0);
+    Some(Fall {
+        worst: hundredth(depth),
+        from: day_str(from),
+        to: day_str(to),
+        back: since.iter().find(|b| depth > 0.0 && b.day > to && b.close >= peak).map(|b| day_str(b.day)),
+        under: hundredth(under),
+        under_on: (under > 0.0).then(|| day_str(lowest.day)),
+    })
 }
 
 fn paise(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-/// What came after a sale on `day`, `scale` that of the day's price to the bars', by the market's `sessions`.
-fn after(bars: &[Bar], sessions: &[i64], day: i64, scale: f64) -> After {
+/// What came after a sale on `day` at `price`, `scale` that of the day's price to the bars', by the market's `sessions`.
+fn after(bars: &[Bar], sessions: &[i64], day: i64, price: f64, scale: f64) -> After {
     let from = sessions.partition_point(|d| *d <= day);
     let since = &bars[bars.partition_point(|b| b.day <= day)..];
     let seen = |on: i64| {
@@ -324,7 +370,9 @@ fn after(bars: &[Bar], sessions: &[i64], day: i64, scale: f64) -> After {
         Some((day, close, high)) => (day_str(day), Some(close), Some(high)),
         None => (day_str(on), None, None),
     });
-    After { d21, d63, d126, d252, now }
+    // With no close lately, what it fell since is not known.
+    let fall = now.as_ref().filter(|n| n.1.is_some()).and_then(|_| fall(since, day, price * scale));
+    After { d21, d63, d126, d252, now, fall }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -430,7 +478,10 @@ pub fn work_out(book: &Book, prices: &dyn Prices) -> Context {
             .iter()
             .map(|(date, rows)| {
                 let sold = rows.iter().map(|t| if t.buy { -t.qty } else { t.qty }).sum::<f64>() > 1e-9;
-                let after = parse_day(date).filter(|_| sold && !sessions.is_empty()).map(|day| after(&bars, &sessions, day, scale(day)));
+                let after = parse_day(date).filter(|_| sold && !sessions.is_empty()).map(|day| {
+                    let (got, qty) = rows.iter().filter(|t| !t.buy).fold((0.0, 0.0), |(v, q), t| (v + t.price * t.qty, q + t.qty));
+                    after(&bars, &sessions, day, got / qty, scale(day))
+                });
                 let (value, qty) = rows.iter().filter(|t| t.buy).fold((0.0, 0.0), |(v, q), t| (v + t.price * t.qty, q + t.qty));
                 let entry = parse_day(date).filter(|_| qty > 0.0 && !bars.is_empty()).map(|day| entry(&bars, day, value / qty, scale(day), &nifty, &regime));
                 (date.to_string(), StockDay { charges: charges_of(rows, &model), entry, after })

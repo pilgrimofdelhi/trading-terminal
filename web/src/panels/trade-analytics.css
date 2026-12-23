@@ -51,6 +51,9 @@
 .ta-since { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--muted); }
 
 .ta-span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; color: var(--muted); }
+.ta-tell { padding: 0 2px; color: inherit; font: inherit; background: none; border: 0; border-bottom: 1px dotted var(--muted); cursor: pointer; }
+.ta-tell:hover { color: var(--text); }
+.ta .jr-table .ta-told td { color: var(--muted); line-height: 1.5; text-align: left; white-space: normal; background: var(--surface-2); }
 .ta-side th { color: var(--text) !important; font-weight: 600 !important; }
 
 @container (max-width: 860px) { .ta-hide-md { display: none; } }

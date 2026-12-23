@@ -35,6 +35,20 @@ export interface After {
   d126?: Later;
   d252?: Later;
   now?: Later;
+  fall?: Fall;
+}
+
+/** The falls from the sale's price to the latest close, by the closes of the days after the sale, in percent. */
+export interface Fall {
+  /** The deepest from a high (`from`, the sale's day where its price was the high) to a later close (`to`); 0 with none. */
+  worst: number;
+  from: string;
+  to: string;
+  /** The first day it closed at that high again. */
+  back?: string;
+  /** The lowest close under the sale's price, and its day; 0 where it never was. */
+  under: number;
+  underOn?: string;
 }
 
 export interface StockContext {

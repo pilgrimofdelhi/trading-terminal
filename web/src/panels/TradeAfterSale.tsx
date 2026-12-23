@@ -2,7 +2,7 @@
  * Holdings → Analytics → After I sold: where each stock stood one, three and six
  * months and a year after a delivery sale of it, and stands today, against the
  * price it was sold at and NIFTY 50 over the same days, those sold at a gain apart
- * from those sold at a loss. Facts, with how many sales stand behind each; the
+ * from those sold at a loss, and how far each fell on the way to today. Facts, with how many sales stand behind each; the
  * span picked is the one the sentences, the sum and the hindsight high are of.
  */
 import { createMemo, createSignal, For, Show } from 'solid-js';
@@ -10,9 +10,9 @@ import { Segmented } from '../components/controls';
 import { tl, tlf } from '../lib/i18n';
 import { readPref, writePref } from '../lib/prefs';
 import { type Period, type Rounds, signedPct } from '../lib/trade-analytics';
-import type { Context } from '../lib/trade-context';
+import type { Context, Fall } from '../lib/trade-context';
 import { tone } from '../lib/trade-journal';
-import { type AfterFigures, afterFigures, type Aftermath, aftermathOf, type Horizon, HORIZONS, latestDay, type NoAfter, SALE_DAYS, SALES, STRETCHES, type Then } from '../lib/trade-views';
+import { type AfterFigures, afterFigures, type Aftermath, aftermathOf, FAR, fallsOf, type Horizon, HORIZONS, latestDay, type NoAfter, SALE_DAYS, SALES, type Stand, STANDS, STRETCHES, type Then } from '../lib/trade-views';
 import { type Column, dayText, type MarketOf, rupees, SortTable, Stock } from './trade-analytics-bits';
 
 const WHY: Record<NoAfter, [string, string]> = {
@@ -33,6 +33,20 @@ const SIDES = [
   { id: 'loss', name: 'Sold at a loss' },
 ] as const;
 
+const STAND: Record<Stand, string> = { far: `Up ${FAR}% or more`, up: `Up, by under ${FAR}%`, down: 'Down' };
+const fell = (v: number | null) => (v === null ? '–' : signedPct(-v));
+
+/** A sale's falls in words. */
+function fallWords(f: Fall, sold: string): string {
+  const size = (v: number) => v.toFixed(1);
+  const worst =
+    f.worst < 0.05
+      ? tl('It has not fallen from a high since you sold it.')
+      : `${f.from === sold ? tlf('Fell {0}% from your sale price of {1} to {2}', size(f.worst), dayText(f.from), dayText(f.to)) : tlf('Fell {0}% from its high of {1} to {2}', size(f.worst), dayText(f.from), dayText(f.to))}, ${f.back ? tlf('back at that level by {0}.', dayText(f.back)) : tl('not back at that level yet.')}`;
+  const under = f.under >= 0.05 && f.underOn ? tlf('At its lowest, on {0}, it was {1}% under your sale price.', dayText(f.underOn), size(f.under)) : tl('It never closed under your sale price.');
+  return `${worst} ${under}`;
+}
+
 export function AfterSale(props: { rounds: Rounds; context: Context | null; period: Period; today: string; active: string; open(market: string): void; marketOf: MarketOf }) {
   const [span, setSpan] = createSignal<Horizon>(HORIZONS.find((h) => h === readPref(SPAN_KEY)) ?? 'd63');
   const pick = (h: Horizon) => {
@@ -46,6 +60,7 @@ export function AfterSale(props: { rounds: Rounds; context: Context | null; peri
     return { gain: of(gain), loss: of(loss) };
   });
   const all = createMemo(() => afterFigures(list(), span()));
+  const falls = createMemo(() => fallsOf(list()));
   const asOf = () => latestDay(props.context);
   /** The span in a sentence: `after 3 months`, `by 22 Dec 26`. */
   const said = () => {
@@ -80,6 +95,7 @@ export function AfterSale(props: { rounds: Rounds; context: Context | null; peri
     const t = s.then[h];
     return typeof t === 'object' ? t : null;
   };
+  const name = (h: Horizon) => (h === 'now' ? tl('till today') : tl(SPAN[h].short));
   const columns = createMemo((): Column<Aftermath>[] => {
     const h = span();
     const later = (k: Horizon): Column<Aftermath> => ({
@@ -101,8 +117,16 @@ export function AfterSale(props: { rounds: Rounds; context: Context | null; peri
       { key: 'price', label: 'At', tip: 'The average price of that day’s sale, as you sold it', hide: 'md', value: (s) => s.price, cell: (s) => s.price.toFixed(2) },
       { key: 'pct', label: 'Your result', tip: 'What the sale made or lost, in percent of what the shares cost', hide: true, value: (s) => s.pct, cell: (s) => signedPct(s.pct), tone: (s) => tone(s.net) },
       ...HORIZONS.map(later),
-      { key: 'nifty', label: 'NIFTY', tip: 'NIFTY 50 over the same days, for the span picked above', hide: 'md', value: (s) => known(s, h)?.nifty ?? null, cell: (s) => signedPct(known(s, h)?.nifty ?? null) },
-      { key: 'high', label: 'Highest', tip: 'In hindsight: the highest close from the sale to the end of the span picked above, against the price you sold at. Nobody could have known it was the highest until it was over.', hide: 'md', value: (s) => known(s, h)?.high ?? null, cell: (s) => <span class="dim">{signedPct(known(s, h)?.high ?? null)}</span> },
+      {
+        key: 'fall',
+        label: 'Worst fall',
+        tip: 'The deepest fall from a high to a later close, from your sale to today, your sale price the first high: what holding on would have meant sitting through. Closes of the days after the sale; press a figure for its dates.',
+        value: (s) => s.fall?.worst ?? null,
+        cell: (s) => fell(s.fall?.worst ?? null),
+        more: (s) => (s.fall ? fallWords(s.fall, s.date) : null),
+      },
+      { key: 'nifty', label: tlf('NIFTY {0}', name(h)), tip: 'NIFTY 50 over the same days, from the sale to the end of the span picked above; not to today unless that is the span', hide: 'md', value: (s) => known(s, h)?.nifty ?? null, cell: (s) => signedPct(known(s, h)?.nifty ?? null) },
+      { key: 'high', label: tlf('Highest {0}', name(h)), tip: 'In hindsight: the highest close of the days after the sale to the end of the span picked above, against the price you sold at. Nobody could have known it was the highest until it was over.', hide: 'md', value: (s) => known(s, h)?.high ?? null, cell: (s) => <span class="dim">{signedPct(known(s, h)?.high ?? null)}</span> },
     ];
   });
   return (
@@ -130,8 +154,8 @@ export function AfterSale(props: { rounds: Rounds; context: Context | null; peri
               <th scope="col" data-tip="The average move from the price you sold at">{tl('Average')}</th>
               <th scope="col" data-tip="The middle one: as many did better as worse. One stock that ran far moves the average, not this.">{tl('Middle')}</th>
               <th scope="col" class="jr-hide-sm" data-tip="How many stood above the price you sold at">{tl('Rose')}</th>
-              <th scope="col" class="jr-hide-sm" data-tip="NIFTY 50’s average over the same days">{tl('NIFTY')}</th>
-              <th scope="col" data-tip="The average less NIFTY 50’s over the same days, in percentage points">{tl('Ahead')}</th>
+              <th scope="col" class="jr-hide-sm" data-tip="NIFTY 50’s average over the same days as the row: from each sale to one month, three months and so on after it">{tl('NIFTY')}</th>
+              <th scope="col" data-tip="The stocks’ average less NIFTY 50’s over this row’s own span, in percentage points: from the day you sold to one month after in the first row, and so on. Only the Till today row runs to now.">{tl('Ahead')}</th>
             </tr>
           </thead>
           <For each={SIDES}>
@@ -173,6 +197,7 @@ export function AfterSale(props: { rounds: Rounds; context: Context | null; peri
         </table>
       </div>
       <ul class="ta-notes">
+        <li>{tl('Ahead is the stocks’ average less NIFTY’s over that row’s own span, from the day you sold. Only the Till today row runs to now.')}</li>
         <li>{tl('Each span has its own sales: only older ones have a year behind them, so the rows are not the same trades and do not show one path. Till today mixes sales of a few days and of years ago.')}</li>
         <Show when={all().yet}>
           <li>{tlf('Too recent to have a price {1}: {0} sales, not in those figures.', all().yet, said())}</li>
@@ -184,6 +209,45 @@ export function AfterSale(props: { rounds: Rounds; context: Context | null; peri
           <li>{tlf('A fall after the sale that nothing here explains: {0} sales, left out to be checked.', all().jump)}</li>
         </Show>
       </ul>
+      <section class="ta-groups" aria-label={tl('Falls on the way to today')}>
+        <h4>{tl('Falls on the way to today')}</h4>
+        <p class="ta-about">
+          {falls().far.sales
+            ? tlf('Of the {0} sales whose stock stands {1}% or more above your price today, the middle one fell {2}% from a high on the way, and the deepest {3}%.', falls().far.sales, FAR, falls().far.middle!.toFixed(1), falls().far.deepest!.toFixed(1))
+            : tlf('No stock you sold stands {0}% or more above your price today.', FAR)}{' '}
+          <Show when={falls().far.sales && falls().far.few}>{tl('Too few to judge.')} </Show>
+          {tl('This is hindsight: while a stock was falling nobody could know which would come back, so read the falls of those that are down today beside them.')}
+        </p>
+        <div class="jr-scroll">
+          <table class="jr-table ta-table ta-falls">
+            <thead>
+              <tr>
+                <th scope="col" data-tip="Where the stock stands at its latest close, against the price you sold at">{tl('Stands today')}</th>
+                <th scope="col" data-tip="Sales with a price today">{tl('Sales')}</th>
+                <th scope="col" data-tip="The middle one of their worst falls from a high to a later close, between your sale and today: as many fell further as less">{tl('Middle fall')}</th>
+                <th scope="col" data-tip="The deepest of their falls">{tl('Deepest fall')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={STANDS}>
+                {(k) => (
+                  <tr classList={{ few: falls()[k].few }}>
+                    <th scope="row">
+                      <span>{tl(STAND[k])}</span>
+                      <Show when={falls()[k].few}>
+                        <em data-tip={`Under ${SALES} sales, or sold on under ${SALE_DAYS} different days`}>{tl('too few to judge')}</em>
+                      </Show>
+                    </th>
+                    <td>{falls()[k].sales}</td>
+                    <td>{fell(falls()[k].middle)}</td>
+                    <td>{fell(falls()[k].deepest)}</td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </div>
+      </section>
       <SortTable class="ta-sales" title={tl('Sales')} list={list()} columns={columns()} first="date" active={props.active} marketOf={props.marketOf} open={props.open} />
     </Show>
   );

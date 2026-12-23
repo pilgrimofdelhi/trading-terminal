@@ -4,7 +4,7 @@
  * it, and what stocks did after they were sold. Pure; the closes and NIFTY 50's are the server's (lib/trade-context).
  */
 import { ENOUGH, inPeriod, likelyMeanBy, mean, sum, type Kind, type OpenRound, type Period, type Round, type Rounds, type Sold } from './trade-analytics';
-import { daysBetween, FRESH, niftyOf, type Context } from './trade-context';
+import { daysBetween, type Fall, FRESH, niftyOf, type Context } from './trade-context';
 
 // ---------------------------------------------------------------- shares still held
 
@@ -115,6 +115,8 @@ export interface Then {
 
 export interface Aftermath extends Sold {
   then: Record<Horizon, Then | NoAfter>;
+  /** Its falls to the latest close; null wherever that has no figure. */
+  fall: Fall | null;
 }
 
 /** Each sale of the period with what the stock did next. */
@@ -134,7 +136,8 @@ export function aftermathOf(sales: readonly Sold[], context: Context | null, per
         const [was, is] = [nifty(s.date), nifty(day)];
         return { pct: from(close), nifty: was && is ? (is / was - 1) * 100 : null, high: high === null ? null : from(high), days: daysBetween(s.date, day) };
       };
-      return { ...s, then: Object.fromEntries(HORIZONS.map((h) => [h, at(h)])) as Aftermath['then'] };
+      const then = Object.fromEntries(HORIZONS.map((h) => [h, at(h)])) as Aftermath['then'];
+      return { ...s, then, fall: (typeof then.now === 'object' && s.after?.fall) || null };
     });
 }
 
@@ -178,6 +181,37 @@ export interface AfterFigures {
   thin: boolean;
 }
 
+/** Where the stocks sold stand today, against the price they were sold at. */
+export const STANDS = ['far', 'up', 'down'] as const;
+export type Stand = (typeof STANDS)[number];
+/** Up this far or more, in percent, is far. */
+export const FAR = 50;
+
+export interface FallFigures {
+  sales: number;
+  /** The middle one of their worst falls, and the deepest, in percent; null with none. */
+  middle: number | null;
+  deepest: number | null;
+  few: boolean;
+}
+
+/** The worst falls on the way to today, by where each stock stands now. */
+export function fallsOf(list: readonly Aftermath[]): Record<Stand, FallFigures> {
+  const by: Record<Stand, Aftermath[]> = { far: [], up: [], down: [] };
+  for (const s of list) {
+    if (!s.fall || typeof s.then.now !== 'object') continue;
+    by[s.then.now.pct >= FAR ? 'far' : s.then.now.pct >= 0 ? 'up' : 'down'].push(s);
+  }
+  const of = (l: Aftermath[]): FallFigures => {
+    const falls = l.map((s) => s.fall!.worst);
+    return { sales: l.length, middle: median(falls), deepest: falls.length ? Math.max(...falls) : null, few: tooFew(l.map((s) => s.date)) };
+  };
+  return { far: of(by.far), up: of(by.up), down: of(by.down) };
+}
+
+/** Whether sales made on these days are too few, or on too few different days. */
+const tooFew = (days: readonly string[]) => days.length < SALES || new Set(days).size < SALE_DAYS;
+
 export function median(xs: readonly number[]): number | null {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? (s[(s.length - 1) >> 1]! + s[s.length >> 1]!) / 2 : null;
@@ -198,9 +232,8 @@ export function afterFigures(list: readonly Aftermath[], h: Horizon): AfterFigur
       stretches.set(at, [...(stretches.get(at) ?? []), gaps[i]!]);
     });
   const days = (of: typeof known) => new Set(of.map((k) => k.s.date)).size;
-  const tooFew = (of: typeof known) => of.length < SALES || days(of) < SALE_DAYS;
-  const few = tooFew(known);
-  const thin = h !== 'now' && !few && (tooFew(paired) || stretches.size < STRETCHES);
+  const few = tooFew(known.map((k) => k.s.date));
+  const thin = h !== 'now' && !few && (tooFew(paired.map((k) => k.s.date)) || stretches.size < STRETCHES);
   const count = (why: NoAfter) => list.filter((s) => s.then[h] === why).length;
   return {
     sales: known.length,

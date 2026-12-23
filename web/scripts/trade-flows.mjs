@@ -4970,14 +4970,40 @@ async function tradebookAnalytics(browser) {
     await p.locator('.ta-sales .jr-sym', { hasText: 'KAYNES' }).first().click();
     await p.waitForTimeout(1500);
     check('after I sold: a stock clicked is on the linked chart', /KAYNES/.test(await p.locator('.chartcol').first().innerText()));
-    await p.locator('.ta-sales .ta-sort', { hasText: '3M' }).click();
+    await p.locator('.ta-sales .ta-sort', { hasText: /^3M/ }).click();
     const top = await p.locator('.ta-sales tbody tr td:nth-child(6)').evaluateAll((c) => c.slice(0, 3).map((x) => parseFloat(x.textContent)));
     check('after I sold: sorted by what came after, those with none last', top.every((v, i) => v > 0 && (!i || v <= top[i - 1])), top.join(' '));
     if (dir) await p.screenshot({ path: `${dir}/after.png` });
+    // The falls: grouped by where each stands today, by hand from the mock; a sale's own in words, opened by the keyboard.
+    const stands = { far: [], up: [], down: [] };
+    for (const [k, rows] of days) {
+      const [key, date] = k.split('|');
+      if (['OLDGIFT', 'LIQUIDBEES', 'PARTEDCO'].includes(rows[0][0]) || rows.some((t) => t[5])) continue;
+      const after = MOCK_TRADEBOOK.context.stocks[key].days[date].after;
+      if (!after.fall) continue;
+      const pct = (after.now[1] / (rows.reduce((a, t) => a + t[6] * t[7], 0) / rows.reduce((a, t) => a + t[6], 0)) - 1) * 100;
+      stands[pct >= 50 ? 'far' : pct >= 0 ? 'up' : 'down'].push(after.fall.worst);
+    }
+    const middle = (xs) => ((s) => (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2)([...xs].sort((a, b) => a - b));
+    const want = Object.values(stands).map((xs) => [xs.length, `−${middle(xs).toFixed(1)}%`, `−${Math.max(...xs).toFixed(1)}%`].join(' '));
+    const got = await p.locator('.ta-falls tbody tr').evaluateAll((all) => all.map((x) => [...x.querySelectorAll('td')].map((c) => c.textContent).join(' ')));
+    check('after I sold: the worst falls by where each stock stands today', got.join() === want.join(), `${got.join(' ¦ ')} against ${want.join(' ¦ ')}`);
+    const about = await p.locator('.ta-groups').innerText();
+    check('after I sold: the falls are called hindsight, those down beside them', /Of the \d+ sales whose stock stands 50% or more above your price today/.test(about) && /This is hindsight/.test(about) && !/should/.test(about));
+    const heads0 = await p.locator('.ta-sales thead').textContent();
+    check('after I sold: NIFTY and Highest name their span, Ahead its own', /NIFTY 3M/.test(heads0) && /Highest 3M/.test(heads0) && /Only the Till today row runs to now/.test(await p.locator('.ta-notes').first().innerText()), heads0.replace(/\s+/g, ' '));
+    await p.locator('.ta-sales .ta-sort', { hasText: 'Worst fall' }).click();
+    const tell = p.locator('.ta-sales .ta-tell').first();
+    const deepest = Math.max(...Object.values(stands).flat());
+    const before = await p.locator('.chartcol').first().innerText();
+    await tell.focus();
+    await p.keyboard.press('Enter');
+    const told = await p.locator('.ta-told').innerText();
+    check('after I sold: the deepest fall first, its dates in words by the keyboard', (await tell.innerText()) === `−${deepest.toFixed(1)}%` && /^Fell [\d.]+% from .+ to .+, (back at that level by|not back at that level yet)/.test(told) && /under your sale price|never closed under/.test(told) && (await p.locator('.chartcol').first().innerText()).split('\n')[0] === before.split('\n')[0], `${await tell.innerText()} ${told}`);
     await p.setViewportSize({ width: 800, height: 1000 });
     await p.waitForTimeout(400);
     const heads = await p.locator('.ta-sales thead th:visible').allInnerTexts();
-    check('after I sold: in a narrow panel the span picked and today', heads.map((h) => h.replace(/[ ▾▴]/g, '')).join() === 'Stock,Sold,3M,Today', heads.join());
+    check('after I sold: in a narrow panel the span picked, today and the worst fall', heads.map((h) => h.replace(/[ ▾▴]/g, '')).join() === 'Stock,Sold,3M,Today,Worstfall', heads.join());
     for (const name of ['After I sold', 'Since a date']) {
       await p.locator('.ta button', { hasText: name }).click();
       await p.waitForTimeout(300);
