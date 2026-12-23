@@ -113,6 +113,9 @@
  *   linked chart; what is left out said; the server failing, a tradebook in the browser and none at all, each in words
  *   (--analytics-shot DIR keeps pictures).
  *
+ * - Realised gains: Holdings → Realised with a split and a bonus, a sale of many lots one row that opens to them, how far
+ *   the tradebook goes with a button to add to it, and the server failing said and tried again.
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -4423,24 +4426,33 @@ async function tradebookAnalytics(browser) {
   const done = [];
   for (const [k, rows] of days) {
     const [symbol, date] = k.split('|');
-    if (['HALFWAY', 'PARTEDCO', 'OLDGIFT', 'LIQUIDBEES', 'STILLHELD'].includes(symbol)) continue;
+    if (['HALFWAY', 'BONUSCO', 'PARTEDCO', 'OLDGIFT', 'LIQUIDBEES', 'STILLHELD'].includes(symbol)) continue;
     if (rows.some((t) => t[5]) && rows.some((t) => !t[5])) {
       intraday += 1;
       continue;
     }
-    const at = sums.get(symbol) ?? { qty: 0, net: 0 };
+    const at = sums.get(symbol) ?? { qty: 0, net: 0, bought: 0, paid: 0, got: 0, buyCharges: 0, sellCharges: 0 };
     sums.set(symbol, at);
     const charges = MOCK_TRADEBOOK.context.stocks[rows[0][1].slice(0, 9)].days[date].charges;
     for (const t of rows) {
       at.qty += t[5] ? t[6] : -t[6];
       at.net += (t[5] ? -1 : 1) * t[6] * t[7];
+      if (t[5]) [at.bought, at.paid] = [at.bought + t[6], at.paid + t[6] * t[7]];
+      else at.got += t[6] * t[7];
     }
+    at.buyCharges += charges[1];
+    at.sellCharges += charges[2];
     at.net -= charges[0] + charges[1] + charges[2];
     if (at.qty === 0) {
       done.push(at.net);
       sums.delete(symbol);
     }
   }
+  // Of what is still held, the part sold: each was bought at one price, so its shares cost their part of all paid.
+  const parts = [...sums.values()].filter((at) => at.got > 0);
+  for (const at of parts) done.push(at.got - at.sellCharges - ((at.bought - at.qty) / at.bought) * (at.paid + at.buyCharges));
+  // The bonus one: half the 200 sold at 130 for half the 20,000 paid, less 30 and half of 24 of charges.
+  done.push(2_958);
   // And the split one: 100 at 440 for 20 at 2,000, less 107.90 of charges.
   done.push(3_892.1);
   const net = done.reduce((a, v) => a + v, 0);
@@ -4448,9 +4460,11 @@ async function tradebookAnalytics(browser) {
   const got = [await card('Closed trades'), await card('Win rate'), await card('Net result')];
   const digits = (s) => Number(s.replace(/[^0-9]/g, '')) * (/[−-]/.test(s) ? -1 : 1);
   check('tradebook analytics: the count, win rate and net result by hand', Number(got[0]) === done.length && got[1] === `${Math.round((wins / done.length) * 100)}%` && Math.abs(digits(got[2]) - net) <= 1, `${got.join(' · ')} against ${done.length}, ${wins} won, ${net.toFixed(2)}`);
+  check('tradebook analytics: the part sold of positions still open is counted, and said', parts.length === 1 && new RegExp(`incl\\. ${parts.length + 1} part sold`).test(await page.locator('.ta-cards').innerText()), `KAYNES ${(done.at(-3) ?? 0).toFixed(2)}`);
+  check('tradebook analytics: how far the tradebook goes, and that it is behind', /^Tradebook up to \d+ \w+ 2026/.test(await page.locator('.tb-upto').innerText()));
   const body = await page.locator('.ta').innerText();
   check('tradebook analytics: says the charges are estimated and the setups worked out', /after estimated charges/.test(body) && /does not say why you bought/.test(body));
-  check('tradebook analytics: what is left out is said', /2 positions still open/.test(body) && /1 trade held out for you to check/.test(body) && /1 sale left out/.test(body) && /1 trade in a liquid, gilt or bond fund left out/.test(body) && /1 trade was held through a split or bonus/.test(body));
+  check('tradebook analytics: what is left out is said', /3 positions still open/.test(body) && /1 trade held out for you to check/.test(body) && /1 sale left out/.test(body) && /1 trade in a liquid, gilt or bond fund left out/.test(body) && /2 trades were held through a split or bonus/.test(body));
   check('tradebook analytics: what stands out, four lines at most', await page.locator('.ta-found li').count().then((n) => n >= 1 && n <= 4), (await page.locator('.ta-found').innerText()).replaceAll('\n', ' ¦ '));
   const order = await page.locator('.ta-table tbody th > span').allInnerTexts();
   check('tradebook analytics: setups in their rules’ order, each with its rule', order.join('|') === 'Below the 200-day average|Extended|Breakout|Pullback to the 10 or 20-day average|Other' && (await page.locator('.ta-table tbody th small').count()) === 5, order.join(' | '));
@@ -4462,6 +4476,8 @@ async function tradebookAnalytics(browser) {
   await page.keyboard.press('ArrowLeft');
   check('tradebook analytics: the running total steps with the arrow keys', (await line.getAttribute('aria-valuenow')) === String(done.length - 1), await line.getAttribute('aria-valuetext'));
 
+  const kaynes = page.locator('.ta-trades tbody tr', { hasText: 'part sold' });
+  check('tradebook analytics: a part sold is marked in the list, once a stock', (await kaynes.count()) >= 1 && /5 of 30 shares sold/.test(await kaynes.locator('.jr-tag').first().getAttribute('data-tip')), await kaynes.first().innerText());
   // The list: by result, the largest first; then a stock with a chart, by the pointer and by the keyboard.
   await page.locator('.ta-trades .ta-sort', { hasText: /^Result/ }).nth(1).click();
   check('tradebook analytics: sorted by result, the largest first', digits(await page.locator('.ta-trades tbody tr td.pos').nth(1).innerText()) === digits(await card('Largest win')), await page.locator('.ta-trades tbody tr').first().innerText());
@@ -4528,8 +4544,9 @@ async function tradebookAnalytics(browser) {
   await mine.page.locator('.hd input[type=file][multiple]').setInputFiles({ name: 'FY26-27.csv', mimeType: 'text/csv', buffer: Buffer.from(tmCsv(TM_YEAR)) });
   // MACPOWER: 150 bought, 60 sold, 30 bought, 30 sold: still open; on 9 December 40 bought and sold, +400.
   await mine.page.waitForSelector('.ta-body', { timeout: 10_000 });
-  const none = await mine.page.locator('.ta').innerText();
-  check('tradebook analytics: a position part sold is open, not a closed trade', /No trades of this kind ended/.test(none) && /1 position still open/.test(none));
+  // First in, first out, all 90 sold are of the first 150, at (100×900 + 50×901) ÷ 150: 60×960 + 30×965 − 90×900.3333 = 5,520.
+  const part = await mine.page.locator('.ta').innerText();
+  check('tradebook analytics: what was sold of an open position is counted, its rest listed open', /\+₹5,520/.test(part) && /1 won · 0 lost · incl\. 1 part sold/.test(part) && /1 position still open/.test(part));
   await mine.page.locator('.ta button', { hasText: 'Intraday (1)' }).click();
   check('tradebook analytics: no losing trade is an endless profit factor, not an error', /\+₹400/.test(await mine.page.locator('.ta-cards').innerText()) && /∞/.test(await mine.page.locator('.ta-cards').innerText()));
   check('tradebook analytics: a browser’s own tradebook, no server asked', asked === 0 && /kept in this browser only/.test(await mine.page.locator('.ta').innerText()), String(asked));
@@ -4537,11 +4554,63 @@ async function tradebookAnalytics(browser) {
   await mine.context.close();
 }
 
+/**
+ * Holdings → Realised on the invented tradebook of mock-tradebook.mjs: a split and a bonus as the server tells them, a sale
+ * of many lots one row, how far the file goes, and in words when there is no telling a split.
+ */
+async function realisedGains(browser) {
+  const PANEL = { type: 'holdings', source: 'csv', view: 'gains' };
+  const row = (p, name) => p.locator('.gn-lot', { hasText: name });
+  const year = (p, fy) => p.locator('.gn-row', { hasText: fy }).click();
+  const { context, page, errors } = await open(browser, PANEL, async () => null, undefined, async (c) => {
+    await c.addInitScript((now) => {
+      const real = Date.now.bind(Date);
+      const off = now - real();
+      Date.now = () => real() + off;
+    }, Date.UTC(2026, 11, 28, 12));
+  });
+  await page.waitForSelector('.gn-about', { timeout: 10_000 });
+  await page.waitForFunction(() => /adjusted for splits\. Bonus/.test(document.querySelector('.gn-about').textContent), null, { timeout: 10_000 });
+  await year(page, 'FY2024-25');
+  // 20 at 2,000 are 100 at 400; sold at 440.
+  const split = await row(page, 'HALFWAY').innerText();
+  check('realised gains: a split is no loss', /100/.test(split) && /400\.00/.test(split) && /₹4,000/.test(split) && !/−/.test(split), split.replaceAll('\n', ' '));
+  await year(page, 'FY2025-26');
+  // The 100 bought, at all they cost: the bonus shares, still held, cost nothing.
+  const sale = await row(page, 'BONUSCO').innerText();
+  check('realised gains: after a bonus the shares bought keep their cost, a sale one row', (await row(page, 'BONUSCO').count()) === 1 && /2 lots · 200\.00/.test(sale) && /−₹7,000/.test(sale), sale.replaceAll('\n', ' '));
+  const toggle = page.locator('.gn-tog[aria-label^="BONUSCO"]');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  const lots = await page.locator('.gn-part').allInnerTexts();
+  check('realised gains: opened by the keyboard to its lots', lots.length === 2 && /−₹4,200/.test(lots[0]) && /−₹2,800/.test(lots[1]) && (await toggle.getAttribute('aria-expanded')) === 'true', lots.join(' ¦ ').replaceAll('\n', ' '));
+  check('realised gains: a demerger is marked', (await row(page, 'PARTEDCO').locator('.hd-flag').count()) === 1);
+  const upto = page.locator('.tb-upto');
+  const said = await upto.innerText();
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), upto.locator('button').click()]);
+  check('realised gains: how far the file goes, behind, and its button opens the picker', /^Tradebook up to 21 Dec 2026/.test(said) && /Trades after that are not here/.test(said) && chooser.isMultiple(), said.replaceAll('\n', ' '));
+  check('realised gains: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+
+  let broken = true;
+  const bare = await open(browser, PANEL, async () => null, undefined, async (c) => {
+    await c.route('**/api/tradebook/context', (route) => (broken ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"the prices could not be read"}' }) : route.fallback()));
+  });
+  await bare.page.waitForSelector('p.gn-sub.warn', { timeout: 10_000 });
+  await year(bare.page, 'FY2024-25');
+  check('realised gains: with no word of the splits, shown and said', /Not adjusted for splits or bonuses: the prices could not be read/.test(await bare.page.locator('p.gn-sub.warn').innerText()) && /−₹31,200/.test(await row(bare.page, 'HALFWAY').first().innerText()));
+  broken = false;
+  await bare.page.locator('p.gn-sub.warn button').click();
+  await bare.page.waitForSelector('p.gn-sub.warn', { state: 'detached', timeout: 10_000 });
+  check('realised gains: tried again, adjusted', /₹4,000/.test(await row(bare.page, 'HALFWAY').innerText()) && bare.errors.length === 0, bare.errors.join(' | '));
+  await bare.context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['realised gains', realisedGains]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

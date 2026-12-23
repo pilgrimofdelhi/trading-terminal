@@ -125,13 +125,21 @@ fn one_stock_by_one_name() {
 }
 
 #[test]
-fn a_split_is_told_from_a_demerger() {
-    assert!(clean_ratio(0.5) && clean_ratio(0.2) && clean_ratio(2.0 / 3.0) && clean_ratio(10.0));
-    assert!(!clean_ratio(0.97) && !clean_ratio(0.72) && !clean_ratio(0.853));
-    let said = |f: f64, p: &[&str]| is_split(f, p.iter().copied());
-    assert!(said(0.2, &["FVSPLT FRM RS 10 TO RS 2"]) && said(0.5, &[]) && said(0.5, &["INTDIV - RS 2 PER SHARE"]));
-    assert!(said(0.1, &["BONUS 1:1", "FV SPLT FRM RS 5 TO RE 1"]), "a bonus and a split on one day");
-    assert!(!said(0.5, &["DEMERGER"]) && !said(0.5, &["RIGHTS 1:1 @ PREMIUM RS 10"]) && !said(0.72, &[]));
+fn a_split_a_bonus_and_a_demerger_are_told_apart() {
+    assert_eq!([0.5, 0.2, 2.0 / 3.0, 10.0].map(clean_ratio), [Some(0.5), Some(0.2), Some(2.0 / 3.0), Some(10.0)]);
+    assert_eq!([0.97, 0.72, 0.853].map(clean_ratio), [None, None, None]);
+    let of = |f: f64, p: &[&str]| action_of(f, p.iter().copied());
+    assert_eq!(of(0.2, &["FVSPLT FRM RS 10 TO RS 2"]), (Kind::Split, 0.2));
+    assert_eq!(of(0.5, &["BONUS 1:1"]), (Kind::Bonus, 0.5));
+    assert_eq!(of(0.5, &["BONUS 1:1", "INTDIV - RS 2 PER SHARE"]), (Kind::Bonus, 0.5), "a dividend beside it is no matter");
+    assert_eq!(of(0.1, &["BONUS 1:1", "FV SPLT FRM RS 5 TO RE 1"]), (Kind::Split, 0.1), "both on one day");
+    assert_eq!(of(0.1, &["BONUS 1:1/FV SPLT FRM RS 5 TO RE 1"]), (Kind::Split, 0.1), "in one line");
+    assert_eq!(of(0.5, &["BONUS 1:1", "BONUS 1:1"]), (Kind::Bonus, 0.5), "listed on two dates, once");
+    assert_eq!((of(0.5, &[]), of(0.5, &["INTDIV - RS 2 PER SHARE"])), ((Kind::Split, 0.5), (Kind::Split, 0.5)), "nothing said: a split");
+    // Exact, as shares are: 200.65 over 1,003.35 is a 1-for-5 split.
+    assert_eq!(of(200.65 / 1003.35, &[]), (Kind::Split, 0.2));
+    assert_eq!(of(66.7 / 100.0, &["BONUS 1:2"]), (Kind::Bonus, 2.0 / 3.0));
+    assert_eq!([of(0.5, &["DEMERGER"]).0, of(0.5, &["RIGHTS 1:1 @ PREMIUM RS 10"]).0, of(0.72, &[]).0], [Kind::Other; 3]);
 }
 
 #[test]
@@ -158,10 +166,10 @@ fn charges_by_part_of_a_day_by_hand() {
 fn a_book_s_context_with_a_split_a_jump_and_a_stock_not_here() {
     let mut closes = vec![100.0; 120];
     closes.extend([40.0; 30]);
-    let made = Made::new(bars(&closes), vec![Event { day: DAY0 + 90, factor: 0.2, split: true }, Event { day: DAY0 + 10, factor: 0.5, split: true }]);
+    let made = Made::new(bars(&closes), vec![Event { day: DAY0 + 90, factor: 0.2, kind: Kind::Split }, Event { day: DAY0 + 10, factor: 0.5, kind: Kind::Split }, Event { day: DAY0 + 92, factor: 0.5, kind: Kind::Bonus }]);
     let book = Book {
         trades: vec![
-            t("AAA", "INE111A01017", DAY0 + 80, true, 10.0, 510.0, "1"),
+            t("AAA", "INE111A01017", DAY0 + 80, true, 10.0, 1020.0, "1"),
             t("ZZZ", "INE999Z01017", DAY0 + 81, true, 10.0, 50.0, "2"),
             t("AAA", "INE111A01025", DAY0 + 95, false, 50.0, 100.0, "3"),
         ],
@@ -170,8 +178,8 @@ fn a_book_s_context_with_a_split_a_jump_and_a_stock_not_here() {
     let a = &c.stocks["INE111A01"];
     assert_eq!((a.market.as_deref(), a.sector.as_deref()), (Some("index:AAA_NS"), Some("Power")));
     // The split before the first buy is no matter; the fall past any split is told.
-    assert_eq!(a.events, vec![(day_str(DAY0 + 90), 0.2, "split"), (day_str(DAY0 + 120), 0.4, "jump")]);
-    // 510 before a 1-for-5 split is 102 on the chart: over the 101 high.
+    assert_eq!(a.events, vec![(day_str(DAY0 + 90), 0.2, "split"), (day_str(DAY0 + 92), 0.5, "bonus"), (day_str(DAY0 + 120), 0.4, "jump")]);
+    // 1,020 before a 1-for-5 split and a 1:1 bonus is 102 on the chart: over the 101 high.
     assert_eq!(a.days[&day_str(DAY0 + 80)].entry.as_ref().map(|e| (e.setup, e.from50)), Some(("breakout", Some(2.0))));
     assert!(a.days[&day_str(DAY0 + 95)].entry.is_none(), "a day with nothing bought has no entry");
     let z = &c.stocks["INE999Z01"];

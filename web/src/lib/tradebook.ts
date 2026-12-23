@@ -3,20 +3,25 @@
  * the owner's server or in this browser (lib/tradebook-store), matched into what was closed and what is still open:
  *
  * - A stock is followed by its ISIN, so a rename (ADANITRANS → ADANIENSOL)
- *   is one stock; a row without an ISIN takes its symbol's from another row.
+ *   is one stock, as is one a split gave a new ISIN (lib/trade-context `stockKeys`).
  * - Each stock's day is netted first: what was both bought and sold that day
  *   is intraday (speculative business income, not capital gains), at the
  *   day's average prices, whichever came first.
  * - The rest is delivery, matched first in, first out across days: a sale
  *   held more than 12 months is long-term, else short-term.
+ * - A split multiplies the shares held and divides their cost. Bonus shares are lots of
+ *   their own at no cost, held from the ex-date, as they are taxed; both as the owner's
+ *   server tells them (lib/trade-context), else not at all, which the page says.
+ *   A part of a share left by either is paid out in cash: it is no lot.
  * - A sale with nothing bought before it in the tradebook (shares from before
- *   its first day, a bonus, a rights entitlement, units paid as a dividend)
+ *   its first day, a rights entitlement, units paid as a dividend)
  *   has no known cost: it is listed apart and left out of the gains.
  *
  * Gains are before brokerage, STT and other charges, which the tradebook does
  * not carry. Tax is estimated for listed equity only, at the rates of the sale
  * date; it is not tax advice.
  */
+import { MOVED, stockKeys, type Context } from './trade-context';
 import { clearPref, readPref, writePref } from './prefs';
 
 export interface Trade {
@@ -35,7 +40,17 @@ export interface Trade {
   order?: string;
 }
 
-export interface Lot {
+/** What a lot went through while held, for its row to say. */
+export interface Marks {
+  /** Bonus shares: at no cost, dated the ex-date. */
+  bonus?: boolean;
+  /** Shares and price are after a split. */
+  split?: boolean;
+  /** Its price fell with a rights issue or demerger, or by itself: the loss may not be one. */
+  doubt?: 'action' | 'jump';
+}
+
+export interface Lot extends Marks {
   date: string;
   qty: number;
   price: number;
@@ -43,7 +58,7 @@ export interface Lot {
 
 export type GainKind = 'intraday' | 'short' | 'long';
 
-export interface Closed {
+export interface Closed extends Marks {
   key: string;
   symbol: string;
   kind: GainKind;
@@ -92,6 +107,8 @@ export interface Book {
   years: YearGains[];
   first: string | null;
   last: string | null;
+  /** Stocks sold that the server has no prices of: a split of theirs is not known. 0 with no answer from it at all. */
+  unchecked: number;
 }
 
 const KEY = 'tradebook';
@@ -255,23 +272,38 @@ export const isOther = (symbol: string): boolean => /LIQUID|GOLD|SILVER|GILT|BON
 /** Rates changed on 23 July 2024 (Budget 2024): short-term 15% → 20%, long-term 10% → 12.5%; the long-term exemption ₹1 lakh → ₹1.25 lakh from FY2024-25. */
 const RATE_CHANGE = '2024-07-23';
 
-export function analyse(trades: Trade[]): Book {
-  // One key a stock: its ISIN, from any row of its symbol where a row has none.
-  const isinOf = new Map<string, string>();
-  for (const t of trades) if (t.isin && !isinOf.has(t.symbol)) isinOf.set(t.symbol, t.isin);
-  const keyOf = (t: Trade) => t.isin || isinOf.get(t.symbol) || t.symbol;
-  // The latest symbol of each stock names it.
+const marksOf = ({ bonus, split, doubt }: Marks): Marks => ({ ...(bonus ? { bonus } : {}), ...(split ? { split } : {}), ...(doubt ? { doubt } : {}) });
+
+/** Lots as a split, bonus, rights issue or fall leaves them; whole shares stay whole, a part of one paid out in cash. */
+function adjusted(lots: Lot[], date: string, factor: number, kind: Context['stocks'][string]['events'][number][2]): Lot[] {
+  const held = lots.reduce((a, l) => a + l.qty, 0);
+  if (!(held > 0) || !(factor > 0)) return lots;
+  const whole = (qty: number) => (Math.abs(held - Math.round(held)) < 1e-6 ? Math.floor(qty + 1e-6) : qty);
+  if (kind === 'bonus' && factor < 1) {
+    const more = whole(held / factor - held);
+    return more > 0 ? [...lots, { date, qty: more, price: 0, bonus: true }] : lots;
+  }
+  if (kind === 'split' || kind === 'bonus') {
+    // All that was paid stays paid, over the shares there are.
+    const by = (whole(held / factor) || held / factor) / held;
+    return lots.map((l) => ({ ...l, qty: l.qty * by, price: l.price / by, split: true }));
+  }
+  if (kind === 'other' && Math.abs(1 - factor) <= MOVED) return lots;
+  return lots.map((l) => ({ ...l, doubt: kind === 'jump' ? 'jump' : (l.doubt ?? 'action') }));
+}
+
+export function analyse(trades: Trade[], context: Context | null = null): Book {
+  const keys = stockKeys(trades);
+  // The latest symbol of each stock names it, and its latest ISIN.
   const name = new Map<string, string>();
   const isin = new Map<string, string>();
-  for (const t of [...trades].sort((a, b) => (a.time < b.time ? -1 : 1))) {
-    name.set(keyOf(t), t.symbol);
-    if (t.isin || isinOf.get(t.symbol)) isin.set(keyOf(t), t.isin || isinOf.get(t.symbol)!);
-  }
-  // Each stock's day, netted.
   const days = new Map<string, { key: string; date: string; bq: number; bv: number; sq: number; sv: number }>();
-  for (const t of trades) {
-    const k = `${keyOf(t)}|${t.date}`;
-    const d = days.get(k) ?? { key: keyOf(t), date: t.date, bq: 0, bv: 0, sq: 0, sv: 0 };
+  for (const [t, key] of trades.map((t, i) => [t, keys[i]!] as const).sort(([a], [b]) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))) {
+    name.set(key, t.symbol);
+    if (t.isin) isin.set(key, t.isin);
+    // Each stock's day, netted.
+    const k = `${key}|${t.date}`;
+    const d = days.get(k) ?? { key, date: t.date, bq: 0, bv: 0, sq: 0, sv: 0 };
     if (t.buy) {
       d.bq += t.qty;
       d.bv += t.qty * t.price;
@@ -284,7 +316,17 @@ export function analyse(trades: Trade[]): Book {
   const closed: Closed[] = [];
   const unmatched: Unmatched[] = [];
   const lots = new Map<string, Lot[]>();
+  /** How many of each stock's events have taken effect. */
+  const told = new Map<string, number>();
+  /** What took effect by `date`'s open, on the lots held from before it. */
+  const adjust = (key: string, date: string) => {
+    const events = context?.stocks[key]?.events ?? [];
+    let at = told.get(key) ?? 0;
+    for (; at < events.length && events[at]![0] <= date; at += 1) lots.set(key, adjusted(lots.get(key) ?? [], ...events[at]!));
+    told.set(key, at);
+  };
   for (const d of [...days.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
+    adjust(d.key, d.date);
     const symbol = name.get(d.key) ?? d.key;
     const other = isOther(symbol);
     const [buyAvg, sellAvg] = [d.bq > 0 ? d.bv / d.bq : 0, d.sq > 0 ? d.sv / d.sq : 0];
@@ -294,20 +336,24 @@ export function analyse(trades: Trade[]): Book {
     lots.set(d.key, list);
     if (d.bq > both) list.push({ date: d.date, qty: d.bq - both, price: buyAvg });
     let selling = d.sq - both;
-    while (selling > 1e-9 && list.length > 0) {
+    while (selling > 1e-6 && list.length > 0) {
       const lot = list[0]!;
       const take = Math.min(selling, lot.qty);
-      closed.push({ key: d.key, symbol, kind: isLong(lot.date, d.date) ? 'long' : 'short', qty: take, buyDate: lot.date, buyPrice: lot.price, sellDate: d.date, sellPrice: sellAvg, gain: take * (sellAvg - lot.price), other });
+      closed.push({ key: d.key, symbol, kind: isLong(lot.date, d.date) ? 'long' : 'short', qty: take, buyDate: lot.date, buyPrice: lot.price, sellDate: d.date, sellPrice: sellAvg, gain: take * (sellAvg - lot.price), other, ...marksOf(lot) });
       lot.qty -= take;
       selling -= take;
-      if (lot.qty <= 1e-9) list.shift();
+      if (lot.qty <= 1e-6) list.shift();
     }
-    if (selling > 1e-9) unmatched.push({ symbol, date: d.date, qty: selling, price: sellAvg });
+    if (selling > 1e-6) unmatched.push({ symbol, date: d.date, qty: selling, price: sellAvg });
   }
   const open = new Map<string, Open>();
-  for (const [key, list] of lots) {
-    const qty = list.reduce((a, l) => a + l.qty, 0);
-    if (qty > 1e-9) open.set(key, { key, symbol: name.get(key) ?? key, isin: isin.get(key) ?? '', lots: list, qty, cost: list.reduce((a, l) => a + l.qty * l.price, 0) });
+  for (const key of [...lots.keys()]) {
+    adjust(key, '9999-12-31');
+    const list = lots.get(key)!;
+    // Whole shares come back whole from a split's fractions of lots.
+    const sum = list.reduce((a, l) => a + l.qty, 0);
+    const qty = Math.abs(sum - Math.round(sum)) < 1e-6 ? Math.round(sum) : sum;
+    if (qty > 1e-6) open.set(key, { key, symbol: name.get(key) ?? key, isin: isin.get(key) ?? '', lots: list, qty, cost: list.reduce((a, l) => a + l.qty * l.price, 0) });
   }
   // A year's gains, and the tax on its listed equity.
   const byYear = new Map<string, YearGains & { stEarly: number; stLate: number; ltEarly: number; ltLate: number }>();
@@ -347,7 +393,36 @@ export function analyse(trades: Trade[]): Book {
     })
     .sort((a, b) => (a.fy < b.fy ? 1 : -1));
   const dates = trades.map((t) => t.date).sort();
-  return { closed, unmatched, open, years, first: dates[0] ?? null, last: dates[dates.length - 1] ?? null };
+  return { closed, unmatched, open, years, first: dates[0] ?? null, last: dates[dates.length - 1] ?? null, unchecked: context ? new Set(closed.filter((c) => !context.stocks[c.key]?.market).map((c) => c.key)).size : 0 };
+}
+
+/** What was sold of one stock on one day, out of however many lots. */
+export interface Sale {
+  id: string;
+  symbol: string;
+  sellDate: string;
+  qty: number;
+  /** Averages over the shares. */
+  buyPrice: number;
+  sellPrice: number;
+  gain: number;
+  lots: Closed[];
+}
+
+/** The lots closed as the sales that closed them, the latest first. */
+export function salesOf(closed: readonly Closed[]): Sale[] {
+  const by = new Map<string, Closed[]>();
+  for (const c of closed) {
+    const id = `${c.key}|${c.sellDate}`;
+    by.set(id, [...(by.get(id) ?? []), c]);
+  }
+  return [...by]
+    .map(([id, lots]) => {
+      const sum = (f: (c: Closed) => number) => lots.reduce((a, c) => a + f(c), 0);
+      const qty = sum((c) => c.qty);
+      return { id, symbol: lots[0]!.symbol, sellDate: lots[0]!.sellDate, qty, buyPrice: sum((c) => c.qty * c.buyPrice) / qty, sellPrice: sum((c) => c.qty * c.sellPrice) / qty, gain: sum((c) => c.gain), lots };
+    })
+    .sort((a, b) => (a.sellDate < b.sellDate ? 1 : a.sellDate > b.sellDate ? -1 : a.symbol < b.symbol ? -1 : 1));
 }
 
 /** The annual rate that brings dated cash flows to nothing (XIRR); null where none does. */

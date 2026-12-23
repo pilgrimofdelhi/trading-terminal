@@ -10,14 +10,15 @@
  */
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
+import { TradebookUpTo } from '../components/TradebookUpTo';
 import { linePath } from '../lib/breadth-series';
 import { tl, tlf } from '../lib/i18n';
-import { authHeaders } from '../lib/owner';
 import { readPref, writePref } from '../lib/prefs';
 import { barOf, compactRs, money, tone } from '../lib/trade-journal';
-import { entryOf, figuresOf, findingsOf, groupBy, isWorth, marketFinder, monthsOf, pick, readContext, roundsOf, runningOf, SETUP_RULES, signedPct, SPLITS, spreadOf, wilson, type By, type Context, type Doubt, type Figures, type Kind, type Round } from '../lib/trade-analytics';
+import { entryOf, figuresOf, findingsOf, groupBy, isWorth, marketFinder, monthsOf, pick, roundsOf, runningOf, SETUP_RULES, signedPct, SPLITS, spreadOf, wilson, type By, type Doubt, type Figures, type Kind, type Round } from '../lib/trade-analytics';
+import type { Context } from '../lib/trade-context';
 import { fyOf } from '../lib/tradebook';
-import { isins, loadIsins, loadTradebook, tradebook, tradebookFacts, tradebookKept } from '../lib/tradebook-store';
+import { contextAsked as asked, isins, loadContext, loadIsins, loadTradebook, tradebook, tradebookContext as context, tradebookFacts, tradebookKept } from '../lib/tradebook-store';
 import './trade-journal.css';
 import './trade-analytics.css';
 
@@ -27,25 +28,12 @@ const PERIOD_KEY = 'trade-analytics-period';
 const PAGE = 50;
 
 const rupees = (v: number) => money(v).replace(/^\+/, '');
+const shares = (v: number) => Number(v.toFixed(2)).toLocaleString('en-IN');
 const dayText = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit', timeZone: 'UTC' });
 const monthText = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' });
 const times = (v: number | null) => (v === null ? '–' : v === Number.POSITIVE_INFINITY ? '∞' : `${v.toFixed(2)}×`);
 const daysText = (v: number | null) => (v === null ? '–' : tlf(v.toFixed(v < 10 ? 1 : 0) === '1.0' ? '{0} day' : '{0} days', v.toFixed(v < 10 ? 1 : 0).replace(/\.0$/, '')));
 const pctOf = (v: number | null, digits = 0) => (v === null ? '–' : `${v.toFixed(digits)}%`);
-
-/** What the server said of the tradebook's charts: asked for, here, not to be had, or not for a tradebook kept in this browser. */
-type Asked = { state: 'loading' } | { state: 'ok'; context: Context } | { state: 'failed'; why: string } | { state: 'browser' };
-
-async function askContext(signal: AbortSignal): Promise<Asked> {
-  try {
-    const res = await fetch('/api/tradebook/context', { headers: authHeaders(), signal });
-    const raw = (await res.json().catch(() => null)) as { error?: string } | null;
-    const context = res.ok ? readContext(raw) : null;
-    return context ? { state: 'ok', context } : { state: 'failed', why: raw?.error ?? `the server answered ${res.status}` };
-  } catch {
-    return { state: 'failed', why: 'the server did not answer' };
-  }
-}
 
 const DOUBT: Record<Doubt, string> = {
   action: 'The price was adjusted for a rights issue or demerger while you held it: part of the fall may be value you received another way.',
@@ -55,23 +43,12 @@ const DOUBT: Record<Doubt, string> = {
 
 export function TradeAnalytics(props: { open(market: string): void; active: string; onAdd(): void }) {
   void loadTradebook();
-  const [asked, setAsked] = createSignal<Asked>({ state: 'loading' });
-  const [again, setAgain] = createSignal(0);
   createEffect(
-    on([tradebook, () => tradebookKept().where, again], ([trades, where]) => {
-      if (where === 'loading' || !trades.length) return;
-      void loadIsins();
-      if (where === 'browser') return void setAsked({ state: 'browser' });
-      const stop = new AbortController();
-      onCleanup(() => stop.abort());
-      setAsked({ state: 'loading' });
-      void askContext(stop.signal).then((a) => stop.signal.aborted || setAsked(a));
+    on(tradebookKept, ({ trades }) => {
+      if (trades.length) void loadIsins();
+      void loadContext();
     }),
   );
-  const context = () => {
-    const a = asked();
-    return a.state === 'ok' ? a.context : null;
-  };
   const rounds = createMemo(() => (asked().state === 'loading' ? null : roundsOf(tradebook(), context())));
 
   const [kind, setKind] = createSignal<Kind>((['delivery', 'intraday', 'both'] as const).find((k) => k === readPref(KIND_KEY)) ?? 'delivery');
@@ -128,8 +105,9 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
         <Show when={rounds()} fallback={<div class="jr-empty" role="status">{tl('Reading the prices around your trades…')}</div>}>
           {(r) => (
             <div class="jr-body ta-body">
+              <TradebookUpTo onAdd={props.onAdd} />
               <p class="ta-about">
-                {tlf('From your tradebook, {0} to {1}. One trade is a stock from the first share bought to the last one sold, however many buys and sales it took.', dayText(tradebookFacts().first), dayText(tradebookFacts().last))}{' '}
+                {tlf('From your tradebook, {0} to {1}. One trade is a stock from the first share bought to the last one sold, however many buys and sales it took. Where you still hold a part, what you sold so far counts as a trade against what those shares cost, until the rest is sold and it becomes one full trade.', dayText(tradebookFacts().first), dayText(tradebookFacts().last))}{' '}
                 {r().charged ? tl('Results are after estimated charges: Zerodha’s and the government’s at today’s rates, as a tradebook lists none.') : tl('Results are before brokerage, STT and other charges: a tradebook lists none.')}
               </p>
               <Show when={asked().state === 'browser'}>
@@ -139,7 +117,7 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
                 {(why) => (
                   <div class="jr-trouble ta-trouble" role="alert">
                     {tlf('The prices around your trades were not read ({0}): no setups, charges or splits below.', tl(why()))}{' '}
-                    <button class="jr-btn" onClick={() => setAgain((n) => n + 1)}>
+                    <button class="jr-btn" onClick={() => void loadContext(true)}>
                       {tl('Try again')}
                     </button>
                   </div>
@@ -147,7 +125,7 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
               </Show>
               <Show
                 when={list().length}
-                fallback={<div class="jr-empty">{r().closed.length ? tl('No trades of this kind ended in this period.') : tl('No closed trades yet: every share bought is still held, or its purchase is not in the tradebook.')}</div>}
+                fallback={<div class="jr-empty">{r().closed.length ? tl('No trades of this kind ended in this period.') : tl('No trades to figure yet: every share bought is still held, or the purchase of those sold is not in the tradebook.')}</div>}
               >
                 <Show when={list().length < 20} fallback={<Findings list={findings()} />}>
                   <p class="ta-few">{tlf('Only {0} closed trades here: too few to say what stands out.', list().length)}</p>
@@ -203,7 +181,7 @@ function Cards(props: { f: Figures; charged: boolean; kind: Kind }) {
   return (
     <div class="jr-cards ta-cards">
       <Card label={tl('Net result')} value={money(f().net)} tone={tone(f().net)} sub={props.charged ? tlf('after about {0} of charges', rupees(f().charges)) : tl('before charges')} tip="Everything these closed trades made or lost together" />
-      <Card label={tl('Closed trades')} value={String(f().trades)} sub={[tlf('{0} won', f().wins), tlf('{0} lost', f().losses), ...(f().even ? [tlf('{0} even', f().even)] : [])].join(' · ')} tip="Positions sold down to nothing in this period; those still open are listed further down and counted nowhere" />
+      <Card label={tl('Closed trades')} value={String(f().trades)} sub={[tlf('{0} won', f().wins), tlf('{0} lost', f().losses), ...(f().even ? [tlf('{0} even', f().even)] : []), ...(f().partial ? [tlf('incl. {0} part sold', f().partial)] : [])].join(' · ')} tip="Positions sold down to nothing in this period, and the part sold of those you still hold, each one trade; shares still held are counted nowhere" />
       <Card label={tl('Win rate')} value={pctOf(f().winRate)} sub={tlf('{0} of {1}', f().wins, f().trades)} tip="How many of every 100 closed trades made money" />
       <Card label={tl('Average gain')} value={signedPct(f().avgWinPct)} tone={tone(f().avgWinPct)} sub={tl('a winning trade')} tip="The average result of the trades that made money, as a percentage of what you paid for the shares" />
       <Card label={tl('Average loss')} value={signedPct(f().avgLossPct)} tone={tone(f().avgLossPct)} sub={tl('a losing trade')} tip="The average result of the trades that lost money, as a percentage of what you paid for the shares" />
@@ -212,11 +190,11 @@ function Cards(props: { f: Figures; charged: boolean; kind: Kind }) {
       <Card label={tl('Per trade')} value={money(f().avgRs)} tone={tone(f().avgRs)} sub={`${signedPct(f().avgPct)} ${tl('on average')}`} tip="Expectancy: what an average trade made or lost, winners and losers together. The percentage counts every trade alike, the rupees count large ones more." />
       <Card label={tl('Largest win')} value={money(f().best?.net)} tone={tone(f().best?.net)} sub={named(f().best)} tip="The one trade that made the most rupees" />
       <Card label={tl('Largest loss')} value={money(f().worst?.net)} tone={tone(f().worst?.net)} sub={named(f().worst)} tip="The one trade that lost the most rupees" />
-      <Card label={tl('Deepest fall')} value={money(-f().drawdown)} tone={f().drawdown > 0 ? 'neg' : 'flat'} sub={tl('from its highest total')} tip="Maximum drawdown: the most the running total of closed trades fell from its highest point; swings while a trade was open are not in it" />
+      <Card label={tl('Deepest fall')} value={money(-f().drawdown)} tone={f().drawdown > 0 ? 'neg' : 'flat'} sub={tl('from its highest total')} tip="Maximum drawdown: the most the running total of closed trades fell from its highest point; swings of shares you held are not in it" />
       <Card label={tl('Losses in a row')} value={String(f().losing)} sub={tl('the longest run')} tip="The most losing trades one after another, in the order they ended" />
       <Show when={props.kind !== 'intraday'}>
-        <Card label={tl('Winners held')} value={daysText(f().winDays)} sub={tl('on average')} tip="Calendar days from the first buy to the last sale, averaged over the trades that made money" />
-        <Card label={tl('Losers held')} value={daysText(f().lossDays)} sub={tl('on average')} tip="Calendar days from the first buy to the last sale, averaged over the trades that lost money" />
+        <Card label={tl('Winners held')} value={daysText(f().winDays)} sub={tl('on average')} tip="Calendar days from the first buy to the latest sale, averaged over the trades that made money" />
+        <Card label={tl('Losers held')} value={daysText(f().lossDays)} sub={tl('on average')} tip="Calendar days from the first buy to the latest sale, averaged over the trades that lost money" />
       </Show>
     </div>
   );
@@ -436,7 +414,7 @@ function LeftOut(props: { rounds: ReturnType<typeof roundsOf>; left: number; ope
     <section class="ta-out" aria-label={tl('Not in the figures')}>
       <Show when={r().open.length}>
         <details class="ta-box">
-          <summary>{tlf(r().open.length === 1 ? '{0} position still open: in no figure above' : '{0} positions still open: in no figure above', r().open.length)}</summary>
+          <summary>{tlf(r().open.length === 1 ? '{0} position still open: the shares left are in no figure above' : '{0} positions still open: the shares left are in no figure above', r().open.length)}</summary>
           <div class="jr-scroll">
             <table class="jr-table">
               <thead>
@@ -445,7 +423,7 @@ function LeftOut(props: { rounds: ReturnType<typeof roundsOf>; left: number; ope
                   <th scope="col" class="jr-hide-sm">{tl('First bought')}</th>
                   <th scope="col">{tl('Shares left')}</th>
                   <th scope="col">{tl('Their cost')}</th>
-                  <th scope="col" data-tip="Made on the shares of this position already sold, matched first in, first out, before charges">{tl('Booked so far')}</th>
+                  <th scope="col" data-tip="Made on the shares of this position already sold, matched first in, first out, before charges. It is in the figures above as a trade marked part sold">{tl('Booked so far')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -456,7 +434,7 @@ function LeftOut(props: { rounds: ReturnType<typeof roundsOf>; left: number; ope
                         <Stock symbol={o.symbol} market={props.marketOf(o)} open={props.open} />
                       </td>
                       <td class="jr-hide-sm">{dayText(o.entry)}</td>
-                      <td>{Number(o.qty.toFixed(2)).toLocaleString('en-IN')}</td>
+                      <td>{shares(o.qty)}</td>
                       <td>{rupees(o.cost)}</td>
                       <td class={tone(o.booked)}>{o.booked ? money(o.booked) : '–'}</td>
                     </tr>
@@ -518,9 +496,9 @@ type SortKey = 'symbol' | 'entry' | 'exit' | 'days' | 'cost' | 'pct' | 'net' | '
 const COLUMNS: { key: SortKey; label: string; tip: string; hide?: boolean }[] = [
   { key: 'symbol', label: 'Stock', tip: 'Click a stock for its chart' },
   { key: 'entry', label: 'Bought', tip: 'The day of the first buy', hide: true },
-  { key: 'exit', label: 'Sold', tip: 'The day the last share was sold' },
+  { key: 'exit', label: 'Sold', tip: 'The day of the last sale; of a position you still hold a part of, the latest' },
   { key: 'days', label: 'Days', tip: 'Calendar days held', hide: true },
-  { key: 'cost', label: 'Paid', tip: 'Everything paid for the shares', hide: true },
+  { key: 'cost', label: 'Paid', tip: 'Everything paid for the shares; of a part sold, for the shares sold', hide: true },
   { key: 'pct', label: 'Result %', tip: 'The result in percent of what was paid' },
   { key: 'net', label: 'Result', tip: 'Made or lost, in rupees' },
   { key: 'setup', label: 'Setup', tip: 'The setup worked out from the prices before the first buy', hide: true },
@@ -545,6 +523,13 @@ function Trades(props: { list: Round[]; context: Context | null; active: string;
             <Stock symbol={r.symbol} market={props.marketOf(r)} open={props.open} />
             <Show when={r.kind === 'intraday'}>
               <span class="jr-tag">{tl('intraday')}</span>
+            </Show>
+            <Show when={r.partial}>
+              {(p) => (
+                <span class="jr-tag" data-tip={`${shares(p().sold)} of ${shares(p().of)} shares sold; the result is on the shares sold, against what they cost`}>
+                  {tl('part sold')}
+                </span>
+              )}
             </Show>
             <Show when={r.split}>
               <span class="jr-tag" data-tip="Held through a split or bonus: shares and cost are adjusted for it">{tl('split')}</span>

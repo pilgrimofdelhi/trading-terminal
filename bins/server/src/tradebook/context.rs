@@ -55,13 +55,33 @@ const JUMP: f64 = 0.55;
 /// Stock-days worked out at most, the newest kept: many years of daily trading.
 const MOST_DAYS: usize = 60_000;
 
+/// What an adjustment did to the shares held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Each became several, its cost with it.
+    Split,
+    /// More came at no cost, told apart from a split for tax.
+    Bonus,
+    /// Nothing: the price alone moved (rights, a demerger).
+    Other,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Split => "split",
+            Kind::Bonus => "bonus",
+            Kind::Other => "other",
+        }
+    }
+}
+
 /// A stock's split, bonus or the like: from `day` on, older prices are scaled by `factor`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event {
     pub day: i64,
     pub factor: f64,
-    /// The shares held were multiplied (a split or bonus); else the price alone moved (rights, a demerger).
-    pub split: bool,
+    pub kind: Kind,
 }
 
 /// A stock as this server has it.
@@ -88,23 +108,40 @@ pub trait Prices: Send + Sync {
     fn generation(&self) -> u64;
 }
 
-/// Whether a corporate action's factor is a split's or bonus's by its size alone: 1 for 2, 5 for 1, 2 for 3.
-pub fn clean_ratio(f: f64) -> bool {
-    // To the rounding of a price: any factor is near some ratio of small numbers otherwise.
-    let near = |v: f64| (v - v.round()).abs() < 0.003 * v;
+/// The ratio of small numbers a split's or bonus's factor is, by its size alone (1 for 2, 5 for 1, 2 for 3), exact: the
+/// exchange's is worked out from prices in paise, a little off. None where it is no such ratio.
+pub fn clean_ratio(f: f64) -> Option<f64> {
     let n = if f < 1.0 { 1.0 / f } else { f };
-    n >= 1.2 && [1.0, 2.0, 3.0, 4.0, 5.0].iter().any(|k| near(n * k))
+    if n < 1.2 {
+        return None;
+    }
+    // To the rounding of a price: any factor is near some ratio of small numbers otherwise.
+    let k = [1.0, 2.0, 3.0, 4.0, 5.0].into_iter().find(|k| (n * k - (n * k).round()).abs() < 0.003 * n * k)?;
+    let m = (n * k).round();
+    Some(if f < 1.0 { k / m } else { m / k })
 }
 
-/// Whether an adjustment multiplied the shares held: as the exchange worded the actions of those days,
-/// else by its size.
-pub fn is_split<'a>(factor: f64, purposes: impl Iterator<Item = &'a str>) -> bool {
+/// What an adjustment of `factor` was, and the factor exact where shares were multiplied: as the exchange worded the
+/// actions of those days, else by its size.
+pub fn action_of<'a>(factor: f64, purposes: impl Iterator<Item = &'a str>) -> (Kind, f64) {
     let purposes: Vec<String> = purposes.map(str::to_ascii_uppercase).collect();
-    let said: Vec<f64> = purposes.iter().flat_map(|p| crate::bhavcopy::action_factors(p)).collect();
-    if !said.is_empty() {
-        return (said.iter().product::<f64>() / factor - 1.0).abs() < 0.05;
+    let said: Vec<(f64, bool)> = purposes
+        .iter()
+        .flat_map(|p| {
+            let bonus = !["SPLT", "SPLIT", "SUB-DIV", "SUBDIV", "CONSOL", "CNSLDATN"].iter().any(|w| p.contains(w));
+            crate::bhavcopy::action_factors(p).into_iter().map(move |f| (f, bonus))
+        })
+        .collect();
+    if said.is_empty() && purposes.iter().any(|p| ["RIGHT", "DEMERG", "ARRANGEMENT", "AMALGAM"].iter().any(|w| p.contains(w))) {
+        return (Kind::Other, factor);
     }
-    !purposes.iter().any(|p| ["RIGHT", "DEMERG", "ARRANGEMENT", "AMALGAM"].iter().any(|w| p.contains(w))) && clean_ratio(factor)
+    // All of those days together, or one of them: an action listed again on another date is there twice.
+    let exact = std::iter::once(said.iter().map(|(f, _)| f).product::<f64>()).chain(said.iter().map(|(f, _)| *f)).find(|f| !said.is_empty() && (f / factor - 1.0).abs() < 0.05).or_else(|| clean_ratio(factor));
+    match exact {
+        Some(f) if !said.is_empty() && f < 1.0 && said.iter().all(|(_, bonus)| *bonus) => (Kind::Bonus, f),
+        Some(f) => (Kind::Split, f),
+        None => (Kind::Other, factor),
+    }
 }
 
 /// Each row's stock, by one name whatever the file called it: a company's ISIN without its serial
@@ -242,7 +279,7 @@ pub struct StockContext {
     pub market: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sector: Option<String>,
-    /// Day, factor and `split`, `other` (rights, a demerger) or `jump` (a fall nothing here explains).
+    /// Day, factor and `split`, `bonus`, `other` (rights, a demerger) or `jump` (a fall nothing here explains).
     pub events: Vec<(String, f64, &'static str)>,
     pub days: BTreeMap<String, StockDay>,
 }
@@ -311,7 +348,7 @@ pub fn work_out(book: &Book, prices: &dyn Prices) -> Context {
         let bars = found.as_ref().map(|f| prices.bars(&f.symbol)).unwrap_or_default();
         let events = found.as_ref().map(|f| f.events.clone()).unwrap_or_default();
         let scale = |day: i64| events.iter().filter(|e| e.day > day).map(|e| e.factor).product::<f64>();
-        let mut told: Vec<(i64, f64, &'static str)> = events.iter().map(|e| (e.day, e.factor, if e.split { "split" } else { "other" })).collect();
+        let mut told: Vec<(i64, f64, &'static str)> = events.iter().map(|e| (e.day, e.factor, e.kind.name())).collect();
         let first = days.keys().next().and_then(|d| parse_day(d)).unwrap_or(0);
         told.retain(|e| e.0 >= first);
         for w in bars.windows(2) {
@@ -390,7 +427,14 @@ impl Prices for Stores {
         })?;
         let (stocks, stock) = [crate::bhavcopy::Exch::Nse, crate::bhavcopy::Exch::Bse].into_iter().find_map(|e| self.indices.exchange(e).and_then(|b| b.stock_of(&symbol).map(|s| (b, s))))?;
         let told = stocks.actions_of(&stock.ticker);
-        let events = stock.actions.iter().map(|&(day, factor)| Event { day, factor, split: is_split(factor, told.iter().filter(|(d, _)| (d - day).abs() <= 5).map(|(_, p)| p.as_str())) }).collect();
+        let events = stock
+            .actions
+            .iter()
+            .map(|&(day, factor)| {
+                let (kind, factor) = action_of(factor, told.iter().filter(|(d, _)| (d - day).abs() <= 5).map(|(_, p)| p.as_str()));
+                Event { day, factor, kind }
+            })
+            .collect();
         Some(Found { sector: crate::sectors::Map::get().class_of(&stock.ticker).sector, symbol, events })
     }
 
