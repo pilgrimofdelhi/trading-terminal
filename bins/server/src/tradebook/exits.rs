@@ -317,7 +317,11 @@ async fn answer<K: Send + 'static>(kept: &Kept<K>, same: impl FnOnce(Option<&K>)
         Ok(body)
     })
     .await
-    .map_err(|_| failed("the test could not be worked out".into()))?
+    .map_err(|e| {
+        // What broke, for the owner to pass on: a place in the program, never a trade.
+        tracing::error!("an exit test failed: {e}");
+        failed("the test could not be worked out; the server's log says where it broke".into())
+    })?
     .map_err(failed)?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, no-store")], body).into_response())
 }

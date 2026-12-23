@@ -181,12 +181,24 @@ pub struct After {
 }
 
 impl Market {
-    pub fn new(bars: Vec<DayBar>) -> Self {
+    /// A day with no close is none; one with no open (an index's file may lack it) opened at the close before.
+    pub fn new(mut bars: Vec<DayBar>) -> Self {
+        let price = |v: f64| v.is_finite() && v > 0.0;
+        bars.retain(|b| price(b.close));
+        for i in 0..bars.len() {
+            if !price(bars[i].open) {
+                bars[i].open = if i > 0 { bars[i - 1].close } else { bars[i].close };
+            }
+        }
         Self { bars }
     }
 
     pub fn latest(&self) -> Option<Day> {
         self.bars.last().map(|b| b.day)
+    }
+
+    fn first(&self) -> Option<Day> {
+        self.bars.first().map(|b| b.day)
     }
 
     /// From the open after bar `i`, over each span the market has reached; none with no open for days.
@@ -267,9 +279,10 @@ pub struct Example {
 /// A stock read: its bars in, its part out.
 pub fn read(symbol: &str, bars: &[DayBar], market: &Market) -> Part {
     let mut out = Part::default();
-    let Some(latest) = market.latest() else { return out };
+    let (Some(began), Some(latest)) = (market.first(), market.latest()) else { return out };
     let weeks = weeks(bars, latest);
-    let event = |i: usize| liquid(bars, weeks[i].bar).then(|| Event { week: weeks[i].week, after: market.after(bars, weeks[i].bar) });
+    // A stock's history may begin before NIFTY's: those weeks lead RSI in, but have nothing to be set against.
+    let event = |i: usize| (bars[weeks[i].bar].day >= began && liquid(bars, weeks[i].bar)).then(|| Event { week: weeks[i].week, after: market.after(bars, weeks[i].bar) });
     let found = episodes(&weeks, WINDOW);
     for e in &found {
         let Some(first) = event(e.first) else { continue };
@@ -753,5 +766,52 @@ mod tests {
         let one = t.elapsed();
         let s = study(parts, &m);
         println!("2,300 stocks x 2,000 days on one thread: read {one:?}, in all {:?}; {} second times, {}", t.elapsed(), s.groups["second"][0].n, s.verdict);
+    }
+
+    /// Files as they are on a real machine: histories that begin or end apart, days missing or twice, prices of 0 or none.
+    #[test]
+    fn messy_histories_are_read_through() {
+        let mut seed = 99u64;
+        let mut walk = || -> Vec<DayBar> {
+            let mut p = 100.0;
+            (0..2900i64)
+                .filter(|i| i % 7 < 5)
+                .map(|i| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    p *= 1.0 + ((seed % 10_000) as f64 / 10_000.0 - 0.5) * 0.03 + if i / 120 % 3 == 0 { 0.011 } else { -0.004 };
+                    DayBar { day: MONDAY + i, open: p, high: p, low: p, close: p, volume: 1e8 }
+                })
+                .collect()
+        };
+        let index = walk();
+        let stocks: Vec<Vec<DayBar>> = (0..60).map(|_| walk()).collect();
+        let run = |index: &[DayBar], stocks: &[Vec<DayBar>]| {
+            let m = Market::new(index.to_vec());
+            study(stocks.iter().map(|b| read("X", b, &m)).collect(), &m)
+        };
+        let whole = run(&index, &stocks);
+        let n = |s: &Study| s.groups["first"][0].n + s.groups["first"][0].yet;
+        // NIFTY kept from a year and a half later: only what came since is counted, none against a day before its first.
+        let late = run(&index[400..], &stocks);
+        assert!(n(&late) > 0 && n(&late) < n(&whole), "{} of {}", n(&late), n(&whole));
+        assert!(late.examples.iter().all(|e| e.second >= day_str(index[400].day)));
+        let mut odd = stocks.clone();
+        odd[0].clear();
+        odd[1].truncate(3);
+        odd[2].truncate(900);
+        let twice = odd[3][700];
+        odd[3].insert(700, twice);
+        odd[4].swap(700, 900);
+        odd[5][500].close = 0.0;
+        odd[6][500].close = f64::NAN;
+        let mut gaps: Vec<DayBar> = index.iter().enumerate().filter(|(i, _)| i % 11 != 0).map(|(_, b)| *b).collect();
+        gaps.iter_mut().step_by(9).for_each(|b| b.open = 0.0);
+        for m in [&gaps[..], &gaps[..4], &[]] {
+            let s = run(m, &odd);
+            assert!(s.groups.values().flatten().chain(s.wider.values().flatten()).all(|f| f.avg.is_finite() && f.over.is_finite()), "{} days", m.len());
+            assert!(s.tests.iter().all(|t| t.gap.is_finite()));
+        }
     }
 }
