@@ -1,8 +1,11 @@
 /** The export read back as a program would, against the figures it was made from. Invented trades only. */
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
 // @ts-ignore: a script, untyped
+import { MOCK_EXITS, MOCK_WEEKLY_RSI } from '../../scripts/mock-exits.mjs';
+// @ts-ignore: a script, untyped
 import { MOCK_TRADEBOOK } from '../../scripts/mock-tradebook.mjs';
 import { type ExportAsk, exportName, exportText, field } from './analytics-export.ts';
+import type { Exits, RsiStudy } from './exit-test.ts';
 import { figuresOf, roundsOf } from './trade-analytics.ts';
 import type { Context } from './trade-context.ts';
 import { afterFigures, aftermathOf, holdingsOf, sinceOf } from './trade-views.ts';
@@ -154,4 +157,35 @@ Deno.test('with no context, or no trades that count, the file says what is missi
   const none = exportText(ask({ trades: [], context: { left: 0, stocks: {} } }));
   assertEquals([read(none).trades, read(none).figures!.map((r) => [r.trades, r.win_rate_pct, r.avg_result_pct])], [[], [['0', '', ''], ['0', '', ''], ['0', '', '']]]);
   assert(!/NaN|undefined|Infinity/.test(none));
+});
+
+Deno.test('the exit test in the file: every rule, position and week, before charges without amounts', () => {
+  const both = { exits: MOCK_EXITS as Exits, weekly: MOCK_WEEKLY_RSI as RsiStudy };
+  const text = exportText(ask(both));
+  const t = read(text);
+  const rules = both.exits.net.rules;
+  assertEquals(t.exit_rules!.map((r) => r.exit).slice(0, 5), ['What you did', 'Held to today', '8% stop loss', '10% stop loss', '15% stop loss']);
+  for (const [i, r] of t.exit_rules!.entries()) {
+    near(r.avg_pct, rules[i]!.avg, 'average');
+    near(r.result_rs, rules[i]!.rs, 'rupees');
+    near(r.without_3_worst_avg_pct, rules[i]!.noLosses.avg, 'without the worst');
+    near(r.second_half_rs, rules[i]!.secondHalf.rs, 'second half');
+  }
+  assertEquals([t.exit_rules![0]!.verdict, t.exit_rules![0]!.against_own_points, t.exit_rules![4]!.verdict], ['', '', 'Clearly better']);
+  assertEquals([t.exit_rules![1]!.shaken_out, t.exit_rules![2]!.shaken_out], ['', String(rules[2]!.shaken)]);
+  assertEquals(t.exit_positions!.length, both.exits.positions.length * rules.length);
+  // The positions add up to the rule.
+  const of = t.exit_positions!.filter((r) => r.exit === '15% stop loss');
+  assertAlmostEquals(of.reduce((a, r) => a + Number(r.result_pct), 0) / of.length, rules[4]!.avg, 0.01);
+  assertEquals([t.rsi_after!.length, t.rsi_tests!.length, t.rsi_by_year!.length], [32, 32, 36]);
+  assertEquals([...new Set(t.rsi_tests!.filter((r) => r.within_weeks === '13').map((r) => r.verdict))], ['not judged']);
+  assert(text.includes('Clearly worse than what you did: Weekly RSI at 80 a third time.') && text.includes('Half of it holds'));
+  // Without amounts: no rupees, and the results of before charges.
+  const bare = exportText(ask({ ...both, amounts: false }));
+  assert(!/_rs\b|₹|\bRs\b/.test(bare));
+  near(read(bare).exit_rules![2]!.avg_pct, both.exits.gross.rules[2]!.avg, 'gross');
+  assert(rules[2]!.avg !== both.exits.gross.rules[2]!.avg);
+  // Neither had: said, and no table.
+  const none = exportText(ask({ exits: null, weekly: both.weekly, noExits: 'the server did not answer' }));
+  assert(none.includes('The owner’s buys with other exits are not in this file: the server did not answer.') && !none.includes('csv exit_rules') && none.includes('csv rsi_after') && !none.includes('RSI on every stock is not in'));
 });

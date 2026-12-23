@@ -72,6 +72,9 @@
 }
 .ta .jr-bar > :first-child { flex-wrap: wrap; height: auto; max-width: 100%; }
 
+.ta .ta-yours th, .ta .ta-yours td { background: var(--surface-2); }
+.ta-rsi { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+
 .ta-exp-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-y: auto; font-size: .75rem; line-height: 1.5; }
 .ta-exp-body p { margin: 0; }
 .ta-exp-body .dim { color: var(--muted); }

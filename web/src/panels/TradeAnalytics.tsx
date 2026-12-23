@@ -2,9 +2,10 @@
  * Holdings → Analytics: how the trades of the tradebook went (lib/trade-analytics
  * says what a trade is and works every figure out). Its totals, the running
  * result, each month, the spread of results, how entries of each kind did, what
- * is left out and why, and every trade, a click from its chart. Two more views beside
- * it: panels/TradesSince (those started since a date, open ones too) and
- * panels/TradeAfterSale (what stocks did once sold).
+ * is left out and why, and every trade, a click from its chart. Three more views beside
+ * it: panels/TradesSince (those started since a date, open ones too),
+ * panels/TradeAfterSale (what stocks did once sold) and panels/ExitTest (his buys
+ * with other exits).
  *
  * The charts behind the entries, splits and estimated charges come in one answer
  * from the owner's server; a tradebook kept in this browser has none of them,
@@ -30,6 +31,8 @@ import { TradesSince } from './TradesSince';
 import './trade-journal.css';
 import './trade-analytics.css';
 
+/** Its own chunk, and its figures asked for, when the view is opened. */
+const ExitTest = lazy(() => import('./ExitTest').then((m) => ({ default: m.ExitTest })));
 /** Loaded when the export is first asked for. */
 const AnalyticsExport = lazy(() => import('./AnalyticsExport').then((m) => ({ default: m.AnalyticsExport })));
 
@@ -37,7 +40,7 @@ const KIND_KEY = 'trade-analytics-kind';
 const PERIOD_KEY = 'trade-analytics-period';
 const VIEW_KEY = 'trade-analytics-view';
 const SINCE_KEY = 'trade-analytics-since';
-const VIEWS = ['all', 'since', 'after'] as const;
+const VIEWS = ['all', 'since', 'after', 'exits'] as const;
 type View = (typeof VIEWS)[number];
 
 const monthText = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' });
@@ -110,44 +113,48 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
               { id: 'all' as const, label: tl('All trades'), tip: 'Every closed trade: its figures, by month, and how each setup did' },
               { id: 'since' as const, label: tl('Since a date'), tip: 'Only trades you started on or after a day you pick, with the positions still open beside them' },
               { id: 'after' as const, label: tl('After I sold'), tip: 'What each stock did in the three months after you sold it' },
+              { id: 'exits' as const, label: tl('Exit test'), tip: 'Your own buys sold by simple rules instead, and your weekly RSI idea on every stock' },
             ]}
             value={view()}
             onChange={keep(VIEW_KEY, setView as (v: never) => void)}
           />
           <span class="grow" />
-          <button class="jr-btn ta-export" data-tip="Every figure and trade of all three views in one file, saved to your computer" onClick={() => setExporting(true)}>
+          <button class="jr-btn ta-export" data-tip="Every figure and trade of all four views in one file, saved to your computer" onClick={() => setExporting(true)}>
             {tl('Export')}
           </button>
         </div>
-        <div class="toolbar jr-bar">
-          <Show when={view() !== 'after'}>
-            <Segmented
-              items={[
-                { id: 'delivery' as const, label: tlf('Delivery ({0})', ofKind('delivery')), tip: 'Shares held overnight or longer' },
-                { id: 'intraday' as const, label: tlf('Intraday ({0})', ofKind('intraday')), tip: 'What was both bought and sold in one stock on one day, at that day’s average prices, even beside shares you kept' },
-                { id: 'both' as const, label: tl('Both'), tip: 'Delivery and intraday trades together' },
-              ]}
-              value={kind()}
-              onChange={keep(KIND_KEY, setKind as (v: never) => void)}
-            />
-          </Show>
-          <Show
-            when={view() !== 'since'}
-            fallback={
-              <label class="ta-since">
-                {tl('Trades started since')}
-                <input type="date" class="jr-date" max={today} value={since()} onChange={(e) => (e.currentTarget.value = dateOr(e.currentTarget.value, since())) && keep(SINCE_KEY, setSince as (v: never) => void)(e.currentTarget.value)} />
-              </label>
-            }
-          >
-            <select class="jr-sel" aria-label={tl('Period')} data-tip={view() === 'after' ? 'Which sales, by the day you sold' : 'Which trades, by the day each one ended'} value={chosen()} onChange={(e) => keep(PERIOD_KEY, setPeriod as (v: never) => void)(e.currentTarget.value)}>
-              <option value="all">{tl('All years')}</option>
-              <option value="3m">{tl('Last 3 months')}</option>
-              <option value="12m">{tl('Last 12 months')}</option>
-              <For each={years()}>{(y) => <option value={y}>{y}</option>}</For>
-            </select>
-          </Show>
-        </div>
+        {/* The exit test is of every delivery position there is: nothing to pick. */}
+        <Show when={view() !== 'exits'}>
+          <div class="toolbar jr-bar">
+            <Show when={view() !== 'after'}>
+              <Segmented
+                items={[
+                  { id: 'delivery' as const, label: tlf('Delivery ({0})', ofKind('delivery')), tip: 'Shares held overnight or longer' },
+                  { id: 'intraday' as const, label: tlf('Intraday ({0})', ofKind('intraday')), tip: 'What was both bought and sold in one stock on one day, at that day’s average prices, even beside shares you kept' },
+                  { id: 'both' as const, label: tl('Both'), tip: 'Delivery and intraday trades together' },
+                ]}
+                value={kind()}
+                onChange={keep(KIND_KEY, setKind as (v: never) => void)}
+              />
+            </Show>
+            <Show
+              when={view() !== 'since'}
+              fallback={
+                <label class="ta-since">
+                  {tl('Trades started since')}
+                  <input type="date" class="jr-date" max={today} value={since()} onChange={(e) => (e.currentTarget.value = dateOr(e.currentTarget.value, since())) && keep(SINCE_KEY, setSince as (v: never) => void)(e.currentTarget.value)} />
+                </label>
+              }
+            >
+              <select class="jr-sel" aria-label={tl('Period')} data-tip={view() === 'after' ? 'Which sales, by the day you sold' : 'Which trades, by the day each one ended'} value={chosen()} onChange={(e) => keep(PERIOD_KEY, setPeriod as (v: never) => void)(e.currentTarget.value)}>
+                <option value="all">{tl('All years')}</option>
+                <option value="3m">{tl('Last 3 months')}</option>
+                <option value="12m">{tl('Last 12 months')}</option>
+                <For each={years()}>{(y) => <option value={y}>{y}</option>}</For>
+              </select>
+            </Show>
+          </div>
+        </Show>
         <Show when={rounds()} fallback={<div class="jr-empty" role="status">{tl('Reading the prices around your trades…')}</div>}>
           {(r) => (
             <div class="jr-body ta-body">
@@ -176,6 +183,11 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
               </Show>
               <Show when={view() === 'after'}>
                 <AfterSale rounds={r()} context={context()} period={chosen()} today={today} active={props.active} open={props.open} marketOf={marketOf()} />
+              </Show>
+              <Show when={view() === 'exits'}>
+                <Suspense fallback={<div class="jr-empty" role="status">{tl('Loading…')}</div>}>
+                  <ExitTest active={props.active} open={props.open} marketOf={marketOf()} />
+                </Suspense>
               </Show>
               <Show when={view() === 'all'}>
                 <Show

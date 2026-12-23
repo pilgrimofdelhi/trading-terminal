@@ -92,6 +92,9 @@ const PANELS = [
   ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
   ['holdings-since', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'since', 'trade-analytics-since': '2026-11-01' } }],
   ['holdings-after', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'after' } }],
+  // His buys with other exits, and weekly RSI on every stock: both of its tables of figures.
+  ['holdings-exits', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'exits' } }],
+  ['holdings-exits-real', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'exits', 'trade-analytics-exit-money': 'real' } }],
   ['account-holdings', { type: 'account', tab: 'holdings' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-trades', { type: 'account', tab: 'trades' }],

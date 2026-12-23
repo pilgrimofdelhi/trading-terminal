@@ -11,6 +11,7 @@
 import { ENOUGH, entryOf, figuresOf, type Figures, type Finding, findingsOf, groupBy, isWorth, type Kind, monthsOf, NO_SETUP, type Round, roundsOf, SETUP_RULES, SPLITS, spreadOf, sum } from './trade-analytics';
 import { type Context, type Entry, type NoSetup, stockKeys } from './trade-context';
 import { afterFigures, type AfterFigures, aftermathOf, againstOf, FAR, fallsOf, type Holding, holdingsOf, type Horizon, HORIZONS, JUDGED, latestDay, type NoAfter, type NoWorth, SALE_DAYS, SALES, sinceOf, STANDS, STRETCHES, WELL_UNDER, wellUnder } from './trade-views';
+import { type Exits, exitFindings, type Group, GROUPS, type Part, type Report, RSI_VERDICT, rsiFindings, type RsiStudy, type RsiTest, RULES as EXITS, SPANS, VERDICT, WHY as EXIT_WHY } from './exit-test';
 import { fyOf, type Trade } from './tradebook';
 
 export interface ExportAsk {
@@ -25,6 +26,11 @@ export interface ExportAsk {
   version: string;
   /** Rupees and share counts in it. */
   amounts: boolean;
+  /** The exit test's two answers; null: not had, and why. */
+  exits?: Exits | null;
+  weekly?: RsiStudy | null;
+  /** Why either is not here, in words. */
+  noExits?: string | null;
 }
 
 // ---------------------------------------------------------------- tables
@@ -137,6 +143,138 @@ export function exportText(ask: ExportAsk): string {
     say(`\`\`\`csv ${name}`, kept.map((c) => field(c.name)).join(','), ...rows.map((r) => kept.map((c) => field(c.get(r), c.digits)).join(',')), '```');
   };
 
+  /** His own buys with other exits. Without amounts, those before charges: a fixed sum a sale would give a size away. */
+  const sayExits = (x: Exits) => {
+    const r = amounts ? x.net : x.gross;
+    const l = x.left;
+    say(
+      '## Exit test: the owner’s own buys with other exits',
+      '',
+      `- What it is: each delivery position (from nothing held to nothing held, or to today; ${x.positions.length} of them, ${x.open} still open), sold by a fixed rule instead of as it was. ${amounts ? 'After estimated charges.' : 'Before charges.'} Prices are adjusted for splits; what is not sold is at the latest close, ${x.asOf ?? 'none'}.`,
+      `- How a rule sells: it looks at closing prices and sells at the next session’s open less ${x.slippagePct}% slippage. A stop the price gapped over is filled at that open. A day the stock was locked at its lower limit all day, or did not trade, is passed over. Nothing is bought again.`,
+      `- Equal money (\`_pct\` columns): one buy on the first day at the price paid, no adding; every position counts alike. Real money (${amounts ? '\`_rs\`, ' : ''}\`pct_of_money_in\`): every lot bought before the rule’s exit; lots bought on that day or later are left out; the owner’s own part sales are not made under a rule.`,
+      '- Freed cash: a shorter hold frees the money, and nothing is credited for it.',
+      '- Clusters: many buys were made on the same days or theme, so there are fewer separate tries than positions. The differences from what the owner did are judged by resampling the months of entry in blocks of 3 months or more, Holm’s correction over all the rules, the same sign in both halves of the entries, and still so without the 3 positions that differ most. `Could be luck` means just that.',
+      `- Not in it: ${l.parked} positions of cash parked in funds, ${l.action} held through a rights issue or demerger that moved the price, ${l.jump} with an unexplained fall of almost half or more in a day since the buy, ${l.none} with no prices here from the day bought, ${l.scale} whose price paid does not match the chart. ${x.stale} are in stocks with no price for days, at their last close.`,
+      '- The rules:',
+      ...r.rules.map((q) => `  - ${EXITS[q.id].name}: ${EXITS[q.id].about}.`),
+      '',
+      'In short:',
+      '',
+      ...exitFindings(x, r).map((f) => `- ${fill(f)}`),
+    );
+    const part = (name: string, about: string, get: (q: Report) => Part): Col<Report>[] => [
+      { name: `${name}_avg_pct`, about: `average result ${about}`, get: (q) => get(q).avg },
+      { name: `${name}_rs`, about: `result in rupees ${about}`, get: (q) => get(q).rs, amount: true },
+    ];
+    table('exit_rules', r.rules, [
+      { name: 'exit', about: 'the rule', get: (q) => EXITS[q.id].name },
+      { name: 'positions', about: 'positions replayed', get: () => x.positions.length },
+      { name: 'avg_pct', about: 'average result, equal money', get: (q) => q.avg },
+      { name: 'middle_pct', about: 'median result', get: (q) => q.median },
+      { name: 'win_rate_pct', about: 'positions that made money', get: (q) => pct(q.won, x.positions.length) },
+      { name: 'avg_gain_pct', about: 'average of those', get: (q) => q.avgGain },
+      { name: 'avg_loss_pct', about: 'average of the rest', get: (q) => q.avgLoss },
+      { name: 'worst_pct', about: 'the worst single position', get: (q) => q.worst },
+      { name: 'avg_days', about: 'average calendar days held', get: (q) => q.days, digits: 1 },
+      { name: 'nifty_pct', about: 'NIFTY 50’s average over the same days', get: (q) => q.nifty },
+      { name: 'ahead_points', about: 'average result less NIFTY’s, points', get: (q) => q.ahead },
+      { name: 'against_own_points', about: 'average difference from what the owner did, position by position', get: (q) => q.gap },
+      { name: 'range_low', about: 'the low end of what that difference is in keeping with, 90 times in 100', get: (q) => q.ci90?.[0] },
+      { name: 'range_high', about: 'and the high end', get: (q) => q.ci90?.[1] },
+      { name: 'verdict', about: 'as told above', get: (q) => (q.verdict ? VERDICT[q.verdict] : null) },
+      { name: 'result_rs', about: 'real money: made or lost', get: (q) => q.rs, amount: true },
+      { name: 'money_in_rs', about: 'cost of the lots in it', get: (q) => q.paid, amount: true },
+      { name: 'pct_of_money_in', about: 'real money: result in percent of the money in', get: (q) => pct(q.rs, q.paid) },
+      { name: 'later_buys_rs', about: 'cost of lots bought on or after the day the rule had sold, left out', get: (q) => q.later, amount: true },
+      { name: 'later_buys_positions', about: 'positions with such lots', get: (q) => q.laterPositions },
+      { name: 'later_buys_pct_of_all', about: 'their cost as a rounded share of the cost of all lots', get: (q) => pct(q.later, q.later + q.paid), digits: 1 },
+      { name: 'best5_sold_early', about: `of the owner’s ${r.top.length} best winners in rupees, how many the rule sold before he did`, get: (q) => (q.id === 'yours' ? null : q.topEarly) },
+      { name: 'best5_kept_pct', about: 'what the rule made of those, in percent of what he made', get: (q) => (q.id === 'yours' ? null : q.topKept), digits: 0 },
+      { name: 'down_half_avoided', about: `of the owner’s ${r.disasters} positions down by half or more, how many were not under the rule`, get: (q) => (q.id === 'yours' ? null : q.saved) },
+      ...part('without_3_worst', 'without the rule’s own 3 largest losses', (q) => q.noLosses),
+      ...part('without_3_best', 'without its own 3 largest gains', (q) => q.noGains),
+      ...part('first_half', 'over the first half of the entries', (q) => q.firstHalf),
+      ...part('second_half', 'over the second half', (q) => q.secondHalf),
+      { name: 'first_half_against_own', about: 'difference from the owner’s own over the first half, points', get: (q) => (q.id === 'yours' ? null : q.firstHalf.gap) },
+      { name: 'second_half_against_own', about: 'and over the second', get: (q) => (q.id === 'yours' ? null : q.secondHalf.gap) },
+      { name: 'sold_by_stop', about: 'positions sold by its stop', get: (q) => q.byStop },
+      { name: 'shaken_out', about: 'of those, how many later closed 25% or more above the first buy price; empty for a rule with no stop under it', get: (q) => q.shaken },
+      { name: 'sold_by_average', about: 'by the 50-day average', get: (q) => q.byAverage },
+      { name: 'sold_by_rsi', about: 'by the weekly RSI', get: (q) => q.byRsi },
+      { name: 'sales_that_waited', about: 'sales with no tradable next open', get: (q) => q.waited },
+      { name: 'sessions_waited', about: 'sessions they waited in all', get: (q) => q.waitedSessions },
+    ]);
+    say('### Every position under every exit', '', 'Equal money, in the order bought.');
+    table('exit_positions', x.positions.flatMap((p, i) => r.rules.map((q, k) => ({ p, q, o: r.outcomes[i]![k]! }))), [
+      { name: 'stock', about: 'its symbol', get: (v) => v.p.symbol },
+      { name: 'first_buy', about: 'day of the first buy', get: (v) => v.p.entry },
+      { name: 'buy_price', about: 'average price paid that day, as paid', get: (v) => v.p.price, digits: priceDigits },
+      { name: 'exit', about: 'the rule', get: (v) => EXITS[v.q.id].name },
+      { name: 'result_pct', about: 'equal money', get: (v) => v.o.pct },
+      { name: 'result_rs', about: 'real money', get: (v) => v.o.rs, amount: true },
+      { name: 'money_in_rs', about: 'cost of the lots in it', get: (v) => v.o.paid, amount: true },
+      { name: 'later_buys_rs', about: 'cost of the lots left out', get: (v) => v.o.later, amount: true },
+      { name: 'days', about: 'calendar days held', get: (v) => v.o.days, digits: 0 },
+      { name: 'nifty_pct', about: 'NIFTY 50 over the same days', get: (v) => v.o.nifty },
+      { name: 'sold_on', about: 'the day sold; empty: still held', get: (v) => v.o.sold },
+      { name: 'sold_by', about: 'what sold it', get: (v) => (v.o.why ? EXIT_WHY[v.o.why] : null) },
+    ]);
+  };
+  /** Weekly RSI at 80 a second and third time, on every stock: nothing of the owner's in it. */
+  const sayWeekly = (w: RsiStudy) => {
+    say(
+      '## Weekly RSI at 80 a second time, on every stock',
+      '',
+      `- The owner’s observation: weekly RSI passes 80 a first time and falls back while the price goes on rising; when it passes 80 again within a month or two, the price stalls. Tested on ${w.stocks} companies listed on NSE today (${w.liquid} liquid enough at some time), ${w.from ?? '?'} to ${w.to ?? '?'}, ${w.weeks} weeks.`,
+      '- RSI: Wilder’s, 14 completed weeks, adjusted closes. First time: a weekly close at 80 or more after at least 13 weeks without one. Second: after a close under 80, the next at 80 or more within 9 weeks of the first. Third: after another dip, within the same 9 weeks. The one other setting shown is 13 weeks instead of 9; it was not judged.',
+      '- What followed: from the next session’s open over 4, 8, 13 and 26 weeks (20, 40, 65 and 130 sessions). Liquid: 10 crore rupees traded a day over 20 days and a price of 50 or more that week.',
+      '- A stall means doing worse than otherwise, so second and third times are set against strong stocks in the same weeks (RSI 70 to 80, in no such run) and against every first time. The same stocks’ own first times are shown, not tested: only a stock whose price held up gets a second time, so they look good by how they were picked.',
+      `- Judged by resampling weeks in blocks as long as the span, Holm’s correction over all the tests, and the latest 30% of the time${w.split ? ` (from ${w.split})` : ''} agreeing.`,
+      '- Companies delisted since are missing, and they mostly fell first: every kind of week looks better than it was.',
+      '',
+      'In short:',
+      '',
+      ...rsiFindings(w).map((f) => `- ${fill(f)}`),
+    );
+    const groups = Object.keys(GROUPS) as Group[];
+    const COLS: Col<{ g: string; weeks: number; f: RsiStudy['groups']['first'][number] }>[] = [
+      { name: 'after', about: 'what is followed', get: (r) => r.g },
+      { name: 'weeks', about: 'over how many weeks', get: (r) => r.weeks },
+      { name: 'times', about: 'how many, old enough for the span', get: (r) => r.f.n },
+      { name: 'avg_pct', about: 'average move', get: (r) => (r.f.n ? r.f.avg : null) },
+      { name: 'middle_pct', about: 'median move; empty for the strong stocks, whose weeks are averages already', get: (r) => (r.f.n ? r.f.median : null) },
+      { name: 'over_nifty_points', about: 'average move less NIFTY 50’s', get: (r) => (r.f.n ? r.f.over : null) },
+      { name: 'up_pct', about: 'share that was up', get: (r) => (r.f.n ? r.f.up : null), digits: 0 },
+      { name: 'highest_pct', about: 'average highest close inside, in hindsight', get: (r) => (r.f.n ? r.f.high : null) },
+      { name: 'lowest_pct', about: 'average lowest close inside, in hindsight', get: (r) => (r.f.n ? r.f.low : null) },
+      { name: 'not_yet', about: 'too recent for the span', get: (r) => r.f.yet },
+      { name: 'no_close', about: 'with no close for days by the end, at their last', get: (r) => r.f.gone },
+    ];
+    const by = (list: Record<string, RsiStudy['groups']['first'] | undefined>, names: readonly [string, string][]) => names.flatMap(([k, g]) => SPANS.map((weeks, i) => ({ g, weeks, f: list[k]?.[i] })).filter((r): r is { g: string; weeks: (typeof SPANS)[number]; f: RsiStudy['groups']['first'][number] } => !!r.f));
+    table('rsi_after', [...by(w.groups, groups.map((k) => [k, GROUPS[k].name] as [string, string])), ...by(w.wider, [['second', 'Second time, within 13 weeks'], ['third', 'Third time, within 13 weeks']])], COLS);
+    table('rsi_tests', [...w.tests.map((t) => ({ t, within: 9 })), ...w.widerGaps.map((t) => ({ t, within: 13 }))], [
+      { name: 'time', about: '2: the second time, 3: the third', get: (r: { t: RsiTest; within: number }) => r.t.nth, digits: 0 },
+      { name: 'within_weeks', about: 'of the first; 9 is the test, 13 the other setting', get: (r) => r.within, digits: 0 },
+      { name: 'against', about: 'what it is set against', get: (r) => (r.t.against === 'strong' ? 'strong stocks, same weeks' : 'after a first time') },
+      { name: 'weeks', about: 'over how many weeks', get: (r) => r.t.weeks },
+      { name: 'times', about: 'compared', get: (r) => r.t.n },
+      { name: 'difference_points', about: 'over NIFTY; negative: it did worse', get: (r) => (r.t.n ? r.t.gap : null) },
+      { name: 'range_low', about: 'the low end, 90 times in 100', get: (r) => r.t.ci90?.[0] },
+      { name: 'range_high', about: 'and the high end', get: (r) => r.t.ci90?.[1] },
+      { name: 'latest_part_points', about: 'the same over the latest 30% of the time', get: (r) => r.t.held },
+      { name: 'verdict', about: 'as told above', get: (r) => (r.within === 9 ? RSI_VERDICT[r.t.verdict] : 'not judged') },
+    ]);
+    table('rsi_by_year', w.years.flatMap((y) => SPANS.map((weeks, i) => ({ year: y.year, weeks, v: y.spans[i]! }))), [
+      { name: 'year', about: 'of the second time', get: (r) => r.year, digits: 0 },
+      { name: 'weeks', about: 'over how many weeks', get: (r) => r.weeks },
+      { name: 'times', about: 'second times', get: (r) => r.v[0] },
+      { name: 'second_over_nifty', about: 'their average less NIFTY’s, points', get: (r) => (r.v[0] ? r.v[1] : null) },
+      { name: 'strong_over_nifty', about: 'strong stocks’ of the same weeks', get: (r) => r.v[2] },
+      { name: 'first_over_nifty', about: 'first times’ of that year', get: (r) => r.v[3] },
+    ]);
+  };
+
   // 1. What this is.
   say('# Stonky trade analytics');
   say(
@@ -153,6 +291,7 @@ export function exportText(ask: ExportAsk): string {
     ...(ask.without === 'browser' ? ['The tradebook is kept in the browser only, with no server behind it: there are no setups, sectors, splits, NIFTY comparisons, prices of open positions or prices after a sale. A stock that split while held can show a loss that never happened.'] : []),
     ...(ask.without === 'failed' ? ['The server’s prices could not be read when this file was made: there are no setups, sectors, splits, NIFTY comparisons, prices of open positions or prices after a sale. A stock that split while held can show a loss that never happened.'] : []),
     ...(context && !context.nifty?.length ? ['NIFTY 50’s closes were not there: comparisons with it are empty.'] : []),
+    ...([[ask.exits, 'The owner’s buys with other exits are'], [ask.weekly, 'The test of weekly RSI on every stock is']] as const).flatMap(([had, what]) => (had ? [] : [`${what} not in this file: ${ask.noExits ?? 'not worked out when it was made'}.`])),
     ...(context?.left ? [`The oldest ${context.left} stock-days had no look-up on the server.`] : []),
   ];
   say('## What is missing', '', ...(missing.length ? missing.map((m) => `- ${m}`) : ['- Nothing as a whole. Single gaps are empty cells, or said in a status column.']));
@@ -388,7 +527,11 @@ export function exportText(ask: ExportAsk): string {
     ]);
   }
 
-  // 8. What is left out.
+  // 8. The exit test.
+  if (ask.exits) sayExits(ask.exits);
+  if (ask.weekly) sayWeekly(ask.weekly);
+
+  // 9. What is left out.
   const keys = stockKeys(trades);
   const names = new Map<string, string>();
   [...trades].map((t, i) => ({ t, key: keys[i]! })).sort((a, b) => (a.t.time < b.t.time ? -1 : a.t.time > b.t.time ? 1 : 0)).forEach(({ t, key }) => names.set(key, t.symbol));

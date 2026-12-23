@@ -8,6 +8,7 @@
 //!   `{read, added, already, changed, rejected, total, first, last, years}`.
 //! - `DELETE` forgets them all, the backup too (the page asks first).
 //! - `GET /api/tradebook/context`: the charts, splits and charges behind them (`context`).
+//! - `GET /api/tradebook/exits` and `/exits/rsi`: his buys replayed with simple exits, and weekly RSI on every stock (`exits`).
 //!
 //! The owner's alone (401 signed out, 403 for anyone else), `private,
 //! no-store`, and never in a log: only counts are.
@@ -60,6 +61,7 @@ use crate::brokers::owner_only;
 use crate::trade::api::Auth;
 
 pub mod context;
+pub mod exits;
 
 /// Some 150,000 trades: many more than one file holds.
 pub const MAX_BODY: usize = 24 * 1024 * 1024;

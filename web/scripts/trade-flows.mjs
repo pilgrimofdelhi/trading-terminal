@@ -112,6 +112,10 @@
  *
  * - Favourites bar: over a chart; gone while a section is open or a tab with no chart is shown, and back after.
  *
+ * - Exit test: Holdings → Analytics → Exit test: asked for only when opened, his rules' figures against the mock's own
+ *   positions, both readings, a rule's positions, the verdicts in words; the weekly RSI table over each span, an episode
+ *   opened on a weekly chart; the choices kept; a server that fails or is too old said, and tried again (--exits-shot DIR).
+ *
  * - Plan day: a shortlist pasted in the evening is the next session's and there in the morning; the last list
  *   can be used again (--plan-shot FILE).
  *
@@ -139,6 +143,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
+import { MOCK_EXITS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
@@ -469,6 +474,78 @@ async function keepStrongest(browser) {
     await page.waitForSelector('.tp-list .tp-sym', { timeout: 4000 });
     check('keep strongest: a list used again comes whole', kept['2026-12-24'].length === 41 && kept['2026-12-24'].every((i) => i.benched === false));
   });
+}
+
+/** Holdings → Analytics → Exit test, beside a linked chart, on the invented answers of mock-exits.mjs. */
+async function exitTest(browser) {
+  const dir = args.includes('--exits-shot') ? args[args.indexOf('--exits-shot') + 1] : null;
+  const PANEL = { type: 'holdings', source: 'csv', view: 'analytics' };
+  const both = workspace(PANEL);
+  both.root = { kind: 'split', id: 's-flow', dir: 'row', sizes: [0.72, 0.28], children: [both.root, { kind: 'tabs', id: 'tabs-chart', panels: ['p-chart'], active: 'p-chart' }] };
+  both.panels['p-chart'] = { ...CHART, link: 'green', market: MOCK_STOCK, timeframe: '1d' };
+  const asked = { exits: 0, rsi: 0 };
+  let broken = true;
+  const { context, page, errors } = await open(browser, PANEL, async () => null, { 'tradoor:workspace': JSON.stringify(both) }, async (ctx) => {
+    await ctx.route('**/api/tradebook/exits**', (route) => {
+      const rsi = route.request().url().endsWith('/rsi');
+      asked[rsi ? 'rsi' : 'exits'] += 1;
+      if (rsi && broken) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the test could not be worked out' }) });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rsi ? MOCK_WEEKLY_RSI : MOCK_EXITS) });
+    });
+  });
+  await page.waitForSelector('.ta-cards', { timeout: 10_000 });
+  check('exit test: nothing asked for before it is opened', asked.exits + asked.rsi === 0);
+  await page.locator('.ta button', { hasText: 'Exit test' }).click();
+  await page.waitForSelector('.ta-exits', { timeout: 10_000 });
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const signed = (v) => `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}%`;
+  const digits = (s) => Number(s.replace(/[^0-9]/g, '')) * (/[−-]/.test(s) ? -1 : 1);
+  let t = await rows('.ta-exits');
+  const { rules, outcomes } = MOCK_EXITS.net;
+  check('exit test: every rule in its fixed order, his own first', t.length === 11 && t[0][0] === 'What you did' && t[2][0] === '8% stop loss' && t[10][0] === 'Weekly RSI at 80 a third time', t.map((r) => r[0]).join(' | '));
+  const avg = (k) => outcomes.reduce((a, o) => a + o[k].pct, 0) / outcomes.length;
+  check('exit test: the averages are the positions’ own', t.every((r, k) => r[1] === signed(avg(k))), t.map((r) => r[1]).join(' '));
+  check('exit test: verdicts in words, no crown for luck', t[4].at(-1) === 'Clearly better' && t[3].at(-1) === 'Could be luck' && t[1].at(-1) === 'Too few to judge' && /15% stop loss: clearly better/.test(await page.locator('.ta-exit-said').innerText()) && !/best rule/i.test(await page.locator('.ta').innerText()));
+  check('exit test: what each stop shook out', t[2][8] === `${rules[2].shaken} of ${rules[2].byStop}` && t[1][8] === '–' && /Shaken out: .*8% stop loss: \d+ of \d+/.test(await page.locator('.ta-exit-said').innerText()), t[2][8]);
+  if (dir) await page.screenshot({ path: `${dir}/exits.png` });
+  await page.locator('.ta button', { hasText: 'Your real money' }).click();
+  t = await rows('.ta-exits');
+  const total = (k) => outcomes.reduce((a, o) => a + o[k].rs, 0);
+  check('exit test: the rupees add up, later buys told', t.every((r, k) => Math.abs(digits(r[1]) - total(k)) <= 1) && t[0][4] === '–' && / in 6$/.test(t[2][4]), t.map((r) => `${r[1]} ${r[4]}`).join(' | '));
+  await page.locator('.ta-since select').selectOption('avg50');
+  const list = await rows('.ta-replayed');
+  check('exit test: position by position under the rule picked', list.length === outcomes.length && list.some((r) => /under the 50-day average/.test(r[6])) && list.some((r) => r[6] === 'at the next open'), `${list.length} rows`);
+  // The second half failed on its own; tried again it comes.
+  check('exit test: a failure is said beside what is there', /could not be worked out/.test(await page.locator('.ta-rsi').innerText()));
+  broken = false;
+  await page.locator('.ta-rsi .jr-btn').click();
+  await page.waitForSelector('.ta-weekly', { timeout: 6000 });
+  check('exit test: tried again, only what failed is asked for', asked.exits === 1 && asked.rsi === 2, JSON.stringify(asked));
+  let w = await rows('.ta-weekly');
+  check('exit test: what followed over 8 weeks to begin with', w.length === 6 && w[1][1] === String(MOCK_WEEKLY_RSI.groups.second[1].n) && w[1][2] === signed(MOCK_WEEKLY_RSI.groups.second[1].avg), w[1].join(' '));
+  await page.locator('.ta-rsi button', { hasText: '26 weeks' }).click();
+  w = await rows('.ta-weekly');
+  const stall = await rows('.ta-stall');
+  check('exit test: and over 26, the tests with it', w[1][1] === String(MOCK_WEEKLY_RSI.groups.second[3].n) && stall.length === 9 && stall[1].at(-1) === 'Clearly worse' && stall[8].at(-1) === 'not judged', stall.map((r) => r.at(-1)).join(' | '));
+  check('exit test: the caveats are there', /Only companies listed today/.test(await page.locator('.ta-rsi').innerText()) && /not a promise/.test(await page.locator('.ta-exit-said').innerText()));
+  if (dir) await page.locator('.ta-rsi').scrollIntoViewIfNeeded().then(() => page.screenshot({ path: `${dir}/weekly.png` }));
+  await page.locator('.ta-episodes .jr-sym', { hasText: 'KAYNES' }).click();
+  await page.waitForTimeout(700);
+  const chart = await page.evaluate(() => {
+    const w = JSON.parse(localStorage.getItem('tradoor:workspace'));
+    return [w.links.green.market, w.panels['p-chart'].timeframe];
+  });
+  check('exit test: an episode opens on the linked chart, a week a bar', chart.join() === 'index:KAYNES_NS,1w', chart.join());
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.ta-exits', { timeout: 10_000 });
+  check('exit test: the view and its choices kept after a reload', (await page.locator('.ta-exits th').nth(1).textContent()) === 'Result' && (await page.locator('.ta-since select').inputValue()) === 'avg50');
+  check('exit test: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+  // A server from before it.
+  const old = await open(browser, PANEL, async () => null, { 'tradoor:trade-analytics-view': 'exits' }, (ctx) => ctx.route('**/api/tradebook/exits**', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: '' })));
+  await old.page.waitForSelector('.ta-trouble', { timeout: 10_000 });
+  check('exit test: an older server is said to be one', /update Stonky/.test(await old.page.locator('.ta').innerText()));
+  await old.context.close();
 }
 
 async function manualTicket(browser) {
@@ -5162,7 +5239,7 @@ async function realisedGains(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

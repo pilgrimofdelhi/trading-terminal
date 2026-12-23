@@ -50,11 +50,11 @@ const NEAR: f64 = 0.03;
 /// Days of prices an entry needs before it.
 const LEAST: usize = 50;
 /// The last price before an entry is this many calendar days old at most.
-const FRESH: i64 = 10;
+pub(super) const FRESH: i64 = 10;
 /// A price paid this far outside the day's range is of another scale than the chart.
-const OFF_CHART: f64 = 0.10;
+pub(super) const OFF_CHART: f64 = 0.10;
 /// A day's close under this share of the day before's, with no action known.
-const JUMP: f64 = 0.55;
+pub(super) const JUMP: f64 = 0.55;
 /// Sessions after a sale it is looked at again: one, three and six months, and a year.
 const LATER: [usize; 4] = [21, 63, 126, 252];
 /// Stock-days worked out at most, the newest kept: many years of daily trading.
@@ -111,6 +111,13 @@ pub trait Prices: Send + Sync {
     fn charges(&self) -> ChargesModel;
     /// Moves when any of it does.
     fn generation(&self) -> u64;
+    /// NIFTY 50's days whole, and every company listed on NSE (`RELIANCE_NS`): what the weekly RSI is tested on (`exits`).
+    fn index(&self) -> Vec<Bar> {
+        Vec::new()
+    }
+    fn universe(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The ratio of small numbers a split's or bonus's factor is, by its size alone (1 for 2, 5 for 1, 2 for 3), exact: the
@@ -400,12 +407,12 @@ pub struct Context {
 }
 
 /// Zerodha takes no brokerage on delivery, and ₹13 before GST a stock a day sold from the demat account.
-fn zerodha(m: ChargesModel) -> ChargesModel {
+pub(super) fn zerodha(m: ChargesModel) -> ChargesModel {
     ChargesModel { delivery_brokerage_pct: 0.0, dp_per_sell: 13.0, ..m }
 }
 
 /// A stock's day's charges by part: see [`StockDay::charges`].
-fn charges_of(rows: &[&Trade], model: &ChargesModel) -> [f64; 3] {
+pub(super) fn charges_of(rows: &[&Trade], model: &ChargesModel) -> [f64; 3] {
     let keys: Vec<String> = rows.iter().map(|t| if t.order.is_empty() { format!("{}|{}|{}", t.time, t.symbol, t.buy) } else { format!("{}|{}", t.order, t.buy) }).collect();
     let orders = orders_of(keys.iter().zip(rows).map(|(k, t)| (k.as_str(), OrderFill { buy: t.buy, qty: t.qty, price: t.price, day: t.date.clone() })));
     let of = |buy: bool| rows.iter().filter(|t| t.buy == buy).map(|t| t.qty).sum::<f64>();
@@ -565,7 +572,16 @@ impl Prices for Stores {
     }
 
     fn nifty(&self) -> HashMap<i64, f64> {
-        self.indices.days_of(crate::edgelab::NIFTY).into_iter().map(|c| (c.open_time.div_euclid(tradoor_core::time::DAY), c.close)).collect()
+        self.index().into_iter().map(|b| (b.day, b.close)).collect()
+    }
+
+    fn index(&self) -> Vec<Bar> {
+        self.bars(crate::edgelab::NIFTY)
+    }
+
+    fn universe(&self) -> Vec<String> {
+        // Companies: a fund's price is not a stock's.
+        self.indices.nse_stocks().map(|b| b.symbols()).unwrap_or_default().into_iter().filter(|(_, _, isin)| isin.starts_with("INE")).map(|(symbol, ..)| symbol).collect()
     }
 
     fn regime(&self) -> BTreeMap<i64, u8> {

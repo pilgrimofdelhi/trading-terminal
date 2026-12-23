@@ -21,11 +21,13 @@
 pub mod cases;
 pub mod config;
 pub mod data;
+pub mod exits;
 pub mod fundamentals;
 pub mod lists;
 pub mod matrix;
 pub mod momentum;
 pub mod prepare;
+pub mod rsi_weeks;
 pub mod run;
 pub mod setup;
 pub mod shortlist;
