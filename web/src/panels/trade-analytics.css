@@ -1,0 +1,60 @@
+/* Holdings → Analytics (panels/TradeAnalytics): loaded with its chunk, over the journal's own (trade-journal.css). */
+.ta { flex: 1; height: auto; }
+.ta-about, .ta-few { margin: 0; color: var(--muted); font-size: .6875rem; line-height: 1.5; }
+.ta-few { color: var(--text); }
+.ta-trouble { padding: 4px 0; border-bottom: 0; }
+.ta-box { margin: 0; padding: 6px 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.ta h4 { margin: 0; color: var(--text); font-size: .75rem; font-weight: 600; }
+.ta-found { margin: 4px 0 0; padding-left: 16px; color: var(--text); line-height: 1.55; }
+.ta-cards { flex: none; }
+.ta-body > * { flex: none; }
+
+.ta-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.ta-wide { grid-column: 1 / -1; }
+.ta figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin-bottom: 6px; color: var(--muted); font-size: .6875rem; }
+.ta figcaption b { color: var(--text); font-weight: 600; }
+.ta-plot svg { cursor: crosshair; touch-action: pan-y; }
+.ta-at { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.ta-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; color: var(--muted); font-size: .625rem; }
+.ta-cols { position: relative; display: flex; align-items: stretch; gap: 1px; height: 96px; }
+.ta-col { position: relative; flex: 1 1 0; min-width: 0; }
+.ta-col:hover { background: var(--raise); }
+.ta-col i { position: absolute; left: 0; right: 0; min-height: 1px; border-radius: 2px; }
+.ta-col i.pos { background: var(--bull); }
+.ta-col i.neg { background: var(--bear); }
+.ta-spread { gap: 2px; border-bottom: 1px solid var(--border); }
+.ta-n { position: absolute; top: 0; left: 0; right: 0; color: var(--text); font-size: .625rem; text-align: center; }
+.ta-zero { position: absolute; left: 0; right: 0; height: 0; margin: 0; border: 0; border-top: 1px solid var(--border); }
+.ta-edges { position: relative; height: 14px; margin-top: 4px; color: var(--muted); font-size: .625rem; }
+.ta-edges span { position: absolute; transform: translateX(-50%); }
+
+.ta-groups { display: flex; flex-direction: column; gap: 6px; }
+.ta-table th[scope='row'] { max-width: 340px; color: var(--text); text-align: left; white-space: normal; border-bottom: 1px solid var(--grid); }
+.ta-table th[scope='row'] em { margin-left: 6px; padding: 0 5px; color: var(--muted); font-size: .625rem; font-style: normal; background: var(--surface-3); border-radius: 8px; white-space: nowrap; }
+.ta-table small { display: block; color: var(--muted); font-size: .625rem; line-height: 1.4; }
+.ta-table tr.few td { color: var(--muted); }
+.jr-track i.ta-dimbar { background: var(--muted); }
+
+.ta-out { display: flex; flex-direction: column; gap: 6px; }
+.ta-out summary { color: var(--text); cursor: pointer; }
+.ta-warn { border-color: var(--warn); }
+.ta-doubt { margin: 6px 0 0; color: var(--muted); line-height: 1.5; }
+.ta-notes { margin: 0; padding-left: 16px; color: var(--muted); font-size: .6875rem; line-height: 1.5; }
+.ta-notes:empty { display: none; }
+
+.ta-sort { padding: 0; color: inherit; font: inherit; background: none; border: 0; cursor: pointer; }
+.ta-sort:hover, .ta-sort.on { color: var(--text); }
+.ta-trades tr.active td { background: var(--surface-3); }
+.ta-trades .jr-tag { margin-left: 5px; }
+.ta-more { align-self: center; }
+
+@container (max-width: 560px) {
+  .ta-charts { grid-template-columns: minmax(0, 1fr); }
+  .ta-table th[scope='row'] { min-width: 130px; }
+}
+/* Every column still seen in a panel a phone wide. */
+@container (max-width: 440px) {
+  .ta .jr-table th, .ta .jr-table td { padding-inline: 3px; font-size: .6875rem; }
+  .ta-table th[scope='row'] { min-width: 96px; }
+}
+.ta .jr-bar > :first-child { flex-wrap: wrap; height: auto; max-width: 100%; }

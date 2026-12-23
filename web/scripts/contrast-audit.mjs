@@ -125,6 +125,8 @@ const PANELS = [
   // Stonky's sectors over every year: before 2018 (Dhan's daily bars) in italics left of a dashed line, the History chooser.
   ['sectors-season-older', { type: 'sectors', season: true, ss: { src: 'sector' } }],
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
+  // The tradebook's trades figured: tinted bars, groups too small to judge in grey, a trade held out.
+  ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-funds', { type: 'account', tab: 'funds' }],
   ['tradeplan', { type: 'tradeplan' }],

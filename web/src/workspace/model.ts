@@ -317,8 +317,8 @@ export interface HoldingsPanelState extends PanelBase {
   type: 'holdings';
   /** How each holding's stop is set (lib/holdings). */
   stop: 'cost8' | 'cost6' | 'ltp6' | 'sma20' | 'sma50' | 'atr2';
-  /** The holdings, the gains realised from the tradebook, or the two compared. */
-  view: 'holdings' | 'gains' | 'reconcile';
+  /** The holdings, the gains realised from the tradebook, how its trades went, or the holdings against it. */
+  view: 'holdings' | 'gains' | 'analytics' | 'reconcile';
   /** Where the holdings come from: the owner's Dhan account, the CSV kept in this browser, or both in one table. Unset: Dhan where the account answers, else the CSV. */
   source?: 'dhan' | 'csv' | 'both';
 }
@@ -734,7 +734,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
   if (p.type === 'econ') p.scope = raw.scope === 'core' ? 'core' : 'all';
   if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
   if (p.type === 'holdings' && ['cost6', 'ltp6', 'sma20', 'sma50', 'atr2'].includes(raw.stop as string)) p.stop = raw.stop as typeof p.stop;
-  if (p.type === 'holdings' && (raw.view === 'gains' || raw.view === 'reconcile')) p.view = raw.view;
+  if (p.type === 'holdings' && (raw.view === 'gains' || raw.view === 'analytics' || raw.view === 'reconcile')) p.view = raw.view;
   if (p.type === 'holdings' && ['dhan', 'csv', 'both'].includes(raw.source as string)) p.source = raw.source as typeof p.source;
   if (p.type === 'account' && ['holdings', 'orders', 'trades', 'funds'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
   if (p.type === 'sectors') {

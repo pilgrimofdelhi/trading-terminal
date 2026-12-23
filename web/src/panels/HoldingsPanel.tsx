@@ -6,12 +6,12 @@
  * holdings' returns beside NIFTY 50's. The holdings file never leaves the
  * browser: the server sends every stock's health, and the holdings are picked
  * from it here. The tradebook is the owner's on his server, anyone else's in
- * the browser (lib/tradebook-store).
+ * the browser (lib/tradebook-store); its Analytics view is panels/TradeAnalytics.
  * Or, for the server's owner, the holdings of the Dhan account (lib/account):
  * the source switch picks, Dhan by default where the account answers; Both puts
  * the two in one table, a stock a row (lib/holdings mergeHoldings).
  */
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, onCleanup, Show, Suspense } from 'solid-js';
 import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
 import { Segmented } from '../components/controls';
 import { analyse, flowsOf, isLong, xirr, type Book, type Closed, type Open } from '../lib/tradebook';
@@ -28,6 +28,10 @@ import { KeyedFor } from '../components/KeyedFor';
 import { MarketNote } from '../components/MarketNote';
 import { useFeed } from '../lib/live-market';
 import { healthFeed, screensFeed } from '../lib/market-feeds';
+import { lazy } from '../lib/lazy';
+
+/** Loaded when its view is first opened. */
+const TradeAnalytics = lazy(() => import('./TradeAnalytics').then((m) => ({ default: m.TradeAnalytics })));
 
 /** NIFTY 50's daily closes, for its returns beside the holdings'. */
 async function niftyCloses(): Promise<number[]> {
@@ -220,6 +224,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           items={[
             { id: 'holdings', label: tl('Holdings'), tip: 'Each holding’s health, risk and returns' },
             { id: 'gains', label: tl('Realised'), tip: 'Gains realised from the tradebook, by financial year: intraday, short and long-term' },
+            { id: 'analytics', label: tl('Analytics'), tip: 'How your closed trades went, from the tradebook: win rate, gains against losses, and which setups they came from' },
             { id: 'reconcile', label: tl('Reconcile'), tip: 'The holdings file against what the tradebook leaves open' },
           ]}
           value={props.panel.view}
@@ -256,6 +261,11 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
       </Show>
       <Show when={props.panel.view === 'gains'}>
         <Gains book={book()} fy={fy()} onFy={setFy} open={open} />
+      </Show>
+      <Show when={props.panel.view === 'analytics'}>
+        <Suspense fallback={<div class="empty">{tl('Loading…')}</div>}>
+          <TradeAnalytics open={open} active={marketOf(props.panel)} onAdd={() => tradeFiles.click()} />
+        </Suspense>
       </Show>
       <Show when={props.panel.view === 'reconcile'}>
         {/* The tradebook is Zerodha's: in Both, it is set against the Zerodha file alone, not Dhan's holdings. */}
