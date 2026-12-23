@@ -370,7 +370,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                 books.push(Books { row: k, col: c, days: pruned[r.screen].len(), list_days, whole: of(k), strongest: of(k + 1), weakest: of(k + 2) });
             }
         }
-        Draft::new(&books, keep, sl.min_trades, cfg.settings.capital, stats::split_day(&all_days, cfg.oos_fraction), cfg.bootstrap)
+        Draft::new(&books, keep, sl.min_trades, cfg.settings.capital, &all_days, stats::split_day(&all_days, cfg.oos_fraction), cfg.bootstrap)
     });
     let extra = strength.as_ref().map(Draft::p_values).unwrap_or_default();
     let rows: Vec<RowInfo> = rows
@@ -423,7 +423,7 @@ pub fn shortlist_notes(cfg: &RunConfig) -> Vec<String> {
     ]);
     if let Some(k) = cfg.shortlist.strongest {
         n.push(format!(
-            "Strongest and weakest {k}: each day's list (after the liquidity floor) ranked against itself as the Trade Plan's \"Keep strongest\" does: the average of a name's percentile ranks over 5, 21 and 63 trading days' returns, each over its own volatility, from closes up to the day before. Same-time signals still go by the list's own order. A name with too little history has no rank: it is among the strongest only when there is room, never among the weakest. They are compared only on days whose list had more than {k} ranked names; on a list shorter than {} a name can be in both, which makes any gap look smaller. The drawdowns there are of realised P&L.",
+            "Strongest and weakest {k}: each day's list (after the liquidity floor) ranked against itself as the Trade Plan's \"Keep strongest\" does: the average of a name's percentile ranks over 5, 21 and 63 trading days' returns, each over its own volatility, from closes up to the day before. Same-time signals still go by the list's own order. A name with too little history has no rank: it is among the strongest only when there is room, never among the weakest. They are compared, each with the whole list too, only on days whose list had more than {k} ranked names; on a list shorter than {} a name can be in both, which makes any gap look smaller. Sessions are resampled in blocks as long as nine in ten of the trades were held. The drawdowns there are of realised P&L.",
             2 * k
         ));
     }

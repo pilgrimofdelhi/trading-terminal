@@ -164,7 +164,7 @@ pub fn bootstrap_grouped(groups: &[(f64, usize)], iterations: u32, seed: u64) ->
     if groups.len() < 2 || items < 2 || iterations == 0 {
         return None;
     }
-    bootstrap_days(groups.len(), iterations, seed, |picked| {
+    bootstrap_blocks(groups.len(), 1, iterations, seed, |picked| {
         let (sum, n) = picked.iter().fold((0.0, 0usize), |(sum, n), &i| (sum + groups[i].0, n + groups[i].1));
         Some(sum / n.max(1) as f64)
     })
@@ -172,7 +172,9 @@ pub fn bootstrap_grouped(groups: &[(f64, usize)], iterations: u32, seed: u64) ->
 
 /// The bootstrap 90% interval and standard error of any figure worked out from whole days: `of` is given the
 /// days drawn (`days` of them, by index, with replacement), and is none for a draw that has no such figure.
-pub fn bootstrap_days(days: usize, iterations: u32, seed: u64, of: impl Fn(&[usize]) -> Option<f64>) -> Option<([f64; 2], f64)> {
+/// With `block` over 1 they are drawn in runs of that many consecutive days (the last day followed by the
+/// first): what lasts from one day into the next, a trade held for a week, stays together.
+pub fn bootstrap_blocks(days: usize, block: usize, iterations: u32, seed: u64, of: impl Fn(&[usize]) -> Option<f64>) -> Option<([f64; 2], f64)> {
     if days < 2 || iterations == 0 {
         return None;
     }
@@ -180,7 +182,10 @@ pub fn bootstrap_days(days: usize, iterations: u32, seed: u64, of: impl Fn(&[usi
     let mut picked = vec![0; days];
     let mut means: Vec<f64> = (0..iterations)
         .filter_map(|_| {
-            picked.iter_mut().for_each(|p| *p = rng.below(days));
+            for run in picked.chunks_mut(block.max(1)) {
+                let start = rng.below(days);
+                run.iter_mut().enumerate().for_each(|(i, p)| *p = (start + i) % days);
+            }
             of(&picked)
         })
         .collect();

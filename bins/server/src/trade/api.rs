@@ -20,7 +20,7 @@ use serde_json::Value;
 use tradoor_brokers::{BoxFuture, IstDate};
 use tradoor_engine::Settings;
 
-use super::service::{ManualOrder, PlanItem, Trade};
+use super::service::{ManualOrder, PlanAsk, Trade};
 use crate::api::{ApiError, ApiResult};
 use crate::brokers::{owner_only, Caller};
 
@@ -135,7 +135,7 @@ async fn plan_get(State(api): State<TradeApi>, headers: HeaderMap, Query(ask): Q
 #[derive(Deserialize)]
 struct PlanBody {
     date: Option<String>,
-    items: Vec<PlanItem>,
+    items: Vec<PlanAsk>,
 }
 
 async fn plan_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {

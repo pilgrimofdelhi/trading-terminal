@@ -13,7 +13,7 @@ use tradoor_brokers::{FeedEvent, IstDate, NseClock, OrderStatus, Segment, Tick};
 use tradoor_core::Candle;
 use tradoor_engine::{ExitReason, ItemMode, ItemProduct, Mode, PositionStatus, Product, Settings};
 
-use super::service::{ManualOrder, PlanItem, Trade};
+use super::service::{ManualOrder, PlanAsk, PlanItem, Trade};
 use super::MarketInfo;
 use crate::live::tests::{instrument, rig, Lists, Rig, MON};
 use crate::live::LiveEvent;
@@ -33,12 +33,20 @@ struct FakeInfo {
     mtf: Mutex<HashMap<String, Option<f64>>>,
     rvol: Mutex<HashMap<String, f64>>,
     regime: Mutex<Option<axum::body::Bytes>>,
+    /// Markets whose daily bars end a trading day before the rest's; with a count, for that many reads only.
+    behind: Mutex<HashMap<String, usize>>,
 }
 
 impl MarketInfo for FakeInfo {
     fn daily(&self, market: &str, today: IstDate) -> Vec<Candle> {
         // The fixture's bars, dated back from the day the bhavcopy has (yesterday's trading day).
-        let bars = self.daily.lock().unwrap().get(market).cloned().unwrap_or_default();
+        let mut bars = self.daily.lock().unwrap().get(market).cloned().unwrap_or_default();
+        if let Some(n) = self.behind.lock().unwrap().get_mut(market).filter(|n| **n > 0) {
+            *n -= 1;
+            let days = self.days_before(today, bars.len());
+            bars.pop();
+            return bars.into_iter().zip(days).map(|(c, d)| Candle { open_time: d.utc_midnight_ms(), ..c }).collect();
+        }
         let days = self.days_before(today, bars.len());
         bars.into_iter().zip(days).map(|(c, d)| Candle { open_time: d.utc_midnight_ms(), ..c }).collect()
     }
@@ -3547,4 +3555,80 @@ async fn a_list_is_ranked_at_the_last_completed_close() {
     t.timer(15, 32, 1).await;
     assert_eq!(t.trade.strength_view(tue).await["asOf"], "2026-12-14");
     assert_eq!(t.trade.strength_view(MON.add_days(8)).await["rows"], json!([]), "a day with no list");
+}
+
+/// A day's file landing between the reads of a list's stocks: those a day behind are read again at once, and what
+/// still lacks the day is ranked with the rest at the session before, not left without a rank.
+#[tokio::test]
+async fn a_list_is_ranked_at_one_close_while_a_day_s_file_lands() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    let names = ["index:S1_NS", "index:S2_NS", "index:S3_NS", "index:S4_NS"];
+    for (k, m) in names.iter().enumerate() {
+        t.info.daily.lock().unwrap().insert(m.to_string(), drifting(90, 0.001 * k as f64));
+    }
+    let tue = MON.add_days(1);
+    let list = |n: usize| names[..n].iter().map(|m| PlanItem { market: m.to_string(), mode: ItemMode::Inherit, product: ItemProduct::Auto, benched: false }).collect::<Vec<_>>();
+    *t.info.last_day.lock().unwrap() = Some(MON);
+    t.timer(15, 50, 0).await;
+    // Read before the file came in for two of them, the other two after: the first two are read again.
+    t.info.behind.lock().unwrap().extend([(names[0].to_string(), 1), (names[1].to_string(), 1)]);
+    t.trade.put_plan(tue, list(4)).await.unwrap();
+    let v = t.trade.strength_view(tue).await;
+    assert_eq!((v["asOf"].clone(), v["ranked"].clone()), (json!("2026-12-14"), json!(4)));
+    // The same with the stale ones kept from an earlier answer, pasted with new names a moment later.
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    t.info.behind.lock().unwrap().extend([(names[0].to_string(), 1), (names[1].to_string(), 1)]);
+    t.trade.put_plan(tue, list(2)).await.unwrap();
+    assert_eq!(t.trade.strength_view(tue).await["asOf"], "2026-12-11");
+    t.trade.put_plan(tue, list(4)).await.unwrap();
+    let v = t.trade.strength_view(tue).await;
+    assert_eq!((v["asOf"].clone(), v["ranked"].clone()), (json!("2026-12-14"), json!(4)));
+    // Half of them without the day however often read: all four ranked at Friday's close, nobody "No close".
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    t.info.behind.lock().unwrap().extend([(names[0].to_string(), 99), (names[1].to_string(), 99)]);
+    let v = t.trade.strength_view(tue).await;
+    assert_eq!((v["asOf"].clone(), v["expected"].clone(), v["ranked"].clone()), (json!("2026-12-11"), json!("2026-12-14"), json!(4)));
+}
+
+/// A page from before the bench sends no `benched`: the list is saved with each stock's bench as it was, today's
+/// and another day's.
+#[tokio::test]
+async fn an_older_page_does_not_empty_the_bench() {
+    let t = T::new(settings(Mode::Auto)).await;
+    for day in [MON, MON.add_days(1)] {
+        t.trade.put_plan(day, vec![PlanItem { market: A.into(), mode: ItemMode::Inherit, product: ItemProduct::Auto, benched: true }]).await.unwrap();
+        let ask: Vec<PlanAsk> = serde_json::from_value(json!([{ "market": A, "mode": "auto", "product": "mis" }, { "market": B }])).unwrap();
+        t.trade.put_plan(day, ask).await.unwrap();
+        let of = |p: super::service::Plan| p.items.into_iter().map(|i| (i.market, i.mode, i.benched)).collect::<Vec<_>>();
+        assert_eq!(of(t.trade.plan_of(day).await), [(A.to_string(), ItemMode::Auto, true), (B.to_string(), ItemMode::Inherit, false)], "{day}");
+        // Said outright, it is what it says.
+        let ask: Vec<PlanAsk> = serde_json::from_value(json!([{ "market": A, "benched": false }, { "market": B, "benched": true }])).unwrap();
+        t.trade.put_plan(day, ask).await.unwrap();
+        assert_eq!(of(t.trade.plan_of(day).await).iter().map(|i| i.2).collect::<Vec<_>>(), [false, true]);
+    }
+}
+
+/// The server going down after a stock is benched and before the book is saved: the entry still in the book is
+/// cancelled as it opens; the owner's own order is left.
+#[tokio::test]
+async fn a_benched_stock_s_entry_does_not_come_back_with_a_restart() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    let item = |benched: bool| PlanItem { market: B.into(), mode: ItemMode::Auto, product: ItemProduct::Auto, benched };
+    t.trade.put_plan(MON, vec![item(false)]).await.unwrap();
+    t.tick(B, 9, 16, 0, 199.0).await;
+    for price in [195.0, 194.0] {
+        t.trade.order(mbuy(B, 10, "limit", Some(price), "intraday", Some(190.0))).unwrap();
+    }
+    t.trade.with(|i| i.st.pending[0].manual = false);
+    t.timer(9, 17, 0).await;
+    t.trade.flush().await;
+    // The day's file says benched; the book is from before.
+    let path = t.trade.store_dir().join("plan").join(format!("{}.json", super::store::ymd(MON)));
+    std::fs::write(&path, serde_json::to_vec(&super::service::Plan { date: MON.to_string(), items: vec![item(true)] }).unwrap()).unwrap();
+    assert_eq!(t.paper_orders_open(), 2);
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    assert_eq!(t.trade.with(|i| i.st.pending.iter().map(|e| (e.manual, e.plan.entry_limit)).collect::<Vec<_>>()), [(true, 194.0)]);
+    assert_eq!(t.paper_orders_open(), 1);
+    t.trade.flush().await;
+    assert!(t.journal(MON).iter().any(|l| l["type"] == "entryCancelled" && l["benched"] == true));
 }

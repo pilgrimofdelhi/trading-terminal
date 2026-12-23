@@ -286,6 +286,8 @@ export interface RowInfo {
 /** A list traded one way over the days compared: whole, its strongest or its weakest. */
 export interface StrengthSide {
   trades: number;
+  /** The days it entered on. */
+  entryDays: number;
   expectancyR: number;
   winRate: number;
   profitFactor: number | null;
@@ -304,12 +306,18 @@ export interface StrengthPair {
   strongest: StrengthSide;
   whole: StrengthSide;
   weakest: StrengthSide;
+  /** The strongest less the weakest, and less the whole list. */
+  vsWeakest: StrengthGap;
+  vsWhole: StrengthGap;
+  verdict: Verdict;
+}
+
+export interface StrengthGap {
   diffR: number;
   ci90: [number, number] | null;
   oosDiffR: number | null;
   pValue: number | null;
   holm: boolean;
-  verdict: Verdict;
 }
 
 export interface StrengthReport {
@@ -717,7 +725,7 @@ export function columnsOf(models: readonly ModelSpec[]): { id: string; label: st
 export const pairCount = (screens: number, models: readonly ModelSpec[], strongest = false): number => screens * (strongest ? 3 : 1) * columnsOf(models).length;
 
 /** The strength test's verdict, in a word or two. */
-export const STRENGTH_WORD: Record<string, string> = { edge: 'Strength helps', noEdge: 'No help', decays: 'Did not hold', inconclusive: 'Not proven', insufficient: 'Too thin' };
+export const STRENGTH_WORD: Record<string, string> = { edge: 'Strength helps', orders: 'In order, not better', noEdge: 'No help', decays: 'Did not hold', inconclusive: 'Not proven', insufficient: 'Too thin' };
 
 /** Pairs with no edge whose 90% interval still clears zero, on average: 5% of those tested. */
 export const expectedFalse = (pairs: number): number => 0.05 * pairs;
@@ -916,7 +924,7 @@ export function holdTxt(min: number): string {
 
 export const toneOf = (v: number | null | undefined): 'pos' | 'neg' | 'flat' => (v == null || !Number.isFinite(v) || Math.abs(v) < 1e-9 ? 'flat' : v > 0 ? 'pos' : 'neg');
 
-export const VERDICT_TONE: Record<string, 'pos' | 'neg' | 'warn' | 'flat'> = { edge: 'pos', noEdge: 'neg', decays: 'warn', inconclusive: 'warn', insufficient: 'flat' };
+export const VERDICT_TONE: Record<string, 'pos' | 'neg' | 'warn' | 'flat'> = { edge: 'pos', noEdge: 'neg', decays: 'warn', orders: 'warn', inconclusive: 'warn', insufficient: 'flat' };
 
 export const EXIT_TEXT: Record<string, string> = {
   stop: 'Stop',

@@ -633,11 +633,14 @@ const EL_MATRIX = {
   method: 'Each pair with at least 50 trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm’s step-down over the 87 judged pairs keeps the chance of any false edge at 5%; the corrected interval is Bonferroni’s (±3.25 standard errors); an edge also needs at least 15 out-of-sample trades with a positive expectancy.',
 };
 // The strongest of each list against the whole of it and its weakest: every verdict.
-const EL_SIDE = (e, trades) => ({ trades, expectancyR: e, winRate: 41.7, profitFactor: e > 0 ? 1.42 : 0.81, net: e * 12_34_567, maxDdPct: 12.3, maxDdR: 14.7 });
+const EL_SIDE = (e, trades) => ({ trades, entryDays: 512, expectancyR: e, winRate: 41.7, profitFactor: e > 0 ? 1.42 : 0.81, net: e * 12_34_567, maxDdPct: 12.3, maxDdR: 14.7 });
 EL_MATRIX.strength = {
   keep: 30,
-  verdict: { kind: 'inconclusive', text: 'Could be luck: the strongest 30 made +0.12R a trade, the whole list +0.04R, the weakest 30 -0.07R; the gap of +0.19R (90% interval +0.02R…+0.36R) is not enough after testing 87 pairs and 5 strength comparisons together.' },
-  pairs: ['edge', 'noEdge', 'decays', 'inconclusive', 'insufficient'].map((kind, i) => ({ row: i, col: 0, days: 612 - i * 100, listDays: 1_234, strongest: EL_SIDE(0.21 - i * 0.1, 1_234), whole: EL_SIDE(0.05, 2_345), weakest: EL_SIDE(-0.12, 987), diffR: 0.33 - i * 0.1, ci90: [0.12 - i * 0.1, 0.54 - i * 0.1], oosDiffR: kind === 'decays' ? -0.08 : 0.27, pValue: 0.002, holm: kind === 'edge', verdict: { kind, text: `${kind}: a sentence that says what the three made and whether it stands.` } })),
+  verdict: { kind: 'orders', text: 'Strength put the trades in order, but keeping only the strongest is not shown to beat the whole list: the strongest 30 made +0.12R a trade, the whole list +0.10R, the weakest 30 -0.07R; their lead of +0.02R (90% interval -0.05R…+0.09R) over it is not enough after testing 87 pairs and 12 strength comparisons together. In total the strongest made less: ₹14.81L against ₹24.69L for the whole list, on 1234 trades against 2345.' },
+  pairs: ['edge', 'orders', 'noEdge', 'decays', 'inconclusive', 'insufficient'].map((kind, i) => {
+    const gap = (d) => ({ diffR: d, ci90: [d - 0.21, d + 0.21], oosDiffR: kind === 'decays' ? -0.08 : d - 0.03, pValue: 0.002, holm: kind === 'edge' });
+    return { row: i, col: 0, days: 612 - i * 100, listDays: 1_234, block: 1, strongest: EL_SIDE(0.21 - i * 0.1, 1_234), whole: EL_SIDE(0.05, 2_345), weakest: EL_SIDE(-0.12, 987), vsWeakest: gap(0.33 - i * 0.1), vsWhole: gap(0.16 - i * 0.1), verdict: { kind, text: `${kind}: a sentence that says what the three made and whether it stands.` } };
+  }),
 };
 const EL_SL_CONFIG = { ...EL_CONFIG, stress: { fill: 'stopFirst', slippageMult: 2 }, mode: 'shortlists', shortlist: { screens: EL_SCREENS.map((s) => s[0]), models: [], minTrades: 50, familyAlpha: 0.05 } };
 const EL_SL_RUN = { ...EL_RUN, id: '20261217-061500-b2c3d4', mode: 'shortlists', pairs: 98, judged: 87, edges: 3, variants: [] };

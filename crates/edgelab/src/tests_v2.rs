@@ -582,15 +582,17 @@ fn strength_is_found_where_it_pays_and_not_where_it_does_not() {
     let c = &s.pairs[0];
     assert_eq!((s.keep, s.pairs.len()), (12, 1));
     assert!(c.strongest.expectancy_r > c.whole.expectancy_r + 0.1 && c.whole.expectancy_r > c.weakest.expectancy_r + 0.1, "{c:?}");
-    assert!(c.holm && c.days > 100 && c.strongest.trades > 100 && c.oos_diff_r.unwrap() > 0.0, "{c:?}");
+    assert!(c.vs_weakest.holm && c.vs_whole.holm && c.days > 100 && c.strongest.trades > 100 && c.vs_whole.oos_diff_r.unwrap() > 0.0, "{c:?}");
+    // Better each, and fewer: less in all, and said so.
+    assert!(c.strongest.net < c.whole.net && s.verdict.text.contains("In total the strongest made less"), "{}", s.verdict.text);
     assert_eq!(s.verdict.kind, "edge", "{}", s.verdict.text);
     // The comparison is in the family the pairs are judged by.
-    assert!(mx.method.contains("3 pairs and 1 strength comparison judged"), "{}", mx.method);
-    assert!(s.verdict.text.contains("after testing 3 pairs and 1 strength comparison together"), "{}", s.verdict.text);
+    assert!(mx.method.contains("3 pairs and 2 strength comparisons judged"), "{}", mx.method);
+    assert!(s.verdict.text.contains("after testing 3 pairs and 2 strength comparisons together"), "{}", s.verdict.text);
     // (b) The same leaders and laggards, whose breakouts turn out alike.
     let (_, _, r) = strength_run(Phases::Nothing, 12);
     let s = r.matrix.as_ref().unwrap().strength.as_ref().unwrap();
-    assert!(!s.pairs[0].holm && s.verdict.kind != "edge", "{}", s.verdict.text);
+    assert!(!s.pairs[0].vs_weakest.holm && !s.pairs[0].vs_whole.holm && s.verdict.kind != "edge", "{}", s.verdict.text);
     assert!(s.pairs[0].strongest.trades > 100, "not for want of trades");
     // Too few names to prune: it says so.
     let (_, _, r) = strength_run(Phases::Pay, 40);
