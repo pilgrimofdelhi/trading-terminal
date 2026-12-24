@@ -411,7 +411,7 @@ export function answer(path, q) {
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
-    // The owner's own trades (Chart settings → Trades, Holdings → Realised and Analytics): invented (mock-tradebook.mjs),
+    // The owner's own trades (Chart settings → My trades, Holdings → Realised and Analytics): invented (mock-tradebook.mjs),
     // on stocks no scene's chart shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
     case '/api/tradebook':
       return { trades: MOCK_TRADEBOOK.trades, total: MOCK_TRADEBOOK.trades.length, first: MOCK_TRADEBOOK.trades[0][2], last: MOCK_TRADEBOOK.trades.at(-1)[2], years: [], trouble: null };

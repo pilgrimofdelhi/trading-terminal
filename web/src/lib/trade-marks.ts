@@ -106,7 +106,7 @@ export class Isins {
   }
 }
 
-/** The chart settings' keys (Chart settings → Trades), kept with the chart's look: `1` or `0`, or as named. */
+/** The chart settings' keys (Chart settings → My trades), kept with the chart's look: `1` or `0`, or as named. */
 export const TRADES = { on: 'trades', real: 'tradesReal', paper: 'tradesPaper', style: 'tradesStyle', price: 'tradesPrice', qty: 'tradesQty', buy: 'tradesBuy', sell: 'tradesSell' } as const;
 /** What each is until set: marks on, of both kinds, with neither price nor quantity. */
 export const TRADE_DEFAULTS: Record<string, string> = { [TRADES.on]: '1', [TRADES.real]: '1', [TRADES.paper]: '1', [TRADES.style]: 'label', [TRADES.price]: '0', [TRADES.qty]: '0' };

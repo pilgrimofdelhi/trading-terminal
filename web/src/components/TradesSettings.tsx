@@ -1,13 +1,14 @@
 /**
- * Chart settings → Trades: the reader's own buys and sells on the candles
- * (lib/trade-marks), which kinds, how they look, and the Zerodha tradebooks
- * they come from (lib/tradebook-store): files chosen or dropped here, any
- * number at once, each with its own line of what it brought.
+ * Chart settings → My trades: the reader's own buys and sells on the candles
+ * (lib/trade-marks), their position's lines (lib/my-position), and, last, the
+ * Zerodha tradebooks both come from (lib/tradebook-store): files chosen or
+ * dropped here, any number at once, each with its own line of what it brought.
  */
 import { createSignal, For, type JSX, onMount, Show } from 'solid-js';
 import { ColorField } from './ColorField';
 import { tl, tlf } from '../lib/i18n';
 import { stockExchange } from '../lib/markets';
+import { MINE } from '../lib/my-position';
 import { TRADES } from '../lib/trade-marks';
 import { type FileResult, forgetTradebook, importTradebooks, loadTradebook, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
 
@@ -19,16 +20,20 @@ export interface TradesSettingsProps {
   get(k: string): string;
   set(k: string, v: string | null): void;
   Row(p: { label: string; tip?: string; children: JSX.Element }): JSX.Element;
+  /** A group of rows under its switch, dimmed while that is off. */
+  Group(p: { label: string; tip?: string; on: boolean; flip(): void; children: JSX.Element }): JSX.Element;
+  /** What stands between the position and the tradebooks: the paper buttons. */
+  children: JSX.Element;
 }
 
 export default function TradesSettings(props: TradesSettingsProps) {
   const Row = props.Row;
+  const Group = props.Group;
   const [results, setResults] = createSignal<FileResult[]>([]);
   const [over, setOver] = createSignal(false);
   let file!: HTMLInputElement;
   onMount(() => void loadTradebook());
   const on = (k: string) => props.get(k) === '1';
-  const off = () => !on(TRADES.on);
   const facts = tradebookFacts;
   const take = async (files: FileList | null | undefined) => {
     const list = [...(files ?? [])];
@@ -42,16 +47,16 @@ export default function TradesSettings(props: TradesSettingsProps) {
     const wrong = await forgetTradebook();
     setResults(wrong ? [{ name: tl('Not forgotten'), ok: false, text: wrong }] : []);
   };
-  const Tick = (p: { k: string; label: string; master?: boolean }) => (
+  const Tick = (p: { k: string; label: string }) => (
     <label class="set-check">
-      <input type="checkbox" checked={on(p.k)} disabled={!p.master && off()} onChange={() => props.set(p.k, on(p.k) ? '0' : '1')} />
+      <input type="checkbox" checked={on(p.k)} onChange={() => props.set(p.k, on(p.k) ? '0' : '1')} />
       <span>{tl(p.label)}</span>
     </label>
   );
   const Colour = (p: { k: string; from: string; label: string }) => (
     <>
       <span class="dim">{tl(p.label)}</span>
-      <ColorField alpha={false} title={tlf('{0} colour', tl(p.label))} disabled={off()} value={(props.get(p.k) || props.get(p.from)).slice(0, 7)} onChange={(v) => props.set(p.k, v)} />
+      <ColorField alpha={false} title={tlf('{0} colour', tl(p.label))} value={(props.get(p.k) || props.get(p.from)).slice(0, 7)} onChange={(v) => props.set(p.k, v)} />
     </>
   );
 
@@ -71,13 +76,10 @@ export default function TradesSettings(props: TradesSettingsProps) {
         void take(e.dataTransfer?.files);
       }}
     >
-      <h3 class="set-sub">{tl('Your trades')}</h3>
       <Show when={!stockExchange(props.market)}>
-        <p class="trs-note dim">{tl('Trades are marked on NSE and BSE stocks’ charts.')}</p>
+        <p class="trs-note dim">{tl('Your trades and position are drawn on NSE and BSE stocks’ charts.')}</p>
       </Show>
-      <Row label="Show my trades" tip="A round B under the candle you bought on, a round S over the one you sold on. They are in pictures of the chart too">
-        <Tick k={TRADES.on} label="Buy and Sell on the candles" master />
-      </Row>
+      <Group label="Buy and sell labels" tip="A round B under the candle you bought on, a round S over the one you sold on. They are in pictures of the chart too" on={on(TRADES.on)} flip={() => props.set(TRADES.on, on(TRADES.on) ? '0' : '1')}>
       <Row label="Which" tip="Real: your tradebook’s and those done through Dhan. Paper trades are only outlined, never filled in, so they are not taken for real ones">
         <Tick k={TRADES.real} label="Real trades" />
         <Tick k={TRADES.paper} label="Paper trades" />
@@ -86,7 +88,7 @@ export default function TradesSettings(props: TradesSettingsProps) {
         <div class="seg-mini" role="group" aria-label={tl('Mark style')}>
           <For each={[['label', 'B and S'], ['arrow', 'Arrows']]}>
             {([v, label]) => (
-              <button classList={{ on: (props.get(TRADES.style) || 'label') === v }} aria-pressed={(props.get(TRADES.style) || 'label') === v} disabled={off()} onClick={() => props.set(TRADES.style, v!)}>
+              <button classList={{ on: (props.get(TRADES.style) || 'label') === v }} aria-pressed={(props.get(TRADES.style) || 'label') === v} onClick={() => props.set(TRADES.style, v!)}>
                 {tl(label!)}
               </button>
             )}
@@ -112,8 +114,28 @@ export default function TradesSettings(props: TradesSettingsProps) {
           </button>
         </Show>
       </Row>
+      </Group>
 
-      <h3 class="set-sub">{tl('Zerodha tradebook')}</h3>
+      <Group label="My position" tip="Of a stock you hold: what it cost you on average, a stop you plan, and what adding would do. Your holdings are only read, and no order is ever sent" on={on(MINE.on)} flip={() => props.set(MINE.on, on(MINE.on) ? '0' : '1')}>
+        <Row label="Lines" tip="Average: what your shares cost you each. Stop: the one you plan, dragged to move it. Buys: each purchase you still hold, faint">
+          <Tick k={MINE.avg} label="My average" />
+          <Tick k={MINE.stop} label="My stop" />
+          <Tick k={MINE.buys} label="Buys still held" />
+        </Row>
+        <Row label="Under the symbol" tip="How many you hold and for how long, Set a stop, and If I add…">
+          <Tick k={MINE.bar} label="My position and its buttons" />
+        </Row>
+        <Row label="Amounts" tip="Only percentages on the chart: no rupees and no number of shares, for when somebody can see your screen">
+          <Tick k={MINE.hide} label="Hide amounts, show percent only" />
+        </Row>
+        <Row label="In pictures" tip="Off: a picture you save or copy has none of your position in it, whatever is on the screen">
+          <Tick k={MINE.pics} label="Draw my position in pictures of the chart" />
+        </Row>
+      </Group>
+
+      {props.children}
+
+      <h3 class="set-sub" data-row="Zerodha tradebook">{tl('Zerodha tradebook')}</h3>
       <input ref={file} type="file" accept=".csv,text/csv" multiple hidden aria-label={tl('Zerodha tradebook files')} onChange={(e) => void take(e.currentTarget.files)} />
       <div class="trs-kept">
         <Show when={tradebookKept().where !== 'loading'} fallback={<span class="dim">{tl('Reading your trades…')}</span>}>

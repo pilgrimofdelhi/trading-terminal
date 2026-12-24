@@ -13,7 +13,7 @@ export type ScaleMode = (typeof SCALE_MODES)[number]['value'];
 export const scaleMode = (p: ChartPanelState): ScaleMode => (p.pct ? 'pct' : p.log ? 'log' : 'linear');
 export const scaleModePatch = (m: ScaleMode): Partial<ChartPanelState> => ({ log: m === 'log', pct: m === 'pct' || undefined });
 
-export default function ScaleMenu(props: { panel: ChartPanelState; auto: boolean; autoScale(): void; pick(patch: Partial<ChartPanelState>): void; close(): void }) {
+export default function ScaleMenu(props: { panel: ChartPanelState; auto: boolean; autoScale(): void; pick(patch: Partial<ChartPanelState>): void; settings(): void; close(): void }) {
   const pick = (patch: Partial<ChartPanelState>) => {
     props.pick(patch);
     props.close();
@@ -53,6 +53,15 @@ export default function ScaleMenu(props: { panel: ChartPanelState; auto: boolean
           </button>
         )}
       </For>
+      <hr />
+      <button
+        onClick={() => {
+          props.close();
+          props.settings();
+        }}
+      >
+        {tl('Scale settings…')}
+      </button>
     </>
   );
 }

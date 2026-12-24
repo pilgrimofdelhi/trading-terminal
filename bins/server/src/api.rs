@@ -87,6 +87,8 @@ pub struct AppState {
     pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
     /// The owner's trades from other brokers' files (`/api/tradebook`).
     pub tradebook: Arc<crate::tradebook::Tradebook>,
+    /// The stops the owner plans for what he holds (`/api/stops`): never orders.
+    pub stops: Arc<crate::tradebook::stops::Stops>,
     /// Edge Lab's backtests (`/api/edgelab/*`, the owner's alone).
     pub edgelab: Arc<crate::edgelab::EdgeLab>,
     /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
@@ -186,6 +188,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let tradebook = crate::tradebook::router(crate::tradebook::TradebookApi { book: state.tradebook.clone(), auth: auth.clone() });
     let journal = state.auto_journal.clone();
     let prices: Arc<dyn crate::tradebook::context::Prices> = Arc::new(crate::tradebook::context::Stores::new(state.indices.clone(), move || journal.model()));
+    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), auth: auth.clone() });
     let tradebook_context = crate::tradebook::context::router(crate::tradebook::context::ContextApi { book: state.tradebook.clone(), prices: prices.clone(), auth: auth.clone(), kept: Default::default() });
     let tradebook_exits = crate::tradebook::exits::router(crate::tradebook::exits::ExitsApi { book: state.tradebook.clone(), prices, auth: auth.clone(), kept: Default::default(), weekly: Default::default(), trends: Default::default() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
@@ -201,6 +204,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .merge(auto_journal)
         .merge(tradebook)
         .merge(tradebook_context)
+        .merge(stops)
         .merge(tradebook_exits)
         .merge(screen_export)
         .route("/health", get(health))

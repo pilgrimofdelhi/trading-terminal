@@ -571,6 +571,7 @@ async fn main() -> anyhow::Result<()> {
                 depth,
                 auto_journal,
                 tradebook: tradebook::Tradebook::new(&cli.data_dir),
+                stops: tradebook::stops::Stops::new(&cli.data_dir),
                 liq_map,
                 econ,
                 open_interest,

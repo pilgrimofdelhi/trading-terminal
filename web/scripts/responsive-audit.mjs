@@ -429,6 +429,15 @@ const SCENES = [
   }, { doc: WL_BESIDE }],
   // A chart's own settings, from the gear by the A and L buttons, every tab; and the chart's right-click menu that opens them too.
   ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
+  // My position on a stock the mock tradebook holds: its strip and the two boxes from it.
+  ['my-position-stop', '.mypos-box', async (page) => {
+    await click('.mypos .mypos-b')(page);
+    await page.locator('.mypos-picks .mypos-b').nth(1).click();
+  }, { doc: workspaceWith({ type: 'chart', market: 'index:KAYNES_NS', link: null }) }],
+  ['my-position-add', '.mypos-box', async (page) => {
+    await page.locator('.mypos .mypos-b').nth(1).click({ timeout: 6000 });
+    await page.locator('.mypos-box input').first().fill('10');
+  }, { doc: workspaceWith({ type: 'chart', market: 'index:KAYNES_NS', link: null }) }],
   // The Market Regime panel with "How this works" open: its check and the model's tables.
   ['regime-how', '.rg', click('.rg-how > summary'), { doc: workspaceWith({ type: 'regime' }) }],
   // Setup quality: Edge Lab's Quality filter view; Stock 360's line with its tooltip open.
@@ -454,6 +463,7 @@ const SCENES = [
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);
+    await page.locator('.cs-dialog .set-nav button', { hasText: 'Candles' }).click();
     await page.locator('.cs-dialog button.swatchbtn').first().click({ timeout: 4000 });
     await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
     await page.locator('.cpop .cp-add').click();

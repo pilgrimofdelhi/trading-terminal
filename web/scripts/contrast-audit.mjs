@@ -204,6 +204,9 @@ async function fullTicket(page, side) {
  * What is opened over the workspace: [name, root selector, panel under it (null: the default layout), how to open it].
  * `settings` is audited section by section.
  */
+/** A stop planned for the mock tradebook's KAYNES, as this browser keeps one. */
+const MY_STOP = JSON.stringify({ INE000K01: { price: 5_400, on: '2026-12-01', how: 'price', symbol: 'KAYNES', isin: 'INE000K01010', alert: null, now: 5_400 } });
+
 const SCENES = [
   ['workspace', 'body', null, async () => {}],
   ['broker-popover', '.bk-pop', null, click('.bk-btn')],
@@ -480,10 +483,18 @@ const SCENES = [
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
   // A chart's own settings, from the gear by the A and L buttons: tab by tab, as Settings.
   ['chart-settings', '.dialog.cs-dialog', { type: 'chart' }, click('.chartcol .cs-gear', 1200)],
+  // My position on a stock the mock tradebook holds: its strip and the two boxes from it, a stop kept in the browser.
+  ['my-position-stop', '.mypos', { type: 'chart', market: 'index:KAYNES_NS', link: null, _prefs: { 'my-stops': MY_STOP } }, click('.mypos .mypos-b', 700)],
+  ['my-position-add', '.mypos', { type: 'chart', market: 'index:KAYNES_NS', link: null, _prefs: { 'my-stops': MY_STOP } }, async (page) => {
+    await page.locator('.mypos .mypos-b').nth(1).click({ timeout: 6000 });
+    await page.locator('.mypos-box input').first().fill('10');
+    await page.waitForTimeout(400);
+  }],
   // The colour picker (components/ColorPopover) over a chart's settings: the palette, My colours with a colour
   // being added, the colour in use outlined; then an indicator's line colour, which keeps an opacity.
   ['colour-picker', '.cpop', { type: 'chart', _doc: { colours: SAVED_COLOURS } }, async (page) => {
     await click('.chartcol .cs-gear', 1200)(page);
+    await page.locator('.cs-dialog .set-nav button', { hasText: 'Candles' }).click();
     await page.locator('.cs-dialog button.swatchbtn[aria-label^="Up candles"]').click({ timeout: 4000 });
     await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
     await page.locator('.cpop .cp-add').click();
