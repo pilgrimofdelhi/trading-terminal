@@ -10,6 +10,7 @@
 pub mod chart;
 pub mod color;
 pub mod drawings;
+pub mod flat;
 pub mod footprint;
 pub mod freehand;
 pub mod geometry;
