@@ -140,6 +140,40 @@ fn an_alert_is_set_in_the_terms_of_the_price_it_was_set_from() {
 }
 
 #[test]
+fn an_alert_is_edited_in_the_terms_of_the_price_it_was_shown_at() {
+    let d = day(12, 21);
+    let a = listed(d);
+    // Set at 1,300 before; 260 since midnight; the chart beside it still at 1,350.
+    let kept = |now: f64, first: Option<f64>| Kept { now, first, basis: Some(d - 9), base: Vec::new(), since: vec![act(d, SPLIT)], start: Some(270.0) };
+    let edit = |price: f64, was: Option<f64>| edited(&a, None, d, price, was, &kept(260.0, Some(1300.0)), Some(1350.0));
+    let now = |p: Put, price: f64| carried(&a, None, d, price, p.basis, &p.base);
+    assert_eq!(now(edit(200.0, Some(260.0)).unwrap(), 200.0), 200.0, "200 typed over 260 is 200, not 40");
+    assert_eq!(edit(200.0, Some(260.0)).unwrap().start, Some(270.0), "and it was set from 270");
+    assert!(edit(260.0, Some(260.0)).is_none(), "its message alone was changed");
+    // A page of yesterday's, whose form still showed 1,300.
+    assert!(edit(1300.0, Some(1300.0)).is_none());
+    let old = edit(1250.0, Some(1300.0)).unwrap();
+    assert_eq!((now(old.clone(), 1250.0), old.start), (250.0, Some(1350.0)));
+    // A price of before typed over one of after: taken as shown, and said.
+    let odd = edit(1290.0, Some(260.0)).unwrap();
+    assert_eq!((now(odd.clone(), 1290.0), odd.doubt.unwrap()["kind"].clone()), (1290.0, json!("typed")));
+    // Long after a 1:4 bonus: 500 is 400, and is put back to 500.
+    let bonus = act(d, "BONUS 1:4");
+    let done = Actions { built: d + 9, traded: d + 9, done: vec![bonus.clone()], last: 480.0, ..Actions::default() };
+    let was = Kept { now: 400.0, first: Some(500.0), basis: Some(d - 9), base: Vec::new(), since: vec![bonus], start: Some(450.0) };
+    let put = edited(&done, None, d + 9, 500.0, Some(400.0), &was, Some(480.0)).unwrap();
+    assert_eq!((carried(&done, None, d + 9, 500.0, put.basis, &put.base), put.doubt), (500.0, None));
+}
+
+#[test]
+fn a_drawing_moved_in_time_or_in_its_legs_is_not_as_it_was_made() {
+    let first = json!({ "points": [{ "time": 1, "price": 1350.0 }], "legs": "t,1500,50" });
+    let made = |time: i64, price: f64, legs: &str| as_made(&json!([{ "time": time, "price": price }]), &json!({ "legs": legs, "color": "#fff" }), &first, 0.2);
+    assert!(made(1, 270.0, "t,300,50") && made(1, 270.0, "t,300.00, 50"));
+    assert!(!made(2, 270.0, "t,300,50") && !made(1, 271.0, "t,300,50") && !made(1, 270.0, "t,310,50") && !made(1, 270.0, "c,300,50") && !made(1, 270.0, ""));
+}
+
+#[test]
 fn an_old_line_is_carried_only_where_it_stood_on_the_bars_of_then() {
     // A 1:1 bonus since; the bars of then, at 1,350, are at 675 now.
     let of = |prices: &[f64]| terms_of(&prices.iter().map(|p| (*p, 675.0)).collect::<Vec<_>>(), 0.5);

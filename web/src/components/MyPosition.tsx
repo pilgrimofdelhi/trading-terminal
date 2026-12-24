@@ -134,6 +134,8 @@ function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
   const health = useFeed(() => healthFeed(stockExchange(props.market) === 'BSE' ? 'bse' : 'nse'));
   const fifty = () => health.value()?.get(props.market)?.sma50 ?? null;
   const [typed, setTyped] = createSignal(mine().stop ? mine().stop!.now.toFixed(2) : '');
+  /** The stop the box was opened on: what is typed over it is in its terms. */
+  const was = mine().stop?.now;
   const [how, setHow] = createSignal(mine().stop?.how ?? 'price');
   const [alert, setAlert] = createSignal(mine().stop?.alert != null);
   const [busy, setBusy] = createSignal(false);
@@ -145,7 +147,7 @@ function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
   };
   const keep = async () => {
     setBusy(true);
-    const ok = await planStop(props.market, price(), how(), props.last, alert());
+    const ok = await planStop(props.market, price(), how(), props.last, alert(), was);
     setBusy(false);
     if (ok) props.onClose();
   };

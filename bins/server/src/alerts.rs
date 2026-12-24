@@ -382,7 +382,10 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(body
     }
     // In the terms of the price it was set from, which a chart may still show as of before a split.
     let actions = splits::of_market(&state, &input.market).filter(|_| !indicator);
-    let put = actions.as_ref().map(|a| splits::set(a, splits::own_today(&state, &input.market, now_ms()), today(), input.price, input.at_price));
+    let put = actions.as_ref().map(|a| {
+        let own = splits::own_today(&state, &input.market, now_ms());
+        if body.get("now") == Some(&Value::Bool(true)) { splits::today_s(a, own, today(), input.price, input.at_price) } else { splits::set(a, own, today(), input.price, input.at_price) }
+    });
     let row = client
         .query_one(
             &format!("INSERT INTO alert (owner, market, condition, price, message, created_at, start_price, style, rule, timeframe, repeat, markets, script_name, source, inputs, basis_day, base, doubt) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {COLUMNS}"),
@@ -393,7 +396,7 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(body
                 &input.price,
                 &input.message,
                 &now_ms(),
-                &input.at_price,
+                &put.as_ref().map_or(input.at_price, |p| p.start),
                 &input.style,
                 &input.rule.as_ref().map(|r| &r.0).filter(|r| !r.is_empty()),
                 &input.rule.as_ref().map(|r| &r.1),
@@ -596,12 +599,17 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         Some(v) => price(Some(v)).map_err(ApiError::bad_request)?,
         None => row.get(3),
     };
-    // The price a page sends with any change is moved only where it is another: not as it stands, nor as it was set.
+    // A page sends the price with any change: it is another only where it is not the one the page showed (`was`), and is then
+    // in that one's terms. `now`: in today's, as a stop kept beside it was just answered (tradebook/stops.rs).
     let set_at: Option<f64> = row.get::<_, Option<String>>(22).and_then(|p| p.parse().ok());
-    let kept = new_price == row.get::<_, f64>(3) || Some(new_price) == set_at;
-    let new_price = if kept { row.get(3) } else { new_price };
     let at_price = b.get("atPrice").and_then(Value::as_f64).filter(|p| p.is_finite() && *p > 0.0);
-    let put = (!kept).then(|| actions.as_ref().map(|(a, own)| splits::set(a, *own, today(), new_price, at_price))).flatten();
+    let held = splits::Kept { now: row.get(3), first: set_at, basis: row.get(23), base: splits::list_of(row.get(24)), since: splits::list_of(row.get(21)), start: row.get(9) };
+    let was = b.get("was").and_then(Value::as_f64);
+    let put = actions.as_ref().filter(|_| b.contains_key("price")).and_then(|(a, own)| {
+        let is_now = b.get("now") == Some(&Value::Bool(true));
+        if is_now { (new_price != held.now).then(|| splits::today_s(a, *own, today(), new_price, at_price)) } else { splits::edited(a, *own, today(), new_price, was, &held, at_price) }
+    });
+    let new_price = if actions.is_some() && put.is_none() { held.now } else { new_price };
     let mut history: Option<Value> = None;
     if put.is_some() && set_at.is_some() {
         let was = client.query_one("SELECT original, splits, basis_day, history FROM alert WHERE id = $1", &[&id]).await?;
@@ -628,7 +636,10 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
     let active = if stop { false } else { restart || row.get::<_, bool>(5) };
     // A level moved is a level set afresh: the price it was moved from is the
     // one that says which way it is reached.
-    let start = at_price.filter(|_| !kept || set_at.is_none()).or_else(|| row.get(9));
+    let start = match &put {
+        Some(p) => p.start.or_else(|| row.get(9)),
+        None => at_price.filter(|_| set_at.is_none()).or_else(|| row.get(9)),
+    };
     let updated = client
         .query_one(
             &format!(

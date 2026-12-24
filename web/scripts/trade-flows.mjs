@@ -4986,7 +4986,7 @@ const MP_SESSION = { 'tradoor:session': 'a'.repeat(64) };
 /** A server that holds stops and alerts, and a Dhan account with one stock, as bins/server does. */
 function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
   const trade = tradeServer({ trades, fills: [], status });
-  const state = { stops: {}, alerts: [], next: 700, orders: 0, dhan, trade: trade.state };
+  const state = { stops: {}, alerts: [], next: 700, orders: 0, scale: 1, dhan, trade: trade.state };
   const json = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
   return {
     state,
@@ -5005,9 +5005,9 @@ function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
       await c.route(/\/api\/stops(\/|$)/, (route) => {
         if (status !== 200) return json(route, { error: 'sign in' }, status);
         const [how, key] = [route.request().method(), decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')];
-        if (how === 'PUT') state.stops[key] = { ...route.request().postDataJSON(), on: '2026-12-15' };
+        if (how === 'PUT') state.stops[key] = { ...route.request().postDataJSON(), on: '2026-12-15', put: state.scale };
         if (how === 'DELETE') delete state.stops[key];
-        return json(route, { stops: Object.fromEntries(Object.entries(state.stops).map(([k, v]) => [k, { ...v, now: v.price, moved: false }])) });
+        return json(route, { stops: Object.fromEntries(Object.entries(state.stops).map(([k, v]) => [k, { ...v, now: +((v.price * state.scale) / v.put).toFixed(2), moved: false }])) });
       });
       await c.route(/\/api\/alerts(\/\d+)?(\?|$)/, (route) => {
         const how = route.request().method();
@@ -5194,6 +5194,20 @@ async function myPosition(browser) {
   await page.mouse.click(b.x + 200, b.y + b.height * 0.75, { button: 'right' });
   await page.locator('.menu button', { hasText: 'Show my position' }).click();
   await strip.waitFor({ timeout: 4000 });
+
+  // A split's ex-date, 1:5: stop and alert carried by the server, the chart still at yesterday's price.
+  state.scale = 0.2;
+  state.alerts[0].price = 296;
+  await page.reload({ waitUntil: 'load' });
+  await strip.waitFor({ timeout: 10_000 });
+  await openStop();
+  const shown = await box.locator('input').first().inputValue();
+  await box.locator('input').first().fill('280');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(700);
+  const [kept, rings] = [state.stops.INE000M01, state.alerts[0]];
+  check('my position: on an ex-date, typed over the stop shown, in its terms', shown === '296.00' && kept.price === 280 && kept.was === 296, JSON.stringify([shown, kept]));
+  check('my position: its alert goes where the server put the stop, scaled no more', state.alerts.length === 1 && rings.price === 280 && rings.now === true && kept.alert === rings.id, JSON.stringify(state.alerts));
 
   // Cleared, its alert with it.
   await openStop();
@@ -5812,7 +5826,7 @@ async function splitAlerts(browser) {
   const market = `index:${MOCK_STOCK.slice(6)}`;
   const base = { market, message: null, active: true, createdAt: Date.now() - 9 * DAY, triggeredAt: null, triggerPrice: null, style: {}, repeat: false, armed: true };
   const over = { splits: [{ day: today, factor: 0.2, words: '1:5 split' }], terms: today };
-  const server = { price: 1_350, split: false, says: 'no', hits: [] };
+  const server = { price: 1_350, split: false, says: 'no', hits: [], edits: [] };
   // The list this page holds is of before the split until it has asked: the worst case.
   const alerts = (carried = server.split) => [
     { ...base, id: 1, condition: 'crossing_down', ...(carried ? { price: 260, startPrice: 270, setAt: 1_300, ...over } : { price: 1_300, startPrice: 1_350 }) },
@@ -5823,6 +5837,7 @@ async function splitAlerts(browser) {
     { type: 'alerts' },
     async (path, body) => {
       const id = Number(/^\/api\/alerts\/(\d+)$/.exec(path)?.[1]);
+      if (id && 'price' in body) return server.edits.push(body), { body: { alert: alerts()[id - 1] } };
       if (!id || !body.triggered) return null;
       server.hits.push({ id, ...body.triggered });
       const alert = alerts()[id - 1];
@@ -5857,6 +5872,13 @@ async function splitAlerts(browser) {
   check('split alerts: the alert says what it was set at and why', /260/.test(row) && /Adjusted for 1:5 split on \d+ \w+ \d{4}: set at 1,300\.00/.test(row), row.replaceAll('\n', ' '));
   const asked = await page.locator('.al-row', { hasText: 'Less Than' }).innerText();
   check('split alerts: a split that cannot be told is said in the alert', /the first trade, 268\.00, does not settle whether it happened\. Adjusted as listed: check the level/.test(asked), asked.replaceAll('\n', ' '));
+  const crossing = page.locator('.al-row', { hasText: 'Crossing Down' });
+  await crossing.hover();
+  await crossing.getByRole('button', { name: 'Edit' }).click();
+  await page.locator('.al-form input[inputmode=decimal]').first().fill('200');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(500);
+  check('split alerts: a price typed goes with the one it was typed over', server.edits.length === 1 && server.edits[0].price === 200 && server.edits[0].was === 260, JSON.stringify(server.edits));
   const before = server.hits.length;
   await next(264);
   check('split alerts: nothing fires over the new levels', server.hits.length === before && (await told()) === 0, JSON.stringify(server.hits.slice(before)));

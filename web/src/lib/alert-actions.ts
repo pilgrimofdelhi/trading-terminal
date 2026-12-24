@@ -26,17 +26,22 @@ function lastStyle(): AlertStyle | undefined {
   return s && typeof s === 'object' && !Array.isArray(s) ? (s as AlertStyle) : undefined;
 }
 
-export async function createAlert(market: string, condition: AlertCondition, price: number, message: string | null = null, atPrice?: number, repeat = false): Promise<Alert> {
+export async function createAlert(market: string, condition: AlertCondition, price: number, message: string | null = null, atPrice?: number, repeat = false, now?: boolean): Promise<Alert> {
   askNotifications();
-  const { alert } = await api.createAlert({ market, condition, price, message, atPrice, style: lastStyle(), repeat });
+  const { alert } = await api.createAlert({ market, condition, price, message, atPrice, now, style: lastStyle(), repeat });
   ensurePanel();
   upsert(alert);
   changed();
   return alert;
 }
 
-export async function editAlert(id: number, patch: { price?: number; condition?: AlertCondition; message?: string | null; atPrice?: number; repeat?: boolean }): Promise<void> {
-  const { alert } = await api.updateAlert(id, patch);
+/**
+ * A new price is in the terms of `was`, the one it was shown at (as it stands here, unless said): a split may have come in
+ * between, and the price of the market beside it may still be of before. `now`: in today's.
+ */
+export async function editAlert(id: number, patch: { price?: number; condition?: AlertCondition; message?: string | null; atPrice?: number; repeat?: boolean; was?: number; now?: boolean }): Promise<void> {
+  const was = patch.was ?? state.alerts.find((a) => a.id === id)?.price;
+  const { alert } = await api.updateAlert(id, patch.price === undefined ? patch : { ...patch, was });
   upsert(alert);
   changed();
 }

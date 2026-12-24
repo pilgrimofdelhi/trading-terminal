@@ -114,32 +114,45 @@ export function mineLines(market: string, look: Record<string, string | undefine
 
 const digits = (price: number) => Number(price.toFixed(2));
 
-/** The stop planned at `price`: `alert` with a price alert there, moved with it; left out, as it was. Whether it was kept. */
-export async function planStop(market: string, price: number, how: string, last: number | null, alert?: boolean): Promise<boolean> {
+/**
+ * The stop planned at `price`: `alert` with a price alert there, moved with it; left out, as it was. `was`: the stop as shown when
+ * `price` was put in its place. Whether it was kept. The stop goes first and its alert to where the server says it is: around a
+ * split, the two would otherwise each be worked out from the price beside them.
+ */
+export async function planStop(market: string, price: number, how: string, last: number | null, alert?: boolean, was?: number): Promise<boolean> {
   if (!(price > 0)) return false;
-  const [key, at] = [stopKey(market, isins()), digits(price)];
+  const key = stopKey(market, isins());
   const before = plannedStop(key);
   const wants = alert ?? before?.alert != null;
-  let id = before?.alert ?? null;
-  let trouble = '';
+  const id = before?.alert ?? null;
+  const atPrice = last ?? undefined;
+  const named = { how, symbol: market.replace(/^index:/, '').replace(/_(NS|BO)$/, ''), isin: isins().of.get(market) ?? '' };
+  const wrong = await keepStop(key, { ...named, price: digits(price), alert: id, was: was ?? before?.now, atPrice });
+  if (wrong) {
+    toast({ tone: 'warn', title: 'Stop not saved', body: wrong }, 8_000);
+    return false;
+  }
+  const at = plannedStop(key)?.now ?? digits(price);
+  // The server's own stop is in today's shares; one of this browser's is as typed.
+  const now = stopsKept().where === 'server' || undefined;
+  let has = id;
   try {
     const there = id === null ? undefined : alertState.alerts.find((x) => x.id === id);
-    if (!wants && id !== null) {
-      if (there) await deleteAlert(id);
-      id = null;
-    } else if (wants && there) {
-      if (there.price !== at) await editAlert(there.id, { price: at, atPrice: last ?? undefined });
+    if (!wants) {
+      if (there) await deleteAlert(there.id);
+      has = null;
+    } else if (there) {
+      if (there.price !== at) await editAlert(there.id, { price: at, atPrice, now });
       // One that rang waits again at its new price.
       if (!there.active) await restartAlert(there.id);
-    } else if (wants) id = (await createAlert(market, 'crossing', at, 'My planned stop', last ?? undefined)).id;
+    } else has = (await createAlert(market, 'crossing', at, 'My planned stop', atPrice, false, now)).id;
+    // The stop again, only to say which alert is its own.
+    const lost = has === id ? null : await keepStop(key, { ...named, price: at, alert: has, was: at, atPrice });
+    if (lost) toast({ tone: 'warn', title: 'Stop saved, its alert was not', body: lost }, 8_000);
   } catch (e) {
-    trouble = e instanceof Error ? e.message : String(e);
-    if (wants && before?.alert == null) id = null;
+    toast({ tone: 'warn', title: 'Stop saved, its alert was not', body: e instanceof Error ? e.message : String(e) }, 8_000);
   }
-  const wrong = await keepStop(key, { price: at, how, symbol: market.replace(/^index:/, '').replace(/_(NS|BO)$/, ''), isin: isins().of.get(market) ?? '', alert: id });
-  if (wrong) toast({ tone: 'warn', title: 'Stop not saved', body: wrong }, 8_000);
-  else if (trouble) toast({ tone: 'warn', title: 'Stop saved, its alert was not', body: trouble }, 8_000);
-  return !wrong;
+  return true;
 }
 
 export async function clearStop(market: string): Promise<void> {

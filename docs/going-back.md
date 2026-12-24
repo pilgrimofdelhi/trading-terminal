@@ -17,6 +17,20 @@ Then update as always:
 
     docker compose -f compose.mac.yml pull && docker compose -f compose.mac.yml up -d
 
+## If you have no `stonky:before`
+
+Every version built from 24 December 2026 on is also kept under a name of its
+own: `personal-`, its day and its commit, such as `personal-20261224-1a2b3c4`.
+They are listed, only to you, on GitHub: the repository's page, **Packages**,
+`trading-terminal`. Take the one you want (its name in place of the example's),
+then go on below as if you had tagged it yourself:
+
+    docker pull ghcr.io/pilgrimofdelhi/trading-terminal:personal-20261224-1a2b3c4
+    docker tag ghcr.io/pilgrimofdelhi/trading-terminal:personal-20261224-1a2b3c4 stonky:before
+
+A version of before that day has no such name: only the `docker tag` line above,
+run before the update, keeps it.
+
 ## If the update is no good
 
 Which of the two depends on what you are going back to.
@@ -41,7 +55,8 @@ over. It needs its own database back, from the backup made before the update.
        docker tag stonky:before ghcr.io/pilgrimofdelhi/trading-terminal:personal
 
 3. Put the backup of before the update back (its folder's name, not the one
-   just made: `ls backups` lists them by date). It asks you to type `yes`:
+   just made: `ls backups` lists them by date). It asks you to type `yes`. It
+   tries the whole backup first: if it says `Nothing was replaced`, nothing was:
 
        ./scripts/stonky-restore.sh backups/stonky-YYYYMMDD-HHMM
 

@@ -188,7 +188,10 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let tradebook = crate::tradebook::router(crate::tradebook::TradebookApi { book: state.tradebook.clone(), auth: auth.clone() });
     let journal = state.auto_journal.clone();
     let prices: Arc<dyn crate::tradebook::context::Prices> = Arc::new(crate::tradebook::context::Stores::new(state.indices.clone(), move || journal.model()));
-    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), auth: auth.clone() });
+    // A stop is carried over a split as its alert is: by the same actions, seen in the same trades.
+    let (splits_of, live, intraday) = (state.indices.clone(), state.live.clone(), state.intraday.clone());
+    let today: crate::tradebook::stops::Today = Arc::new(move |symbol| Some((splits_of.actions_of(symbol)?, crate::splits::own_of(live.as_ref(), &intraday, &format!("index:{symbol}"), tradoor_store::now_ms()))));
+    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), today, auth: auth.clone() });
     let tradebook_context = crate::tradebook::context::router(crate::tradebook::context::ContextApi { book: state.tradebook.clone(), prices: prices.clone(), auth: auth.clone(), kept: Default::default() });
     let tradebook_exits = crate::tradebook::exits::router(crate::tradebook::exits::ExitsApi { book: state.tradebook.clone(), prices, auth: auth.clone(), kept: Default::default(), weekly: Default::default(), trends: Default::default() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });

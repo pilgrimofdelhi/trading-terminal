@@ -62,12 +62,15 @@ async function ask(method: 'GET' | 'PUT' | 'DELETE', key?: string, body?: unknow
 }
 
 let loading: Promise<void> | null = null;
-/** Asked for once; again after a failure. */
+let asked = 0;
+/** Asked for once; again after a failure, and with a chart opened later: a split's ex-date may have come. */
 export function loadStops(): Promise<void> {
-  if (kept().where === 'server' || kept().where === 'browser') return Promise.resolve();
+  if (kept().where === 'browser' || (kept().where === 'server' && Date.now() - asked < 300_000)) return Promise.resolve();
   return (loading ??= ask('GET')
     .then((got) => {
-      if (got.stops) setKept({ where: 'server', stops: got.stops });
+      if (got.stops) asked = (setKept({ where: 'server', stops: got.stops }), Date.now());
+      // Those it has stand while the server is away.
+      else if (kept().where === 'server') return;
       // Not the owner, signed out, or a server from before stops: this browser keeps them.
       else setKept([200, 401, 403, 404, 405].includes(got.status) ? { where: 'browser', stops: mine() } : { where: 'unknown', stops: {} });
     })
@@ -77,8 +80,8 @@ export function loadStops(): Promise<void> {
 /** Today in India. */
 const today = () => new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
 
-/** A stop kept, or forgotten (null); why not, if not. */
-export async function keepStop(key: string, stop: Omit<PlannedStop, 'on' | 'now' | 'moved'> | null): Promise<string | null> {
+/** A stop kept, or forgotten (null); why not, if not. `was`: the stop it is put in the place of, as shown; `atPrice`: the stock's price beside it. */
+export async function keepStop(key: string, stop: (Omit<PlannedStop, 'on' | 'now' | 'moved'> & { was?: number; atPrice?: number }) | null): Promise<string | null> {
   await loadStops();
   if (kept().where === 'unknown') return 'your stops could not be read from the server';
   if (kept().where === 'server') {
@@ -88,7 +91,7 @@ export async function keepStop(key: string, stop: Omit<PlannedStop, 'on' | 'now'
     return null;
   }
   const { [key]: _, ...rest } = kept().stops;
-  const next = stop ? { ...rest, [key]: { ...stop, on: today(), now: stop.price, moved: false } } : rest;
+  const next = stop ? { ...rest, [key]: { price: stop.price, how: stop.how, symbol: stop.symbol, isin: stop.isin, alert: stop.alert, on: today(), now: stop.price, moved: false } } : rest;
   writePref(PREF, JSON.stringify(next));
   setKept({ where: 'browser', stops: next });
   return null;

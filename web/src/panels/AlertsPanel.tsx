@@ -49,6 +49,8 @@ interface Form {
   market: string;
   condition: AlertCondition;
   price: string;
+  /** The price it was opened at: what is typed over it is in its terms. */
+  was?: number;
   message: string;
   /** The chart whose indicators a rule reads, and its timeframe. */
   chartId: string | null;
@@ -166,7 +168,7 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
     const chart = targetChart();
     const chartId = chart && marketOf(chart) === a.market ? chart.id : null;
     if (onClose(a.condition)) setForm({ id: a.id, kind: a.condition === 'script' ? 'script' : 'rule', market: a.market, condition: 'crossing', price: '', message: a.message ?? '', chartId, timeframe: a.timeframe ?? '1h', rule: a.rule ?? null, repeat: !!a.repeat, markets: a.markets ?? null, script: a.script ?? null });
-    else setForm({ id: a.id, kind: 'price', market: a.market, condition: a.condition as AlertCondition, price: String(a.price), message: a.message ?? '', chartId, timeframe: chart ? timeframeOf(chart) : '1h', rule: null, repeat: !!a.repeat, markets: null, script: null });
+    else setForm({ id: a.id, kind: 'price', market: a.market, condition: a.condition as AlertCondition, price: String(a.price), was: a.price, message: a.message ?? '', chartId, timeframe: chart ? timeframeOf(chart) : '1h', rule: null, repeat: !!a.repeat, markets: null, script: null });
   };
   /** What the rule form last wrote, null while it writes nothing. */
   const [ruleValue, setRuleValue] = createSignal<RuleFormValue | null>(null);
@@ -232,7 +234,7 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
     const atPrice = marketPrice(f.market);
     try {
       if (f.id === null) await createAlert(f.market, f.condition, price, f.message.trim() || null, atPrice, f.repeat);
-      else await editAlert(f.id, { condition: f.condition, price, message: f.message.trim() || null, atPrice, repeat: f.repeat });
+      else await editAlert(f.id, { condition: f.condition, price, message: f.message.trim() || null, atPrice, was: f.was, repeat: f.repeat });
       setForm(null);
     } catch (e) {
       failed(f.id === null ? 'Alert not created' : 'Alert not saved')(e);

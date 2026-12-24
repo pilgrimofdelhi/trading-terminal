@@ -123,9 +123,13 @@ pub type Own = Option<(f64, f64)>;
 
 /// From the broker's feed, else the bars of the day kept so far. Neither: it has not traded, as far as is known.
 pub fn own_today(state: &AppState, market: &str, now: i64) -> Own {
+    own_of(state.live.as_ref(), &state.intraday, market, now)
+}
+
+pub fn own_of(live: Option<&std::sync::Arc<crate::live::LiveHub>>, intraday: &crate::intraday::Intraday, market: &str, now: i64) -> Own {
     let day = IstDate::of_ms(now);
-    let fed = state.live.as_ref().and_then(|l| l.snapshot(market)).filter(|s| s.date == Some(day)).and_then(|s| Some((s.day?.open, s.last.map_or(s.day?.close, |l| l.0))));
-    fed.or_else(|| kept_today(&state.intraday, market, day)).filter(|p| p.0 > 0.0 && p.1 > 0.0)
+    let fed = live.and_then(|l| l.snapshot(market)).filter(|s| s.date == Some(day)).and_then(|s| Some((s.day?.open, s.last.map_or(s.day?.close, |l| l.0))));
+    fed.or_else(|| kept_today(intraday, market, day)).filter(|p| p.0 > 0.0 && p.1 > 0.0)
 }
 
 fn kept_today(intraday: &crate::intraday::Intraday, market: &str, day: IstDate) -> Own {
@@ -201,7 +205,7 @@ fn same(a: &[Action], b: &[Action]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.day == y.day && (x.factor / y.factor - 1.0).abs() < 1e-6)
 }
 
-fn list_of(v: Option<Value>) -> Vec<Action> {
+pub fn list_of(v: Option<Value>) -> Vec<Action> {
     v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
@@ -290,6 +294,8 @@ pub struct Put {
     pub base: Vec<Action>,
     /// Where it could be of either day's shares: what the alert tells its owner.
     pub doubt: Option<Value>,
+    /// The price it was set from, in the same terms.
+    pub start: Option<f64>,
 }
 
 impl Put {
@@ -308,7 +314,7 @@ pub fn put_down(a: &Actions, prices: &[f64], today: i64) -> Put {
     if new {
         base.extend(due);
     }
-    Put { basis: if new { today } else { a.built }, base, doubt: None }
+    Put { basis: if new { today } else { a.built }, base, ..Put::default() }
 }
 
 /// Whether a page that says nothing of its bars' day may be holding prices of before a split: one opened before an
@@ -321,10 +327,20 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6 + b.abs() * 1e-6
 }
 
-fn same_prices(a: &Value, b: &Value) -> bool {
-    let of = |v: &Value| v.as_array().map(|l| l.iter().map(|p| p["price"].as_f64().unwrap_or(0.0)).collect::<Vec<_>>()).unwrap_or_default();
-    let (a, b) = (of(a), of(b));
-    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| near(*x, *y))
+/// Whether a drawing's points and its position's legs are as this file made them: no time moved, no price.
+fn as_made(points: &Value, style: &Value, first: &Value, factor: f64) -> bool {
+    let of = |v: &Value| v.as_array().map(|l| l.iter().flat_map(|p| [p["time"].as_f64().unwrap_or(0.0), p["price"].as_f64().unwrap_or(0.0)]).collect::<Vec<_>>()).unwrap_or_default();
+    let mut legs = json!({ "legs": first["legs"] });
+    scale_legs(&mut legs, factor);
+    let figures = |v: &Value| v["legs"].as_str().unwrap_or("").split(['|', ',']).map(|x| x.trim().parse::<f64>().map_err(|_| x.trim().to_string())).collect::<Vec<_>>();
+    let same = |a: Vec<f64>, b: Vec<f64>| a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| near(*x, *y));
+    let (has, made) = (figures(style), figures(&legs));
+    same(of(points), of(&scale_points(&first["points"], factor)))
+        && has.len() == made.len()
+        && has.iter().zip(&made).all(|(x, y)| match (x, y) {
+            (Ok(x), Ok(y)) => near(*x, *y),
+            (x, y) => x == y,
+        })
 }
 
 /// The list of a row's prices of before, with one more: the last twenty.
@@ -356,7 +372,7 @@ pub async fn drawings(client: &Client, owner: &str, market: &str, only: Option<i
         let mut basis = stamped.unwrap_or_else(|| IstDate::of_ms(r.get(6)).0);
         // Not what was made of it: moved by a Stonky of before the stamps. As put down then, what it was scaled by in it.
         let mut moved = false;
-        if let Some(first) = original.clone().filter(|f| !same_prices(&points, &scale_points(&f["points"], product(&before)))) {
+        if let Some(first) = original.clone().filter(|f| !as_made(&points, &style, f, product(&before))) {
             history = Some(remembered(history, json!({ "original": first, "splits": before, "basis": basis })));
             basis = before.iter().map(|x| x.day).max().unwrap_or(basis).max(basis);
             base = [base, before.clone()].concat();
@@ -430,9 +446,10 @@ pub fn set(a: &Actions, own: Own, today: i64, price: f64, shown: Option<f64>) ->
     let now: Vec<Action> = in_force(a, seen, today).into_iter().filter(|x| x.day > today - LATELY).collect();
     let at = price_now(a, own, &now, today);
     if now.is_empty() || at <= 0.0 {
-        return Put { basis: today, ..Put::default() };
+        return Put { basis: today, start: shown, ..Put::default() };
     }
     let mut old = shown.map_or(0, |s| behind(&now, at, s));
+    let start = shown.map(|s| s * product(&now[now.len() - old..]));
     let words = |k: usize| now[now.len() - k..].iter().map(|x| x.words.as_str()).collect::<Vec<_>>().join(" and ");
     let mut doubt = None;
     // Looking at yesterday's shares, he typed a price that stands at today's: taken as typed, and said.
@@ -446,7 +463,55 @@ pub fn set(a: &Actions, own: Own, today: i64, price: f64, shown: Option<f64>) ->
         doubt = Some(json!({ "kind": "typed", "words": words(k), "day": now[now.len() - k].day, "price": price }));
     }
     let (base, since) = now.split_at(now.len() - old);
-    Put { basis: since.iter().map(|x| x.day - 1).min().unwrap_or(today), base: base.to_vec(), doubt }
+    let start = start.map(|s| s / product(since));
+    Put { basis: since.iter().map(|x| x.day - 1).min().unwrap_or(today), base: base.to_vec(), doubt, start }
+}
+
+/// A price as it is kept, for one put down in its place: what it is now, and as it was put down where a split carried it since.
+pub struct Kept {
+    pub now: f64,
+    pub first: Option<f64>,
+    pub basis: Option<i64>,
+    pub base: Vec<Action>,
+    /// What it is scaled by since, and the price it was set from, in the terms of `now`.
+    pub since: Vec<Action>,
+    pub start: Option<f64>,
+}
+
+/// A price put down in another's place: in the terms of the one its owner was shown (`was`), whatever the chart beside it
+/// still shows. A page that holds the level as set, from before the split, means it in that day's shares. None: not another price.
+pub fn edited(a: &Actions, own: Own, today: i64, price: f64, was: Option<f64>, kept: &Kept, shown: Option<f64>) -> Option<Put> {
+    let is = |x: f64, y: f64| (x - y).abs() < 0.005;
+    let of_now = was.is_some_and(|w| is(w, kept.now));
+    let of_then = !of_now && was.is_some() && kept.first.is_some_and(|f| was.is_some_and(|w| is(w, f)));
+    match was {
+        Some(w) if (of_now || of_then) && is(price, w) => None,
+        Some(_) if of_now => Some(today_s(a, own, today, price, shown)),
+        Some(_) if of_then => Some(Put { basis: kept.basis.unwrap_or(today), base: kept.base.clone(), doubt: None, start: kept.start.map(|s| s / product(&kept.since)) }),
+        // Neither the one nor the other, or a page of before it was asked: by the price it was looking at.
+        _ if is(price, kept.now) => None,
+        _ => Some(set(a, own, today, price, shown)),
+    }
+}
+
+/// A price in today's shares, as the server has them; said where it stands nearer one of before a split.
+pub fn today_s(a: &Actions, own: Own, today: i64, price: f64, shown: Option<f64>) -> Put {
+    let seen = seen(a, own, today);
+    let now: Vec<Action> = in_force(a, seen, today).into_iter().filter(|x| x.day > today - LATELY).collect();
+    let at = price_now(a, own, &now, today);
+    if now.is_empty() || at <= 0.0 {
+        return Put { basis: today, start: shown, ..Put::default() };
+    }
+    let start = shown.map(|s| s * product(&now[now.len() - behind(&now, at, s)..]));
+    let k = shown.map_or(0, |s| behind(&now, at, s)).min(behind(&now, at, price));
+    let doubt = (k > 0).then(|| json!({ "kind": "typed", "words": now[now.len() - k..].iter().map(|x| x.words.as_str()).collect::<Vec<_>>().join(" and "), "day": now[now.len() - k].day, "price": price }));
+    Put { basis: today, base: now, doubt, start }
+}
+
+/// A price put down on `basis`, `base` in it, as it is today: what an alert's is, for whatever else is kept beside one.
+pub fn carried(a: &Actions, own: Own, today: i64, price: f64, basis: i64, base: &[Action]) -> f64 {
+    let want = wanted(&in_force(a, seen(a, own, today), today), basis, base, &[], a);
+    (price * product(&want) * 100.0).round() / 100.0
 }
 
 /// An owner's price alerts, or one of them, scaled as of `now`. `closes` as for `drawings`, by market; `own` the server's trades of the day.

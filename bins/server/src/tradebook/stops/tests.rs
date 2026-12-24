@@ -32,7 +32,12 @@ impl Prices for Made {
 }
 
 fn stop(price: f64, on: &str) -> Stop {
-    Stop { price, on: on.into(), how: "10%".into(), symbol: "AAA".into(), isin: "INE111A01017".into(), alert: Some(7) }
+    Stop { price, on: on.into(), how: "10%".into(), symbol: "AAA".into(), isin: "INE111A01017".into(), alert: Some(7), base: Vec::new() }
+}
+
+/// No splits but the context's own.
+fn unlisted() -> Today {
+    Arc::new(|_| None)
 }
 
 fn temp() -> PathBuf {
@@ -49,16 +54,16 @@ fn a_stop_is_brought_through_the_splits_after_it() {
         Event { day: day("2026-06-10"), factor: 0.2, kind: Kind::Split },
         Event { day: day("2026-08-10"), factor: 0.9, kind: Kind::Other },
     ]);
-    let now = |on: &str| { let v = told(&stop(1000.0, on), &made); (v["now"].as_f64().unwrap(), v["moved"].as_bool().unwrap()) };
+    let now = |on: &str| { let v = told(&stop(1000.0, on), &made, &unlisted(), 0); (v["now"].as_f64().unwrap(), v["moved"].as_bool().unwrap()) };
     // Before both: 1,000 is 500 after the bonus, 100 after the split.
     assert_eq!(now("2026-03-09"), (100.0, true));
     assert_eq!(now("2026-03-10"), (200.0, true), "set on the ex-date: its price then already");
     assert_eq!(now("2026-06-10"), (1000.0, true));
     assert_eq!(now("2026-08-10"), (1000.0, false));
     // As set, it is kept as set.
-    assert_eq!(told(&stop(1000.0, "2026-03-09"), &made)["price"], 1000.0);
+    assert_eq!(told(&stop(1000.0, "2026-03-09"), &made, &unlisted(), 0)["price"], 1000.0);
     let other = Stop { symbol: "ZZZ".into(), ..stop(1000.0, "2026-01-01") };
-    assert_eq!(told(&other, &made)["now"], 1000.0, "a stock with no days here");
+    assert_eq!(told(&other, &made, &unlisted(), 0)["now"], 1000.0, "a stock with no days here");
 }
 
 #[test]
@@ -97,7 +102,7 @@ async fn the_api_is_the_owner_s_alone_and_takes_only_a_stop() {
             }
         })
     });
-    let app: Router = Router::new().nest("/api", router(StopsApi { stops: Stops::new(&d), prices: Arc::new(Made(Vec::new())), auth }));
+    let app: Router = Router::new().nest("/api", router(StopsApi { stops: Stops::new(&d), prices: Arc::new(Made(Vec::new())), today: unlisted(), auth }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/stops", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -122,4 +127,40 @@ async fn the_api_is_the_owner_s_alone_and_takes_only_a_stop() {
     let v: Value = serde_json::from_str(&http.delete(&one).header("x-who", "owner").send().await.unwrap().text().await.unwrap()).unwrap();
     assert!(v["stops"].as_object().unwrap().is_empty());
     std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_stop_and_its_alert_are_at_one_price_over_an_ex_date() {
+    let ex = parse_day("2026-12-24").unwrap();
+    let split = Action { day: ex, factor: 0.2, words: "1:5 split".into() };
+    let listed = Actions { built: ex - 1, traded: ex - 1, ahead: vec![split.clone()], last: 1350.0, ..Actions::default() };
+    let built = Actions { built: ex, traded: ex, done: vec![split.clone()], last: 268.0, ..Actions::default() };
+    let off = Actions { built: ex, traded: ex, missed: vec![split], last: 1348.0, ..Actions::default() };
+    let made = Made(Vec::new());
+    let by = |a: &Actions, own: Own| -> Today { let a = a.clone(); Arc::new(move |_| Some((a.clone(), own))) };
+    let (morning, evening) = (ex * 86_400_000 + 9_000_000, ex * 86_400_000 + 50_000_000);
+    let none = by(&listed, None);
+    let set = |price: f64, was: Option<f64>, at: f64, before: Option<&Stop>| put_down(stop(price, ""), &Said { was, at_price: Some(at) }, before, &made, &none, morning);
+    // Kept the day before at 1,300; seen before the open, on a chart still at 1,350, as 260.
+    let first = stop(1300.0, "2026-12-20");
+    assert_eq!(now_of(&first, &made, &none, morning), 260.0);
+    for (what, s, now, back) in [
+        ("as it was", first.clone(), 260.0, 1300.0),
+        ("the box shows 260: 200 typed over it is 200", set(200.0, Some(260.0), 1350.0, Some(&first)), 200.0, 1000.0),
+        ("a page of yesterday shows 1,300: 1,250 typed over it", set(1250.0, Some(1300.0), 1350.0, Some(&first)), 250.0, 1250.0),
+        ("kept again unchanged", set(260.0, Some(260.0), 1350.0, Some(&first)), 260.0, 1300.0),
+        ("a first stop, from the chart at 1,350", set(1300.0, None, 1350.0, None), 260.0, 1300.0),
+    ] {
+        assert_eq!(now_of(&s, &made, &none, morning), now, "{what}");
+        assert_eq!(now_of(&s, &made, &by(&listed, Some((268.0, 266.0))), morning), now, "{what}, traded");
+        assert_eq!(now_of(&s, &made, &by(&built, None), evening), now, "{what}, built");
+        assert_eq!(now_of(&s, &made, &by(&off, None), evening), back, "{what}, and it did not happen");
+        // Its alert, set at what the stop was answered as: the same from then on.
+        let (a, own) = none("AAA_NS").unwrap();
+        let alert = splits::today_s(&a, own, ex, now, Some(1350.0));
+        for (day, after) in [(by(&listed, Some((268.0, 266.0))), now), (by(&built, None), now), (by(&off, None), back)] {
+            let (a, own) = day("AAA_NS").unwrap();
+            assert_eq!(splits::carried(&a, own, ex, now, alert.basis, &alert.base), after, "{what}: its alert");
+        }
+    }
 }

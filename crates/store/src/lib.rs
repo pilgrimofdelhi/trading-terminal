@@ -17,6 +17,8 @@ pub enum StoreError {
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
     Migration(#[from] refinery::Error),
+    #[error("migration V{0} was merged after a later one had been applied to this database, and would never run: give it the next free number")]
+    LateMigration(i64),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
