@@ -226,6 +226,11 @@ impl ChartEngine {
         self.chart.set_session_len(length.filter(|l| l.is_finite()).map_or(0, |l| l as i64));
     }
 
+    /// An Indian stock's drawings land on its exchange's price steps.
+    pub fn set_stock_ticks(&mut self, on: bool) {
+        self.chart.set_stock_ticks(on);
+    }
+
     /// The market's holidays, days since the epoch, and its days with hours of
     /// their own, `[day, open, close, …]`, ms after UTC midnight.
     pub fn set_holidays(&mut self, closed: &[f64], special: &[f64]) {

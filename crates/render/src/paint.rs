@@ -375,14 +375,38 @@ impl Frame {
         self.rect(x0, y0, (x1 - x0).max(min), (y1 - y0).max(min), color);
     }
 
+    /// A stroke `width` thick about `at`: its near edge and its thickness, whole
+    /// device pixels both. The thickness is the width's alone, never where the line
+    /// falls: at 1.5 pixels to one, equal lines came out one and two thick by turns.
+    pub fn across(&self, at: f32, width: f32) -> (f32, f32) {
+        let n = (width * self.dpr + 0.49).floor().max(1.0);
+        // A hair over the half: a line on a pixel's middle keeps to one side of it at any zoom.
+        ((at * self.dpr - n / 2.0 + 0.501).floor() / self.dpr, n / self.dpr)
+    }
+
     pub fn hline(&mut self, x0: f32, x1: f32, y: f32, width: f32, color: Color) {
-        let w = width.max(1.0 / self.dpr);
-        self.crisp_rect(x0.min(x1), y - w / 2.0, (x1 - x0).abs(), w, color);
+        let (top, h) = self.across(y, width);
+        let (l, r) = (self.snap(x0.min(x1)), self.snap(x0.max(x1)));
+        self.rect(l, top, (r - l).max(1.0 / self.dpr), h, color);
     }
 
     pub fn vline(&mut self, x: f32, y0: f32, y1: f32, width: f32, color: Color) {
-        let w = width.max(1.0 / self.dpr);
-        self.crisp_rect(x - w / 2.0, y0.min(y1), w, (y1 - y0).abs(), color);
+        let (left, w) = self.across(x, width);
+        let (t, b) = (self.snap(y0.min(y1)), self.snap(y0.max(y1)));
+        self.rect(left, t, w, (b - t).max(1.0 / self.dpr), color);
+    }
+
+    /// A rectangle's outline drawn inside its edges, `width` thick: as wide as the
+    /// filled one, so a hollow candle stands on its wick as a filled one does.
+    pub fn inner_rect(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
+        let (l, t) = (self.snap(x), self.snap(y));
+        let (r, b) = (self.snap(x + w), self.snap(y + h).max(t + 1.0 / self.dpr));
+        let (_, line) = self.across(0.0, width);
+        let (across, down) = (line.min(r - l), line.min(b - t));
+        self.rect(l, t, r - l, down, color);
+        self.rect(l, b - down, r - l, down, color);
+        self.rect(l, t + down, across, b - t - 2.0 * down, color);
+        self.rect(r - across, t + down, across, b - t - 2.0 * down, color);
     }
 
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {

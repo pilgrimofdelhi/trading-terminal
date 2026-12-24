@@ -160,7 +160,9 @@ impl Gl {
             }
             gl.buffer_sub_data_with_i32_and_array_buffer_view(GL::ARRAY_BUFFER, 0, &colors);
         }
-        gl.uniform2f(self.u_size.as_ref(), frame.width, frame.height);
+        // The canvas's own size: a width that is no whole number of pixels is rounded, and the frame stretched
+        // to it set every edge snapped to a pixel a little off it.
+        gl.uniform2f(self.u_size.as_ref(), w as f32 / frame.dpr, h as f32 / frame.dpr);
 
         // A pen's pixels take its colour once (`Batch::once`): its triangles lie at
         // one depth, nearer than the last pen's, and the depth test lets only
@@ -185,7 +187,7 @@ impl Gl {
                 Some(c) => {
                     gl.enable(GL::SCISSOR_TEST);
                     let x = (c.x * frame.dpr).floor();
-                    let y = ((frame.height - c.bottom()) * frame.dpr).floor();
+                    let y = h as f32 - (c.bottom() * frame.dpr).ceil();
                     gl.scissor(x as i32, y as i32, (c.w * frame.dpr).ceil().max(0.0) as i32, (c.h * frame.dpr).ceil().max(0.0) as i32);
                 }
                 None => gl.disable(GL::SCISSOR_TEST),

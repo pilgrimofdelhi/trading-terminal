@@ -32,6 +32,8 @@ use crate::theme::Theme;
 use crate::ticks;
 
 mod slots;
+#[cfg(test)]
+mod edges;
 
 const TIME_AXIS_HEIGHT: f32 = 22.0;
 const MIN_AXIS_WIDTH: f32 = 56.0;
@@ -111,6 +113,8 @@ const PAGE_SHAPES: i64 = -1_000_000;
 const GRAB_COVER: f32 = 0.35;
 /// How near an anchor handle counts as grabbing it.
 const HANDLE_HIT: f32 = 9.0;
+/// And of a finger's.
+const HANDLE_TOUCH: f32 = 15.0;
 /// How near a grip of a note's frame takes hold of it: short of its words, which move it. A finger's reach is longer.
 const GRIP_HIT: f32 = 8.0;
 const GRIP_TOUCH: f32 = 12.0;
@@ -802,6 +806,8 @@ pub struct Chart {
     /// Where the market's session opens, ms after UTC midnight: intraday bars
     /// count from it (`ChartTimeframe::align_at`). 0 for markets that never close.
     session_anchor: i64,
+    /// An Indian stock's price steps (`on_tick`).
+    stock_ticks: bool,
     /// The market's hours, for the bars still to come (see `next_open`).
     calendar: Calendar,
     /// When the bars after the newest open, as far as any has been asked for.
@@ -964,6 +970,7 @@ impl Chart {
             liquidations: Vec::new(),
             utc_offset: 0,
             session_anchor: 0,
+            stock_ticks: false,
             calendar: Calendar::default(),
             ahead: RefCell::default(),
             session_len: 0,
@@ -2192,6 +2199,19 @@ impl Chart {
         self.touch();
     }
 
+    /// Whether the market is an Indian stock, quoted in the exchanges' price steps (`on_tick`).
+    pub fn set_stock_ticks(&mut self, on: bool) {
+        self.stock_ticks = on;
+    }
+
+    /// The nearest price the market can trade at: an Indian stock's in NSE's steps, which grow with
+    /// its price (since April 2025; BSE's are the same), any other's in its last decimal.
+    fn on_tick(&self, price: f64) -> f64 {
+        const STEPS: [(f64, f64); 5] = [(250.0, 100.0), (1_000.0, 20.0), (5_000.0, 10.0), (10_000.0, 2.0), (20_000.0, 1.0)];
+        let a_unit = if self.stock_ticks { STEPS.iter().find(|s| price < s.0).map_or(0.2, |s| s.1) } else { 10f64.powi(self.precision() as i32) };
+        (price * a_unit).round() / a_unit
+    }
+
     /// The leftmost bar in view, as an index into the bars held: how far back
     /// the reader is, for the page to know when older bars can be let go.
     pub fn visible_from(&self) -> f64 {
@@ -3215,8 +3235,13 @@ impl Chart {
             return (0.0, 100.0);
         }
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        // On a log scale nothing at or under zero has a place, and a value near it takes the pane: a band there (a stock up
+        // many times in a few bars) would squeeze the candles into a strip under its top. Under a third of the lowest low, it is let run off.
+        let log = group == Group::Price && self.log_scale && !self.percent_scale;
+        let low = if log { (i0..=i1).filter_map(|i| self.bar(i)).map(|b| b.low).filter(|v| *v > 0.0).fold(f64::INFINITY, f64::min) } else { 0.0 };
+        let least = if low.is_finite() { low / 3.0 } else { 0.0 };
         let mut take = |v: f64| {
-            if v.is_finite() {
+            if v.is_finite() && (!log || v > 0.0 && v >= least) {
                 lo = lo.min(v);
                 hi = hi.max(v);
             }
@@ -3985,14 +4010,17 @@ impl Chart {
                 let (stem, reach, tick) = (shape.stem / dpr, shape.reach / dpr, shape.tick / dpr);
                 // Strokes and no fill: readable on the chart whatever the candles' colours.
                 let ink = fill.readable_on(t.background);
-                f.crisp_rect(x - stem / 2.0, yh, stem, (yl - yh).max(1.0 / dpr), ink);
+                let left = f.across(x, stem).0;
+                f.crisp_rect(left, yh, stem, (yl - yh).max(1.0 / dpr), ink);
                 // A tick at the bar's end stays within it.
                 let at = |y: f32| (y - tick / 2.0).max(yh).min((yl - tick).max(yh));
                 if reach > stem / 2.0 {
+                    // Whole pixels, the same either side of the stem.
+                    let arm = ((reach - stem / 2.0) * dpr).round() / dpr;
                     if !hlc {
-                        f.crisp_rect(x - reach, at(yo), reach - stem / 2.0, tick, ink);
+                        f.crisp_rect(left - arm, at(yo), arm, tick, ink);
                     }
-                    f.crisp_rect(x + stem / 2.0, at(yc), reach - stem / 2.0, tick, ink);
+                    f.crisp_rect(left + stem, at(yc), arm, tick, ink);
                 }
                 continue;
             }
@@ -4005,7 +4033,9 @@ impl Chart {
                 continue;
             }
             let h = (bottom - top).max(1.0 / dpr);
-            let body = own.map_or(body, |w| w / dpr);
+            let (body, wick) = matched(own.unwrap_or(body_dev), (wick * dpr).round());
+            let (body, wick) = (body / dpr, wick / dpr);
+            let left = f.across(x, body).0;
             // Over a heavy neighbour's body, a candle keeps a hair of background round it: two of one colour still read as two.
             for [wx, half, wt, wb] in &wide {
                 for (reach, from, to) in [(wick / 2.0, yh, yl), (body / 2.0, top, top + h)] {
@@ -4029,10 +4059,10 @@ impl Chart {
             }
             let open = hollow && up;
             if !body_style.off && !open {
-                f.crisp_rect(x - body / 2.0, top, body, h, fill);
+                f.crisp_rect(left, top, body, h, fill);
             }
             if bordered || open {
-                f.stroke_rect(x - body / 2.0, top, body, h, 1.0 / dpr, if bordered { tone(border_up, border_down) } else { base });
+                f.inner_rect(left, top, body, h, 1.0 / dpr, if bordered { tone(border_up, border_down) } else { base });
             }
         }
         let line_color = line.color.unwrap_or(Color::hex(0x2962ff));
@@ -4434,27 +4464,29 @@ impl Chart {
             fg: Color,
             /// An exchange's mark before the text: a script's line named after the exchange.
             mark: Option<u8>,
+            /// `badges::spread`'s: the last price, its countdown, or neither.
+            hold: u8,
         }
         let mut badges: Vec<Badge> = Vec::new();
         let p = self.precision();
         // The last price's tag and the countdown under it, each off where the chart says so.
         let last_badge = !self.styles.of("price", "lastBadge").off;
         if last_badge {
-            badges.push(Badge { pane: 0, y: last_y, text: self.price_text(last.close, 0.0), bg: last_color, fg: last_color.contrast_text(), mark: None });
+            badges.push(Badge { pane: 0, y: last_y, text: self.price_text(last.close, 0.0), bg: last_color, fg: last_color.contrast_text(), mark: None, hold: crate::badges::LAST });
         }
         if let Some(close_at) = (!self.replay && !self.styles.of("chart", "countdown").off).then(|| self.countdown_end(now)).flatten() {
-            badges.push(Badge { pane: 0, y: last_y + badge_h, text: format_countdown(close_at - now), bg: t.countdown_background, fg: t.countdown_text, mark: None });
+            badges.push(Badge { pane: 0, y: last_y, text: format_countdown(close_at - now), bg: t.countdown_background, fg: t.countdown_text, mark: None, hold: crate::badges::UNDER });
         }
         for tag in &tpo_tags {
-            badges.push(Badge { pane: 0, y: price.scale.y(tag.price) as f32, text: self.price_text(tag.price, 0.0), bg: tag.color.with_alpha(255), fg: tag.color.with_alpha(255).contrast_text(), mark: None });
+            badges.push(Badge { pane: 0, y: price.scale.y(tag.price) as f32, text: self.price_text(tag.price, 0.0), bg: tag.color.with_alpha(255), fg: tag.color.with_alpha(255).contrast_text(), mark: None, hold: 0 });
         }
         for (level, color) in drawing_tags {
             let bg = color.with_alpha(255);
-            badges.push(Badge { pane: 0, y: price.scale.y(level) as f32, text: self.price_text(level, 0.0), bg, fg: bg.contrast_text(), mark: None });
+            badges.push(Badge { pane: 0, y: price.scale.y(level) as f32, text: self.price_text(level, 0.0), bg, fg: bg.contrast_text(), mark: None, hold: 0 });
         }
         for a in &self.alerts {
             let bg = a.color.unwrap_or(t.alert).with_alpha(255);
-            badges.push(Badge { pane: 0, y: price.scale.y(a.price) as f32, text: self.price_text(a.price, 0.0), bg, fg: bg.contrast_text(), mark: None });
+            badges.push(Badge { pane: 0, y: price.scale.y(a.price) as f32, text: self.price_text(a.price, 0.0), bg, fg: bg.contrast_text(), mark: None, hold: 0 });
         }
         let last_value = |values: &[Option<f64>]| values.iter().rev().flatten().next().copied();
         // A study's "scale" style off keeps all its values off the axis.
@@ -4477,25 +4509,36 @@ impl Chart {
                         None => self.shown_color(&study.id, line, index, li),
                     };
                     let mark = study.art.as_ref().and(MARK_NAMES.iter().position(|m| line.label.eq_ignore_ascii_case(m))).map(|m| m as u8);
-                    badges.push(Badge { pane: pane_index, y: pane.scale.y(v) as f32, text: self.format_value(study.group, v), bg: color, fg: color.contrast_text(), mark });
+                    badges.push(Badge { pane: pane_index, y: pane.scale.y(v) as f32, text: self.format_value(study.group, v), bg: color, fg: color.contrast_text(), mark, hold: 0 });
                 }
             }
         }
-        tradoor_core::sort::insertion_sort_by(&mut badges, |a, b| (a.pane, a.y) < (b.pane, b.y));
-        let mut previous: Option<(usize, f32)> = None;
-        for badge in &mut badges {
-            if let Some((pane, y)) = previous.filter(|(pane, _)| *pane == badge.pane) {
-                let _ = pane;
-                badge.y = badge.y.max(y + badge_h);
+        // Each in its pane, the last price's where it is and the rest clear of it and of each other.
+        badges.retain(|b| b.y >= self.panes[b.pane].plot.y && b.y <= self.panes[b.pane].plot.bottom());
+        for (pane, view) in self.panes.iter().enumerate() {
+            let mine: Vec<usize> = (0..badges.len()).filter(|i| badges[*i].pane == pane).collect();
+            let at: Vec<(f32, u8)> = mine.iter().map(|i| (badges[*i].y, badges[*i].hold)).collect();
+            for (i, y) in mine.iter().zip(crate::badges::spread(&at, view.plot.y, view.plot.bottom(), badge_h)) {
+                badges[*i].y = y;
             }
-            previous = Some((badge.pane, badge.y));
         }
+        badges.retain(|b| b.y.is_finite());
         let crosshair_price = hover.and_then(|(_, cy)| self.pane_at(cy).map(|i| (i, cy)));
 
         // ---- price tick labels, skipping any a badge sits on
         // An overlay's scale is read off its badges: ticks would sit among the candle pane's,
         // and the candle pane's are not written where an overlay lies, which holds no candles.
         let overlaid = self.panes.iter().filter(|p| p.over).map(|p| p.plot.y).fold(f32::INFINITY, f32::min);
+        let covered = |pi: usize, y: f32| badges.iter().any(|b| b.pane == pi && (b.y - y).abs() < badge_h) || crosshair_price.is_some_and(|(i, cy)| i == pi && (cy - y).abs() < badge_h);
+        // RSI's guides are labelled where they are drawn, but under a badge, which writes there.
+        let guide_labels: Vec<(usize, f64, f32)> = self
+            .panes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| matches!(p.group, Group::Pct | Group::Stoch) && !p.over && p.plot.h > 0.0 && !guides.off)
+            .flat_map(|(pi, p)| [("lower", 20.0), ("upper", 80.0)].map(|(key, usual)| self.styles.number("pct", key, usual)).map(|level| (pi, level, p.scale.y(level) as f32)))
+            .filter(|&(pi, _, y)| y >= self.panes[pi].plot.y && y <= self.panes[pi].plot.bottom() && !covered(pi, y))
+            .collect();
         for (pi, pane) in self.panes.iter().enumerate().filter(|(_, p)| !p.over && p.plot.h > 0.0) {
             let axis = Rect { x: plot_w, y: pane.plot.y, w: self.axis_width, h: pane.plot.h };
             // A label every 35 to 70 pixels, as dense as the badges between them allow.
@@ -4510,19 +4553,15 @@ impl Chart {
             let label = |v: f64| if let Some(base) = percent { Self::percent_text(base, v) } else if pane.group == Group::Price && self.billions { format_billions(v, step) } else if matches!(pane.group, Group::Oi | Group::Delta | Group::Cvd | Group::Volume) || matches!(pane.group, Group::Formula(_)) && v.abs() >= 1e4 { format_compact(v) } else { format_price(v, Some(decimals)) };
             for v in ticks {
                 let y = pane.scale.y(v) as f32;
-                let near_badge = badges.iter().any(|b| b.pane == pi && (b.y - y).abs() < badge_h);
-                let near_cross = crosshair_price.is_some_and(|(i, cy)| i == pi && (cy - y).abs() < badge_h);
-                if y < pane.plot.y + 6.0 || y > pane.plot.bottom() - 6.0 || (pi == 0 && y > overlaid - 6.0) || near_badge || near_cross {
+                let on_guide = guide_labels.iter().any(|g| g.0 == pi && (g.2 - y).abs() < badge_h);
+                if y < pane.plot.y + 6.0 || y > pane.plot.bottom() - 6.0 || (pi == 0 && y > overlaid - 6.0) || on_guide || covered(pi, y) {
                     continue;
                 }
                 f.text(plot_w + 6.0, y, label(v), t.text, Align::Left, Baseline::Middle, font, None, Some(axis));
             }
-            if matches!(pane.group, Group::Pct | Group::Stoch) {
-                for level in [20.0, 80.0] {
-                    let y = pane.scale.y(level) as f32;
-                    f.crisp_rect(plot_w + 1.0, y - badge_h / 2.0, self.axis_width - 1.0, badge_h, t.border);
-                    f.text(plot_w + 6.0, y, format_price(level, Some(2)), t.text, Align::Left, Baseline::Middle, font, None, Some(axis));
-                }
+            for &(_, level, y) in guide_labels.iter().filter(|g| g.0 == pi) {
+                f.crisp_rect(plot_w + 1.0, y - badge_h / 2.0, self.axis_width - 1.0, badge_h, t.border);
+                f.text(plot_w + 6.0, y, format_price(level, Some(2)), t.text, Align::Left, Baseline::Middle, font, None, Some(axis));
             }
         }
         for badge in &badges {
@@ -4904,7 +4943,7 @@ impl Chart {
     #[allow(clippy::too_many_arguments)]
     fn paint_study_candles(&self, f: &mut Frame, scale: &PriceScale, bars: &[Option<[f64; 4]>], i0: usize, i1: usize, body: f32, owner: &str, art: Option<&tradoor_core::studies::FormulaArt>) {
         let t = &self.theme;
-        let wick = (1.0 / f.dpr).max(1.0);
+        let wick = f.dpr.floor().max(1.0) / f.dpr;
         // The candles' colours, but one lost on the chart (white candles on white) a soft grey instead.
         let seen = |c: Color| if c.readable_on(t.background) == c { c } else if t.background.r as u16 + t.background.g as u16 + t.background.b as u16 > 384 { Color::hex(0xb2b5be) } else { Color::hex(0x5d606b) };
         let (up, down) = (self.styles.color(owner, "up", seen(t.bull)), self.styles.color(owner, "down", seen(t.bear)));
@@ -4937,13 +4976,16 @@ impl Chart {
                 continue;
             }
             let (top, bottom) = (yo.min(yc), yo.max(yc));
+            let (whole, wick) = matched((body * f.dpr).round(), (wick * f.dpr).round());
+            let (whole, wick) = (whole / f.dpr, wick / f.dpr);
+            let left = f.across(x, whole).0;
             if wick_color.a > 0 {
                 f.vline(x, yh, yl, wick, wick_color);
             }
             if body >= 2.0 {
-                f.crisp_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), color);
+                f.crisp_rect(left, top, whole, (bottom - top).max(1.0 / f.dpr), color);
                 if let Some(rgba) = given(borders, i).filter(|c| *c != 0) {
-                    f.stroke_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), wick, self.ink(rgba));
+                    f.inner_rect(left, top, whole, (bottom - top).max(1.0 / f.dpr), wick, self.ink(rgba));
                 }
             }
         }
@@ -5474,8 +5516,7 @@ impl Chart {
             return Some(if magnet == Magnet::Strong || distance(nearest) <= MAGNET_PX { Anchor { time: bar.time as f64, price: nearest } } else { raw });
         }
         let pane = self.panes.first()?;
-        let scale = 10f64.powi(self.precision() as i32);
-        let on_tick = Anchor { price: (raw.price * scale).round() / scale, ..raw };
+        let on_tick = Anchor { price: self.on_tick(raw.price), ..raw };
         let n = self.total_bars();
         let slot = self.time.logical(f64::from(x)).round();
         // Past the last bar there is no candle to hold on to: a whole tick is all.
@@ -5489,12 +5530,19 @@ impl Chart {
         Some(Anchor { time: bar.time as f64, price })
     }
 
+    /// The handle nearest (`x`, `y`) of those within reach: a small box's stand within one's reach together.
+    fn nearest_handle(&self, placed: &Placed, x: f32, y: f32) -> Option<usize> {
+        let reach = if self.touch_input { HANDLE_TOUCH } else { HANDLE_HIT };
+        let far = |p: &(f32, f32)| (p.0 - x).hypot(p.1 - y);
+        drawings::handles(placed).iter().map(far).enumerate().filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    }
+
     /// An anchor handle of the selected drawing under the pointer.
     fn handle_at(&self, x: f32, y: f32) -> Option<(i64, usize)> {
         let id = self.selected.filter(|_| self.also.is_empty())?;
         let shape = self.drawings.iter().find(|d| d.id == Some(id)).filter(|d| d.kind != DrawingKind::Brush && !d.style.locked)?;
         let placed = self.place(shape, false)?;
-        let hit = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT)?;
+        let hit = self.nearest_handle(&placed, x, y)?;
         Some((id, hit))
     }
 
@@ -5544,7 +5592,7 @@ impl Chart {
         let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && !self.is_picked(*id))?;
         let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
         let placed = self.place(shape, false)?;
-        let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| !matches!(shape.kind, DrawingKind::Brush | DrawingKind::Text));
+        let handle = self.nearest_handle(&placed, x, y).filter(|_| !matches!(shape.kind, DrawingKind::Brush | DrawingKind::Text));
         if handle.is_none() {
             const GRID: (usize, usize) = (12, 8);
             let at = |i: usize, n: usize, from: f32, len: f32| from + len * (i as f32 + 0.5) / n as f32;
@@ -6304,8 +6352,7 @@ impl Chart {
         let right = x + ((self.time.bar_spacing * 20.0) as f32).max(120.0);
         let (Some(entry), Some(stop), Some(target), Some(edge)) = (self.point_at(x, y), self.anchor_at(x, stop_y), self.anchor_at(x, target_y), self.anchor_at(right, y)) else { return };
         // On the instrument's ticks, as a trader would type them.
-        let scale = 10f64.powi(self.precision() as i32);
-        let tick = |p: f64| (p * scale).round() / scale;
+        let tick = |p: f64| self.on_tick(p);
         let points = vec![Anchor { price: tick(entry.price), ..entry }, Anchor { time: edge.time, price: tick(stop.price) }, Anchor { time: edge.time, price: tick(target.price) }];
         self.placed.clear();
         self.created(tool, points);
@@ -6631,6 +6678,18 @@ fn mid_point(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
 fn bar_span(tf: ChartTimeframe) -> i64 {
     let Source { interval, group } = tf.source();
     interval.ms().unwrap_or(30 * DAY) * i64::from(group)
+}
+
+/// A body and its wick in device pixels, the two both odd or both even, so the wick
+/// stands on the body's middle: a wick two pixels wide never does on an odd body.
+fn matched(body: f32, wick: f32) -> (f32, f32) {
+    if body <= wick || (body - wick) as i32 % 2 == 0 {
+        (body, wick)
+    } else if body - 1.0 > wick {
+        (body - 1.0, wick)
+    } else {
+        (body, (wick - 1.0).max(1.0))
+    }
 }
 
 fn candle_widths(bar_spacing: f64, dpr: f32) -> (f32, f32) {
