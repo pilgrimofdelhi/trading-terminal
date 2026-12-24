@@ -550,7 +550,8 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .cs-tab .trs > .cs-group:first-child, .cs-tab > .cs-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .cs-group-head { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--text); font-weight: 600; cursor: pointer; }
 .cs-group fieldset { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; padding: 0 0 0 21px; border: 0; }
-.cs-group fieldset:disabled { opacity: .45; }
+.cs-group fieldset:disabled { opacity: .55; }
+.cs-group fieldset:disabled :is(button, input, select) { opacity: 1; }
 .cs-group fieldset:disabled input, .cs-group fieldset:disabled select, .cs-group fieldset:disabled button { cursor: default; }
 .cs-found { background: color-mix(in oklab, var(--primary) 12%, transparent); outline: 1px solid var(--border); outline-offset: 3px; }
 .cs-find { flex: 0 1 190px; margin-left: auto; font-size: .6875rem; }

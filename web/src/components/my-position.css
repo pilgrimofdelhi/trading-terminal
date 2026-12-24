@@ -9,7 +9,8 @@
 .mypos-b { display: inline-flex; align-items: center; gap: 5px; padding: 1px 6px; color: var(--text); font: inherit; background: var(--surface-2); border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
 .mypos-b:hover, .mypos-b.on { border-color: var(--muted); background: var(--surface-3); }
 .mypos-b:disabled { opacity: .45; cursor: default; }
-.mypos-b.primary { color: var(--bg); background: var(--text); border-color: var(--text); }
+.mypos-b.primary { color: var(--surface); background: var(--text); border-color: var(--text); }
+:root .legend .mypos-b.primary:is(:hover, :active) { color: var(--surface); background: var(--text); border-color: var(--text); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--surface) 35%, transparent); }
 .mypos-box { position: absolute; top: calc(100% + 4px); left: 0; z-index: 8; display: flex; flex-direction: column; gap: 8px; width: min(310px, 86vw); padding: 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 8px 28px var(--shade, #000a); }
 .mypos-box p { margin: 0; line-height: 1.5; }
 .mypos-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
