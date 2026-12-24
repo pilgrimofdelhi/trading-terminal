@@ -66,9 +66,12 @@ Deno.test({ name: 'an engine that dies is replaced, told all it was, and at last
 
     // It says nothing any more: after some seconds of that another is started.
     const lost = call('ping', { id }).catch((e: Error) => e.message);
-    await time.tickAsync(24_000);
     await import('./restart.ts');
-    await time.tickAsync(6_000);
+    await time.tickAsync(3_000);
+    await turn();
+    await time.tickAsync(19_000);
+    assertEquals(made.length, 1, 'not yet');
+    await time.tickAsync(11_000);
     for (let i = 0; i < 20 && made.length < 2; i += 1) await turn();
     assertEquals([made.length, first.dead, engineRun(), failed], [2, true, 2, null]);
     assertEquals(await lost, 'the chart engine was started again');

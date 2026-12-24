@@ -9,6 +9,7 @@ import { isTypingTarget, MAC, pricePick, armedTool, chartControllers, chartView,
 import { Brand } from '../components/Brand';
 import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRail';
 import { call, debugClient, engineRun, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
+import { onWake } from '../engine/reach';
 import { watchSize } from '../engine/size';
 import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, NoteSpot, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
 import type { BacktestState } from '../lib/backtest-state';
@@ -1356,11 +1357,23 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   // ---------------------------------------------------------------- drawings
 
   let drawingsRequest = 0;
+  /** The newest day of the bars an Indian stock's drawings are on, and when they were read. */
+  let drawnTerms: number | null | undefined;
+  let drawnAt = 0;
+  // A page left open overnight is looked at again: a stock may have been split since.
+  onCleanup(onWake(() => stockExchange(market()) && Date.now() - drawnAt > 30 * 60_000 && void loadDrawings()));
   async function loadDrawings(): Promise<void> {
     const req = ++drawingsRequest;
     try {
       const res = await api.drawings(market(), timeframe(), chartKind());
       if (req !== drawingsRequest) return;
+      // A split applied since they were read: the bars are read again with them, and the steps back are of the old prices.
+      const was = new Map(drawings().map((d) => [d.id, JSON.stringify(d.splits ?? null)]));
+      if (res.drawings.some((d) => was.has(d.id) && was.get(d.id) !== JSON.stringify(d.splits ?? null))) {
+        history.reset();
+        sendMarket(true);
+      }
+      [drawnTerms, drawnAt] = [res.terms, Date.now()];
       batch(() => {
         // One still on its way to the server stays: read as gone, its answer would delete it.
         setDrawings((list) => [...res.drawings, ...list.filter((d) => d.id < 0)]);
@@ -1450,7 +1463,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const m = market();
     const kind = chartKind();
     const tf = input.timeframe ?? timeframe();
-    const temporary: Drawing = { id: --pending, market: m, timeframe: tf, kind: input.kind, points: input.points, style: input.style, label: input.label ?? null, createdAt: Date.now() };
+    const temporary: Drawing = { id: --pending, market: m, timeframe: tf, kind: input.kind, points: input.points, style: input.style, label: input.label ?? null, createdAt: Date.now(), terms: drawnTerms };
     const r = ref ?? history.ref(temporary.id);
     history.rekey(r, temporary.id);
     if (!ref) history.record({ kind: 'create', ref: r, drawing: temporary });
@@ -1458,7 +1471,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     // A note just written is picked: its frame shows, to be dragged as wide as it should be.
     if (!ref && NOTE_KINDS.has(input.kind)) setSelected(temporary.id);
     try {
-      const { drawing } = await api.createDrawing(m, tf, kind, { kind: input.kind, points: input.points, label: input.label ?? undefined, style: input.style });
+      const { drawing } = await api.createDrawing(m, tf, kind, { kind: input.kind, points: input.points, label: input.label ?? undefined, style: input.style, terms: temporary.terms });
       setDrawError(null);
       if (dropped.delete(temporary.id)) {
         // Undone or deleted before the server answered.
@@ -1469,7 +1482,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         // The chart moved on meanwhile: the drawing stays with the market it was made on.
         const words = rewritten.get(temporary.id);
         rewritten.delete(temporary.id);
-        landed(m, kind, words ? (await api.updateDrawing(drawing.id, words)).drawing : drawing);
+        landed(m, kind, words ? (await api.updateDrawing(drawing.id, { ...words, terms: drawing.terms })).drawing : drawing);
         return true;
       }
       history.rekey(r, drawing.id);
@@ -1513,12 +1526,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const turn = (changeTurn.get(drawingId) ?? 0) + 1;
     changeTurn.set(drawingId, turn);
     try {
-      const { drawing } = await api.updateDrawing(drawingId, patch);
+      const { drawing } = await api.updateDrawing(drawingId, { ...patch, terms: current.terms });
       setDrawError(null);
       // Changed again since (dragged twice, quickly): this answer is of before that, and would put it back.
       if (changeTurn.get(drawingId) !== turn) return;
       if (onSameChart(m, kind)) setDrawings((list) => list.map((d) => (d.id === drawingId ? drawing : d)));
       tellCharts(m, kind, { saved: drawing });
+      if (current.terms && drawing.terms !== current.terms) void loadDrawings();
     } catch (e) {
       setDrawError(errorText(e));
       if (onSameChart(m, kind)) void loadDrawings();
@@ -1716,7 +1730,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const words = { label: d.label, style: d.style };
     if (!isNew && d.id < 0) return void rewritten.set(d.id, words);
     try {
-      const { drawing } = await (isNew ? api.createDrawing(d.market, d.timeframe, kind, { kind: d.kind, points: d.points, label: d.label ?? undefined, style: d.style }) : api.updateDrawing(d.id, words));
+      const { drawing } = await (isNew ? api.createDrawing(d.market, d.timeframe, kind, { kind: d.kind, points: d.points, label: d.label ?? undefined, style: d.style, terms: d.terms }) : api.updateDrawing(d.id, { ...words, terms: d.terms }));
       landed(d.market, kind, drawing);
     } catch (e) {
       setDrawError(errorText(e));

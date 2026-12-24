@@ -47,15 +47,8 @@ const journal = new Journal();
 const [run, setRun] = createSignal(1);
 /** Which engine this is, counted from 1: what is held by one alone (a heatmap's port, a footprint's cells) is made again as it changes. */
 export const engineRun = run;
-/** Whether this engine's WebAssembly is in, and the pings it has not answered. */
+/** Whether this engine's WebAssembly is in. */
 let ready = false;
-/** Charts of a new engine whose bars are on their way. */
-const waiting = new Set<string>();
-let unanswered = 0;
-let beatAt = 0;
-/** How often the engine is asked whether it is there; with this many unanswered in a row it is not. */
-const BEAT_MS = 5_000;
-const BEATS = 4;
 
 function fail(message: string): void {
   failure = message;
@@ -64,9 +57,9 @@ function fail(message: string): void {
   for (const listener of failureListeners) listener(message);
 }
 
-/** How an engine is started in another's place, loaded once the page has settled: the network may be what is gone by then. */
-let restarter: typeof import('./restart') | undefined;
-const loadRestarter = () => import('./restart').then((m) => (restarter = m));
+/** What watches the engine and starts another in its place, loaded once the page has settled: the network may be what is gone by then. */
+let keeper: typeof import('./restart') | undefined;
+const loadKeeper = () => import('./restart').then((m) => (keeper ??= m));
 
 /** An engine that died, or stopped answering, replaced by another told all it was (restart.ts). */
 async function restart(why: string): Promise<void> {
@@ -75,38 +68,15 @@ async function restart(why: string): Promise<void> {
   old.onmessage = old.onerror = null;
   old.terminate();
   ready = false;
-  unanswered = 0;
   console.warn('chart engine started again:', why);
-  const how = restarter ?? (await loadRestarter().catch(() => null));
-  for (const p of pending.values()) p.reject(new Error('the chart engine was started again'));
+  await loadKeeper().catch(() => {});
+  const message = 'the chart engine was started again';
+  for (const p of pending.values()) p.reject(new Error(message));
   pending.clear();
-  if (!how?.again()) return fail('the chart engine stopped several times; reload the page (what is saved is safe)');
+  if (!keeper?.again()) return fail('the chart engine stopped several times; reload the page (what is saved is safe)');
   worker = null;
-  const next = engine();
-  for (const msg of how.common(journal)) next.postMessage(msg);
-  for (const chart of charts.values()) {
-    if (!journal.told.has(`${chart.id} create`)) continue;
-    const canvases = how.freshCanvases(chart);
-    const [create, ...told] = how.chartAgain(journal, chart.id, canvases);
-    next.postMessage(create, [canvases.gl, canvases.text, canvases.feed]);
-    for (const msg of told) next.postMessage(msg);
-    waiting.add(chart.id);
-  }
+  keeper.retell(journal, charts.values(), engine());
   setRun((n) => n + 1);
-}
-
-/** Asked every few seconds while the page is looked at: a worker the browser killed says nothing, not even that. */
-function beat(): void {
-  const now = Date.now();
-  // The page slept, or is out of sight, where timers run late: nothing to hold against the engine.
-  const awake = now - beatAt < 2 * BEAT_MS && document.visibilityState !== 'hidden';
-  beatAt = now;
-  if (!worker || !ready || failure) return;
-  if (!awake) unanswered = 0;
-  if (!restarter) void loadRestarter().catch(() => {});
-  if (unanswered >= BEATS) return void restart('no answer');
-  unanswered += 1;
-  worker.postMessage({ t: 'call', req: 0, name: 'ping', args: { id: '' } } satisfies ToWorker);
 }
 
 function dispatch(msg: FromWorker): void {
@@ -153,10 +123,7 @@ function dispatch(msg: FromWorker): void {
       else if (msg.t === 'bars') h.bars?.(msg.value);
       else {
         h.status(msg.value);
-        // The first frame lays the bars out: a press is read off where they stand.
-        if (!msg.value.loading && msg.value.bars > 0 && waiting.delete(msg.id)) {
-          setTimeout(() => restarter!.onceDrawn(journal, msg.id).forEach((m) => worker?.postMessage(m)), 120);
-        }
+        keeper?.drawn(journal, msg, worker!);
       }
     }
   }
@@ -168,17 +135,13 @@ function engine(): Worker {
   workersMade += 1;
   worker.onmessage = (e: MessageEvent<FromWorker>) => {
     heardAt = Date.now();
-    unanswered = 0;
     dispatch(e.data);
   };
   // An error the engine did not catch is said (App hears it) and no more: it draws on. One that never started is started again.
   worker.onerror = (e) => {
     if (!ready) void restart(e.message || 'it did not start');
   };
-  if (beatAt === 0) {
-    beatAt = Date.now();
-    setInterval(beat, BEAT_MS);
-  }
+  if (workersMade === 1) setTimeout(() => void loadKeeper().then((k) => k.watch(() => (ready && !failure ? worker : null), () => heardAt, restart), () => {}), 3_000);
   // Signing in or out loads the page again: the headers of this load serve the worker's life.
   worker.postMessage({ t: 'auth', headers: authHeaders() } satisfies ToWorker);
   return worker;
