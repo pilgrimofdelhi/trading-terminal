@@ -25,7 +25,7 @@ import { serverTicker } from '../lib/liquidation-venues';
 import { coinOf, oiVenues, OpenInterestFeed } from './open-interest';
 import { liqQuery } from './liq-levels';
 import { setIndexAuth } from './index-auth';
-import { askHolidays, holidays } from './holidays';
+import { holidays } from './holidays';
 import { StreamHub, type KlineMsg, type SocketState, type StreamListener, type StreamMsg } from './streams';
 import { loadFace } from './face';
 import { onWake } from './reach';
@@ -842,16 +842,6 @@ class Slot {
     this.series = null;
   }
 
-  /** An Indian market's holidays, for the bars to come: as known, and again once the server's are in. */
-  setHolidays(): void {
-    if (this.anchor !== NSE_SESSION_ANCHOR) return;
-    const { closed, special } = holidays();
-    this.engine.set_holidays(closed, special);
-    askHolidays(() => {
-      for (const slot of slots.values()) slot.setHolidays();
-    });
-  }
-
   async load(market: string, timeframe: string, bars = CHART_BARS, force = false): Promise<void> {
     if (!force && market === this.market && timeframe === this.timeframe && bars === this.bars && !this.status.error) return;
     this.detach();
@@ -862,7 +852,7 @@ class Slot {
     this.anchor = sessionAnchor(market);
     this.engine.set_session_anchor(this.anchor, this.anchor === NSE_SESSION_ANCHOR ? NSE_SESSION_LENGTH : 0);
     this.engine.set_stock_ticks(stockExchange(market) !== null);
-    this.setHolidays();
+    if (this.anchor === NSE_SESSION_ANCHOR) void holidays().then((h) => h && !this.freed && this.engine.set_holidays(h.closed, h.special));
     this.bars = bars;
     this.depth = 0;
     this.closed = emptyCols();
@@ -1706,6 +1696,7 @@ async function answer(req: number, name: CallName, args: unknown): Promise<void>
     const value = await (calls[name] as (a: unknown) => unknown)(args);
     post({ t: 'reply', req, value });
   } catch (e) {
+    trapped(e);
     post({ t: 'reply', req, error: errorText(e) });
   }
 }
@@ -1730,6 +1721,14 @@ function schedule(): void {
   raf(tick);
 }
 
+/** A trap in the WebAssembly leaves the chart it was in locked for good: the page is told, once. */
+let told = false;
+function trapped(e: unknown): void {
+  if (told || !(e instanceof WebAssembly.RuntimeError)) return;
+  told = true;
+  post({ t: 'crashed', message: errorText(e) });
+}
+
 function tick(): void {
   scheduled = false;
   const now = Date.now();
@@ -1739,6 +1738,7 @@ function tick(): void {
       slot.frame(now);
     } catch (e) {
       console.error('chart frame failed', e);
+      trapped(e);
     }
   }
   schedule();
@@ -1879,7 +1879,7 @@ function handle(msg: ToWorker): void {
       // A load that throws says so on the chart: unheard, the chart kept the
       // last market under the new one's name — and a market already noted as
       // the one held, without an error, is not loaded again when asked.
-      slot.load(msg.market, msg.timeframe, msg.bars, msg.force).catch((e: unknown) => slot.loadFailed(e));
+      slot.load(msg.market, msg.timeframe, msg.bars, msg.force).catch((e: unknown) => (trapped(e), slot.loadFailed(e)));
       break;
     case 'studies':
       slot.setStudies(msg.value);
@@ -2020,8 +2020,13 @@ const STARTED = Date.now();
 
 scope.onmessage = (e) => {
   got += 1;
-  if (ready) handle(e.data);
-  else queued.push(e.data);
+  if (!ready) return void queued.push(e.data);
+  try {
+    handle(e.data);
+  } catch (err) {
+    trapped(err);
+    throw err;
+  }
 };
 
 init({ module_or_path: wasmUrl })
