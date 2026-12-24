@@ -3,6 +3,7 @@
 //! where it does not (iOS before 17, WebKit without a GPU). The 2D path is
 //! slower but draws the same frame, so a chart opens everywhere.
 
+use tradoor_render::flat::{self, Shape};
 use tradoor_render::Frame;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{OffscreenCanvas, WebGl2RenderingContext as GL, WebGlBuffer, WebGlProgram, WebGlShader, WebGlUniformLocation, WebGlVertexArrayObject, WebglLoseContext};
@@ -160,7 +161,9 @@ impl Gl {
             }
             gl.buffer_sub_data_with_i32_and_array_buffer_view(GL::ARRAY_BUFFER, 0, &colors);
         }
-        gl.uniform2f(self.u_size.as_ref(), frame.width, frame.height);
+        // The canvas's own size: a width that is no whole number of pixels is rounded, and the frame stretched
+        // to it set every edge snapped to a pixel a little off it.
+        gl.uniform2f(self.u_size.as_ref(), w as f32 / frame.dpr, h as f32 / frame.dpr);
 
         // A pen's pixels take its colour once (`Batch::once`): its triangles lie at
         // one depth, nearer than the last pen's, and the depth test lets only
@@ -185,7 +188,7 @@ impl Gl {
                 Some(c) => {
                     gl.enable(GL::SCISSOR_TEST);
                     let x = (c.x * frame.dpr).floor();
-                    let y = ((frame.height - c.bottom()) * frame.dpr).floor();
+                    let y = h as f32 - (c.bottom() * frame.dpr).ceil();
                     gl.scissor(x as i32, y as i32, (c.w * frame.dpr).ceil().max(0.0) as i32, (c.h * frame.dpr).ceil().max(0.0) as i32);
                 }
                 None => gl.disable(GL::SCISSOR_TEST),
@@ -195,8 +198,8 @@ impl Gl {
     }
 }
 
-/// A frame's triangles on a 2D canvas: runs of one colour filled as one path,
-/// so the two triangles of a rectangle meet without a seam.
+/// A frame's triangles on a 2D canvas: runs of one colour filled as one path, the
+/// two of a rectangle or a line's stretch as the one shape they make.
 pub struct Flat {
     canvas: OffscreenCanvas,
     ctx: web_sys::OffscreenCanvasRenderingContext2d,
@@ -237,10 +240,11 @@ pub fn fill_triangles(ctx: &web_sys::OffscreenCanvasRenderingContext2d, frame: &
         }
         let (first, last) = (batch.first as usize, (batch.first + batch.count) as usize);
         let mut run: Option<&[u8]> = None;
-        for v in (first..last).step_by(3) {
-            if v + 2 >= last {
-                break;
-            }
+        let mut v = first;
+        // One path a run of a colour, each shape turned the same way (`flat::Shape`): turning
+        // opposite ways, a line's joints and its stretches cancelled out where they overlap, and
+        // a brush stroke came out of a picture in dashes.
+        while let Some((shape, taken)) = flat::shape(&p[v * 2..last * 2], &c[v * 4..last * 4]) {
             // A triangle is one colour: the engine gives its three vertices the same.
             let color = &c[v * 4..v * 4 + 4];
             if run != Some(color) {
@@ -251,17 +255,20 @@ pub fn fill_triangles(ctx: &web_sys::OffscreenCanvasRenderingContext2d, frame: &
                 ctx.begin_path();
                 run = Some(color);
             }
-            let at = |i: usize| (f64::from(p[i * 2]), f64::from(p[i * 2 + 1]));
-            let (a, b, d) = (at(v), at(v + 1), at(v + 2));
-            // Every triangle turned the same way: a run is filled as one path by
-            // the nonzero rule, where two that overlap turning opposite ways cancel
-            // out. A line's joints are squares turning against it, and a brush
-            // stroke came out of a picture in dashes.
-            let (b, d) = if (b.0 - a.0) * (d.1 - a.1) < (b.1 - a.1) * (d.0 - a.0) { (d, b) } else { (b, d) };
-            ctx.move_to(a.0, a.1);
-            ctx.line_to(b.0, b.1);
-            ctx.line_to(d.0, d.1);
-            ctx.close_path();
+            v += taken;
+            let corners: &[flat::Pt] = match &shape {
+                Shape::Rect(x, y, w, h) => {
+                    ctx.rect(f64::from(*x), f64::from(*y), f64::from(*w), f64::from(*h));
+                    continue;
+                }
+                Shape::Quad(p) => p,
+                Shape::Triangle(p) => p,
+            };
+            // Not closed: a fill closes each outline itself.
+            for (i, (x, y)) in corners.iter().enumerate() {
+                let (x, y) = (f64::from(*x), f64::from(*y));
+                if i == 0 { ctx.move_to(x, y) } else { ctx.line_to(x, y) }
+            }
         }
         if run.is_some() {
             ctx.fill();

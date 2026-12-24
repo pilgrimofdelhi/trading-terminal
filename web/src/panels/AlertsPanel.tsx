@@ -12,26 +12,8 @@ import { RuleAlertForm, type RuleFormValue } from '../components/RuleAlertForm';
 import { AccountCard } from '../components/Account';
 import { pageOnly } from '../lib/rule-text';
 import { ScriptAlertForm, type ScriptFormValue } from '../components/ScriptAlertForm';
-import {
-  alertState,
-  clearAlertLog,
-  clearAlerts,
-  createAlert,
-  createRuleAlert,
-  createScriptAlert,
-  editRuleAlert,
-  deleteAlert,
-  digitsFor,
-  editAlert,
-  loadAlerts,
-  pageOnlyAlerts,
-  markLogSeen,
-  openMarket,
-  restartAlert,
-  restartAllAlerts,
-  titleOf,
-  unread,
-} from '../lib/alerts';
+import { clearAlertLog, clearAlerts, createAlert, createRuleAlert, createScriptAlert, deleteAlert, editAlert, editRuleAlert, restartAlert, restartAllAlerts } from '../lib/alert-actions';
+import { alertState, digitsFor, loadAlerts, pageOnlyAlerts, markLogSeen, openMarket, titleOf, unread } from '../lib/alerts';
 import { api, errorText, type Alert, type AlertCondition, type AlertKind, type AlertScript } from '../lib/api';
 import { useDismiss } from '../lib/dismiss';
 import { ExchangeLogo, exchangeOfVenue } from '../lib/exchanges';
@@ -67,6 +49,8 @@ interface Form {
   market: string;
   condition: AlertCondition;
   price: string;
+  /** The price it was opened at: what is typed over it is in its terms. */
+  was?: number;
   message: string;
   /** The chart whose indicators a rule reads, and its timeframe. */
   chartId: string | null;
@@ -86,6 +70,27 @@ function MarketTag(props: { market: string }) {
       {symbolOf(props.market)}
     </span>
   );
+}
+
+const exDate = (day: number): string => new Date(day * 86_400_000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+/** What a split leaves in doubt of an alert, said in it: never decided in silence (bins/server splits.rs `note`). */
+function splitNote(n: NonNullable<Alert['note']>): string {
+  const [day, price] = [exDate(n.day), n.price ? formatPrice(n.price, 2) : ''];
+  switch (n.kind) {
+    case 'waiting':
+      return tlf('{0} listed for {1}: adjusted, and waits for the first trade of the day', n.words, day);
+    case 'unseen':
+      return tlf('{0} listed for {1}, but it opened at {2}, not adjusted: the level is as it was', n.words, day, price);
+    case 'unclear':
+      return tlf('{0} listed for {1}, but the first trade, {2}, does not settle whether it happened. Adjusted as listed: check the level', n.words, day, price);
+    case 'missed':
+      return tlf('{0} was listed for {1} and did not happen: the level is as it was', n.words, day);
+    case 'typed':
+      return tlf('Set at {2} around the {0} of {1} and taken as a price after it: check the level', n.words, day, price);
+    case 'old':
+      return tlf('Set before the {0} of {1}, and not adjusted, as {2} may be a price after it: check the level', n.words, day, price);
+  }
 }
 
 /** Which way the price came to the level: green up, red down, nothing unknown. */
@@ -163,7 +168,7 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
     const chart = targetChart();
     const chartId = chart && marketOf(chart) === a.market ? chart.id : null;
     if (onClose(a.condition)) setForm({ id: a.id, kind: a.condition === 'script' ? 'script' : 'rule', market: a.market, condition: 'crossing', price: '', message: a.message ?? '', chartId, timeframe: a.timeframe ?? '1h', rule: a.rule ?? null, repeat: !!a.repeat, markets: a.markets ?? null, script: a.script ?? null });
-    else setForm({ id: a.id, kind: 'price', market: a.market, condition: a.condition as AlertCondition, price: String(a.price), message: a.message ?? '', chartId, timeframe: chart ? timeframeOf(chart) : '1h', rule: null, repeat: !!a.repeat, markets: null, script: null });
+    else setForm({ id: a.id, kind: 'price', market: a.market, condition: a.condition as AlertCondition, price: String(a.price), was: a.price, message: a.message ?? '', chartId, timeframe: chart ? timeframeOf(chart) : '1h', rule: null, repeat: !!a.repeat, markets: null, script: null });
   };
   /** What the rule form last wrote, null while it writes nothing. */
   const [ruleValue, setRuleValue] = createSignal<RuleFormValue | null>(null);
@@ -229,7 +234,7 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
     const atPrice = marketPrice(f.market);
     try {
       if (f.id === null) await createAlert(f.market, f.condition, price, f.message.trim() || null, atPrice, f.repeat);
-      else await editAlert(f.id, { condition: f.condition, price, message: f.message.trim() || null, atPrice, repeat: f.repeat });
+      else await editAlert(f.id, { condition: f.condition, price, message: f.message.trim() || null, atPrice, was: f.was, repeat: f.repeat });
       setForm(null);
     } catch (e) {
       failed(f.id === null ? 'Alert not created' : 'Alert not saved')(e);
@@ -443,6 +448,12 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
                 <Show when={!a.active && a.error}>
                   <div class="al-message rl-error">▲ {a.error}</div>
                 </Show>
+                <Show when={a.splits?.length && a.setAt}>
+                  <div class="al-message dim">
+                    {tlf('Adjusted for {0}: set at {1}', a.splits!.map((s) => tlf('{0} on {1}', s.words, exDate(s.day))).join(', '), formatPrice(a.setAt!, 2))}
+                  </div>
+                </Show>
+                <Show when={a.note}>{(n) => <div class="al-message al-doubt">▲ {splitNote(n())}</div>}</Show>
                 <div class="al-sub">
                   <MarketTag market={a.market} />
                   <span class="dim">•</span>

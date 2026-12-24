@@ -185,6 +185,48 @@ fn a_book_s_context_with_a_split_a_jump_and_a_stock_not_here() {
     let z = &c.stocks["INE999Z01"];
     assert!(z.market.is_none() && z.days[&day_str(DAY0 + 81)].entry.is_none() && z.days[&day_str(DAY0 + 81)].charges[1] > 0.0);
     assert_eq!(c.left, 0);
+    // What came after the sale of day 95, split and bonus over: NIFTY's days run on past the stock's last, day 149.
+    assert_eq!(a.last, Some((day_str(DAY0 + 149), 40.0)));
+    let sold = a.days[&day_str(DAY0 + 95)].after.clone().unwrap();
+    assert_eq!(sold, After { d21: Some((day_str(DAY0 + 116), Some(100.0), Some(100.0))), d63: Some((day_str(DAY0 + 158), Some(40.0), Some(100.0))), d126: Some((day_str(DAY0 + 221), None, None)), d252: Some((day_str(DAY0 + 347), None, None)), now: Some((day_str(DAY0 + 399), None, None)), fall: None });
+    assert!(a.days[&day_str(DAY0 + 80)].after.is_none(), "nothing sold");
+    assert!(z.last.is_none());
+    assert_eq!((c.nifty[0].clone(), c.nifty.len()), ((day_str(DAY0 + 70), 100.0), 330));
+}
+
+#[test]
+fn after_a_sale_by_sessions_reached_missed_and_not_yet() {
+    // Closing at 100, 101, … a day, 400 days.
+    let up: Vec<Bar> = bars(&(0..400).map(|i| 100.0 + i as f64).collect::<Vec<_>>());
+    let days: Vec<i64> = up.iter().map(|b| b.day).collect();
+    let at = |i: i64| Some((day_str(DAY0 + i), Some(100.0 + i as f64), Some(100.0 + i as f64)));
+    let none = |i: i64| Some((day_str(DAY0 + i), None, None));
+    let flat = |i: i64| Some(Fall { worst: 0.0, from: day_str(DAY0 + i), to: day_str(DAY0 + i), ..Fall::default() });
+    // Sold on day 10: days 31, 73, 136 and 262, and the last, 399.
+    assert_eq!(after(&up, &days, DAY0 + 10, 100.0, 1.0), After { d21: at(31), d63: at(73), d126: at(136), d252: at(262), now: at(399), fall: flat(10) });
+    // A 1-for-5 split since: in the shares sold, five times as much, at every span.
+    let split = after(&up, &days, DAY0 + 10, 100.0, 0.2);
+    let closes = [split.d21, split.d63, split.d126, split.d252, split.now].map(|l| l.unwrap().1.unwrap());
+    assert_eq!(closes, [655.0, 865.0, 1180.0, 1810.0, 2495.0]);
+    // Exactly as many sessions ago as the span, and one short.
+    let on = |i: i64| after(&up, &days, DAY0 + i, 100.0, 1.0);
+    assert_eq!((on(378).d21, on(379).d21), (at(399), None));
+    assert_eq!((on(336).d63, on(337).d63), (at(399), None));
+    assert_eq!((on(273).d126, on(274).d126), (at(399), None));
+    assert_eq!((on(147).d252, on(148).d252), (at(399), None));
+    assert_eq!((on(398).now, on(399)), (at(399), After::default()), "sold on the last day: nothing after it yet");
+    // Its last close days before a session stands; one long before does not, and is no "not yet".
+    let gone = after(&up[..25], &days, DAY0 + 10, 100.0, 1.0);
+    assert_eq!(gone, After { d21: Some((day_str(DAY0 + 31), Some(124.0), Some(124.0))), d63: none(73), d126: none(136), d252: none(262), now: none(399), fall: None });
+    assert_eq!(after(&up[..11], &days, DAY0 + 10, 100.0, 1.0).d21, none(31), "no close since the sale");
+    assert_eq!(after(&[], &days, DAY0 + 10, 100.0, 1.0).now, none(399));
+    // Today's is the stock's own latest, up to ten days behind the market's.
+    assert_eq!((after(&up[..390], &days, DAY0 + 10, 100.0, 1.0).now, after(&up[..389], &days, DAY0 + 10, 100.0, 1.0).now), (at(389), none(399)));
+    // The highest close is of closes up to each session.
+    let mut peak = up.clone();
+    peak[50].close = 500.0;
+    let seen = after(&peak, &days, DAY0 + 10, 100.0, 1.0);
+    assert_eq!([seen.d21, seen.d63, seen.now].map(|l| l.unwrap().2), [Some(131.0), Some(500.0), Some(500.0)]);
 }
 
 #[tokio::test]
@@ -230,4 +272,34 @@ async fn the_answer_is_the_owner_s_alone_private_and_kept() {
     assert_eq!(asked(), 3);
     assert_eq!(v["stocks"]["INE111A01"]["days"].as_object().unwrap().len(), 2);
     std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn the_falls_after_a_sale_by_hand() {
+    let days = |closes: &[f64]| bars(closes);
+    let on = |i: i64| day_str(DAY0 + i);
+    // Sold at 100 on day 0, whose own close of 70 is no fall; the days after it from day 1.
+    let of = |closes: &[f64]| {
+        let b = days(closes);
+        let sessions: Vec<i64> = b.iter().map(|b| b.day).collect();
+        after(&b, &sessions, DAY0, 100.0, 1.0).fall
+    };
+    // Down 20%, then doubled: the fall is from the sale's price, back on day 4.
+    assert_eq!(of(&[70.0, 90.0, 80.0, 95.0, 100.0, 200.0]), Some(Fall { worst: 20.0, from: on(0), to: on(2), back: Some(on(4)), under: 20.0, under_on: Some(on(2)) }));
+    // 5% under the price at first; then from 200 to 120, still over it: 40%, not made up yet.
+    assert_eq!(of(&[100.0, 95.0, 200.0, 150.0, 120.0, 190.0]), Some(Fall { worst: 40.0, from: on(2), to: on(4), back: None, under: 5.0, under_on: Some(on(1)) }));
+    // Never under the price, but down a quarter from a high.
+    assert_eq!(of(&[100.0, 120.0, 90.0 + 10.0, 160.0]), Some(Fall { worst: 16.67, from: on(1), to: on(2), back: Some(on(3)), under: 0.0, under_on: None }));
+    // Never fell.
+    assert_eq!(of(&[100.0, 101.0, 101.0, 130.0]), Some(Fall { worst: 0.0, from: on(0), to: on(0), back: None, under: 0.0, under_on: None }));
+    // Sold the day before the latest close; and on it.
+    assert_eq!(of(&[100.0, 97.0]), Some(Fall { worst: 3.0, from: on(0), to: on(1), back: None, under: 3.0, under_on: Some(on(1)) }));
+    assert_eq!(of(&[100.0]), None);
+    // Sold at 500, split 1 for 5 since: 80 on the chart is 400 of the shares sold.
+    let b = days(&[100.0, 90.0, 80.0, 150.0]);
+    let sessions: Vec<i64> = b.iter().map(|b| b.day).collect();
+    assert_eq!(after(&b, &sessions, DAY0, 500.0, 0.2).fall.map(|f| (f.worst, f.under, f.back)), Some((20.0, 20.0, Some(on(3)))));
+    // Long without a close: not said.
+    let sessions: Vec<i64> = (0..60).map(|i| DAY0 + i).collect();
+    assert_eq!(after(&b, &sessions, DAY0, 100.0, 1.0).fall, None);
 }

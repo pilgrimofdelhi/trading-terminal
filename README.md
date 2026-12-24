@@ -28,6 +28,7 @@ GitHub builds the app (the *Personal image* workflow); the Mac only downloads it
 3. `docker compose -f compose.mac.yml up -d`, then open http://127.0.0.1:8080.
 
 To update: `docker compose -f compose.mac.yml pull && docker compose -f compose.mac.yml up -d`.
+Back it up first, and how to go back to the version before: [docs/going-back.md](docs/going-back.md).
 
 The first start downloads the NSE history (about an hour); new days arrive each
 evening after 19:00 IST.

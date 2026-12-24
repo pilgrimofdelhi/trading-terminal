@@ -90,6 +90,11 @@ const PANELS = [
   ['holdings-both', { type: 'holdings', source: 'both', view: 'gains' }],
   ['holdings-reconcile', { type: 'holdings', source: 'both', view: 'reconcile' }],
   ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
+  ['holdings-since', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'since', 'trade-analytics-since': '2026-11-01' } }],
+  ['holdings-after', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'after' } }],
+  // His buys with other exits, and weekly RSI on every stock: both of its tables of figures.
+  ['holdings-exits', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'exits' } }],
+  ['holdings-exits-real', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'exits', 'trade-analytics-exit-money': 'real', 'trade-analytics-build-on': 'all', 'trade-analytics-build-held': 'held12' } }],
   ['account-holdings', { type: 'account', tab: 'holdings' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-trades', { type: 'account', tab: 'trades' }],
@@ -102,6 +107,7 @@ const PANELS = [
   ['edgelab-today', { type: 'edgelab', tab: 'today' }],
   ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
+  ['edgelab-plans', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['filings-stock', { type: 'filings', scope: 'stock' }],
@@ -130,7 +136,7 @@ const PANELS = [
 ];
 
 /** A stored workspace holding just this panel (and what `_doc` adds to the workspace; `_signedIn` is the browser's, below). */
-function workspaceWith({ _doc, _signedIn, ...panel }) {
+function workspaceWith({ _doc, _signedIn, _prefs, ...panel }) {
   return {
     ..._doc,
     v: 1,
@@ -312,12 +318,13 @@ const viewportOf = (page) => page.viewportSize() ?? { width: 1500, height: 1000 
 
 async function auditPanel(browser, name, panel) {
   const { context, page } = await newPage(browser, { width: 1500, height: 1000 });
-  await context.addInitScript(([doc, signedIn]) => {
+  await context.addInitScript(([doc, signedIn, prefs]) => {
     if (sessionStorage.getItem('audit-doc')) return;
     sessionStorage.setItem('audit-doc', '1');
     localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
     if (signedIn) localStorage.setItem('tradoor:session', '5'.repeat(64));
-  }, [workspaceWith(panel), !!panel._signedIn]);
+    for (const [k, v] of Object.entries(prefs)) localStorage.setItem(`tradoor:${k}`, v);
+  }, [workspaceWith(panel), !!panel._signedIn, panel._prefs ?? {}]);
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
   await page.waitForTimeout(2500);
@@ -400,6 +407,8 @@ const SCENES = [
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
   // The Screener's Export menu, under its button, on the screen whatever its width.
   ['screener-export-menu', '.sc-exp-menu', click('.tabs .panelbody .sc-exp'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],
+  // Holdings → Analytics' Export dialog.
+  ['analytics-export', '.ta-exp', click('.tabs .panelbody .ta-export'), { doc: workspaceWith({ type: 'holdings', source: 'csv', view: 'analytics' }) }],
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', click('button.item:has-text("Crypto Paper")')],
   // A trade's details over the journal in its drawer: the mini chart above its figures, never over them.
@@ -420,9 +429,24 @@ const SCENES = [
   }, { doc: WL_BESIDE }],
   // A chart's own settings, from the gear by the A and L buttons, every tab; and the chart's right-click menu that opens them too.
   ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
+  // My position on a stock the mock tradebook holds: its strip and the two boxes from it.
+  ['my-position-stop', '.mypos-box', async (page) => {
+    await click('.mypos .mypos-b')(page);
+    await page.locator('.mypos-picks .mypos-b').nth(1).click();
+  }, { doc: workspaceWith({ type: 'chart', market: 'index:KAYNES_NS', link: null }) }],
+  ['my-position-add', '.mypos-box', async (page) => {
+    await page.locator('.mypos .mypos-b').nth(1).click({ timeout: 6000 });
+    await page.locator('.mypos-box input').first().fill('10');
+  }, { doc: workspaceWith({ type: 'chart', market: 'index:KAYNES_NS', link: null }) }],
   // The Market Regime panel with "How this works" open: its check and the model's tables.
   ['regime-how', '.rg', click('.rg-how > summary'), { doc: workspaceWith({ type: 'regime' }) }],
   // Setup quality: Edge Lab's Quality filter view; Stock 360's line with its tooltip open.
+  ['edgelab-plans-open', '.sp', async (page) => {
+    await page.locator('.el-fold').first().waitFor({ timeout: 8000 });
+    await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+    await page.waitForTimeout(500);
+  }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }) }],
+  ['edgelab-universe', '.el-run', click('.el-modes button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'run' }) }],
   ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
   ['stock360-quality', '.q-360', click('.q-360 .q-info'), { doc: workspaceWith({ type: 'stock360' }) }],
   // Markup's toolbar with a rectangle's controls, the most it shows; a phone opens it from its menu.
@@ -439,6 +463,7 @@ const SCENES = [
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);
+    await page.locator('.cs-dialog .set-nav button', { hasText: 'Candles' }).click();
     await page.locator('.cs-dialog button.swatchbtn').first().click({ timeout: 4000 });
     await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
     await page.locator('.cpop .cp-add').click();

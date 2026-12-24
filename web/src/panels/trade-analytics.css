@@ -42,12 +42,25 @@
 .ta-notes { margin: 0; padding-left: 16px; color: var(--muted); font-size: .6875rem; line-height: 1.5; }
 .ta-notes:empty { display: none; }
 
+/* A long list's headings stay in view: they stick to the panel's own scroll, over its 6px of padding, so nothing between may scroll. */
+.ta-list { border-collapse: separate; border-spacing: 0; }
+.ta .ta-list thead th { position: sticky; top: -6px; z-index: 1; background: var(--surface); box-shadow: inset 0 -1px var(--grid); }
+
 .ta-sort { padding: 0; color: inherit; font: inherit; background: none; border: 0; cursor: pointer; }
 .ta-sort:hover, .ta-sort.on { color: var(--text); }
-.ta-trades tr.active td { background: var(--surface-3); }
-.ta-trades .jr-tag { margin-left: 5px; }
+.ta-list tr.active td { background: var(--surface-3); }
+.ta-list .jr-tag { margin-left: 5px; }
 .ta-more { align-self: center; }
 
+.ta-since { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--muted); }
+
+.ta-span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; color: var(--muted); }
+.ta-tell { padding: 0 2px; color: inherit; font: inherit; background: none; border: 0; border-bottom: 1px dotted var(--muted); cursor: pointer; }
+.ta-tell:hover { color: var(--text); }
+.ta .jr-table .ta-told td { color: var(--muted); line-height: 1.5; text-align: left; white-space: normal; background: var(--surface-2); }
+.ta-side th { color: var(--text) !important; font-weight: 600 !important; }
+
+@container (max-width: 960px) { .ta-hide-md { display: none; } }
 @container (max-width: 560px) {
   .ta-charts { grid-template-columns: minmax(0, 1fr); }
   .ta-table th[scope='row'] { min-width: 130px; }
@@ -58,3 +71,15 @@
   .ta-table th[scope='row'] { min-width: 96px; }
 }
 .ta .jr-bar > :first-child { flex-wrap: wrap; height: auto; max-width: 100%; }
+
+.ta .ta-yours th, .ta .ta-yours td { background: var(--surface-2); }
+.ta-ways th[scope='row'] { min-width: 11em; }
+.ta-part { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+
+.ta-exp-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-y: auto; font-size: .75rem; line-height: 1.5; }
+.ta-exp-body p { margin: 0; }
+.ta-exp-body .dim { color: var(--muted); }
+.ta-exp-pick { display: flex; align-items: center; gap: 8px; color: var(--text); cursor: pointer; }
+.ta-exp-warn { color: var(--warn-ink); }
+.ta-exp-go { display: flex; justify-content: flex-end; gap: 8px; }
+.ta-exp-go .dbtn:disabled { opacity: .45; cursor: default; }

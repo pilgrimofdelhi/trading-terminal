@@ -20,7 +20,7 @@
  * - Cash parked in liquid, gilt and bond funds is no trade: left out, and counted.
  */
 import { companyOf, type Isins } from './trade-marks';
-import { MOVED, stockKeys, type Context, type Entry, type NoSetup, type SetupId } from './trade-context';
+import { daysBetween, MOVED, niftyOf, stockKeys, type After, type Context, type Entry, type NoSetup, type SetupId } from './trade-context';
 import { fyOf, type Trade } from './tradebook';
 
 // ---------------------------------------------------------------- trades
@@ -41,6 +41,8 @@ export interface Round {
   /** All that was paid for the shares (of a part sold, for those), and got for them. */
   cost: number;
   got: number;
+  /** The shares sold, as they are counted at the last sale (of a part sold, today). */
+  qty: number;
   charges: number;
   /** After the charges, where they are known; `pct` of the cost. */
   net: number;
@@ -52,6 +54,28 @@ export interface Round {
   doubt: Doubt | null;
   /** Part sold: the figures are of the shares sold, `of` those bought, in today's shares. */
   partial?: { sold: number; of: number };
+  /** The day of the latest buy: a later one than `entry` was added to it. */
+  added: string;
+  /** What NIFTY 50 made on the same money over the same days, in percent, each lot from its buy to its sale; null where a day has no NIFTY, and for an intraday trade. */
+  nifty: number | null;
+}
+
+/** A day's delivery sale of one stock, of the shares whose cost is known. */
+export interface Sold {
+  id: string;
+  key: string;
+  symbol: string;
+  date: string;
+  price: number;
+  cost: number;
+  got: number;
+  /** Its own, and those of the shares' buys. */
+  charges: number;
+  /** After them, where they are known; `pct` of the cost. */
+  net: number;
+  pct: number;
+  /** Absent with no word from the server on what came after. */
+  after?: After;
 }
 
 export interface OpenRound {
@@ -63,6 +87,14 @@ export interface OpenRound {
   cost: number;
   /** Made on the part already sold, before charges: a trade so far of its own. */
   booked: number;
+  added: string;
+  /** What NIFTY 50 would have made of their cost to the stock's latest close, in percent; null as for a trade. */
+  nifty: number | null;
+  /** The price moved by more or less than the stock did, as for a trade: what it is worth says too little. */
+  doubt: Doubt | null;
+  parked: boolean;
+  /** The buys still held, the first first, in today's shares. */
+  lots: { date: string; qty: number; price: number }[];
 }
 
 export interface Unknown {
@@ -75,6 +107,8 @@ export interface Rounds {
   /** Trades over, and the part sold of those that are not. */
   closed: Round[];
   open: OpenRound[];
+  /** Each day's delivery sale of a stock, none doubted or parked, in the order made. */
+  sales: Sold[];
   /** Sales, or parts of them, of shares never bought in the tradebook. */
   unknown: Unknown[];
   /** Closed trades held out to be checked, and those in cash-like funds. */
@@ -87,7 +121,6 @@ export interface Rounds {
 /** Funds money waits in; a company of such a name (its ISIN says so) is none. */
 const isParked = (key: string, symbol: string): boolean => !/^IN[E9]/.test(key) && /LIQUID|CASH|GILT|GSEC|BOND|^\d+GS\d+/.test(symbol);
 
-const DAY = 86_400_000;
 /** No smaller than a share is a holding once a split or bonus has left a part of one, paid out in cash. */
 const isFlat = (qty: number, split: boolean) => qty <= (split ? 0.999 : 1e-6);
 /** With no prices to look for a split in, a loss this deep may be one. */
@@ -95,7 +128,8 @@ const DEEP = -0.45;
 
 interface Held {
   entry: string;
-  lots: { qty: number; price: number }[];
+  lots: { date: string; qty: number; price: number }[];
+  added: string;
   cost: number;
   /** Charges of all bought, and of what was sold. */
   buyCharges: number;
@@ -103,7 +137,7 @@ interface Held {
   split: boolean;
   doubt: Doubt | null;
   /** What was sold so far: shares, their cost and price, and as things stood at the latest sale. */
-  sold: { qty: number; cost: number; got: number; exit: string; ended: string; split: boolean; doubt: Doubt | null };
+  sold: { qty: number; cost: number; got: number; /** Its cost as NIFTY would have left it, NaN where unknown. */ market: number; exit: string; ended: string; split: boolean; doubt: Doubt | null };
 }
 
 export function roundsOf(trades: readonly Trade[], context: Context | null): Rounds {
@@ -127,7 +161,12 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
     }
   });
 
+  const nifty = niftyOf(context);
+  /** What NIFTY made of a rupee from one day to another; NaN where either has none. */
+  const market = (from: string, to: string) => (nifty(to) ?? Number.NaN) / (nifty(from) ?? Number.NaN);
+  const percent = (now: number, cost: number) => (cost > 0 && Number.isFinite(now) ? (now / cost - 1) * 100 : null);
   const all: Round[] = [];
+  const sales: Sold[] = [];
   const open: OpenRound[] = [];
   const unknown: Unknown[] = [];
   let charged = context !== null;
@@ -143,7 +182,7 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
         const [, factor, kind] = events[next]!;
         if (!held || !(factor > 0)) continue;
         if (kind === 'split' || kind === 'bonus') {
-          held.lots = held.lots.map((l) => ({ qty: l.qty / factor, price: l.price * factor }));
+          held.lots = held.lots.map((l) => ({ ...l, qty: l.qty / factor, price: l.price * factor }));
           held.sold.qty /= factor;
           held.split = true;
         } else if (kind === 'jump') held.doubt = 'jump';
@@ -153,7 +192,7 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
     /** With no prices here to look for a split in, whether a loss may be one. */
     const deep = (cost: number, got: number): Doubt | null => (!here?.market && got / cost - 1 <= DEEP ? 'unknown' : null);
     const add = (r: Omit<Round, 'id' | 'key' | 'symbol' | 'net' | 'pct' | 'days'>) =>
-      all.push({ ...r, id: `${key}|${r.entry}|${r.exit}|${r.kind}`, key, symbol, net: 0, pct: 0, days: Math.round((Date.parse(r.exit) - Date.parse(r.entry)) / DAY) });
+      all.push({ ...r, id: `${key}|${r.entry}|${r.exit}|${r.kind}`, key, symbol, net: 0, pct: 0, days: daysBetween(r.entry, r.exit) });
     for (const d of [...days.values()].sort((a, b) => (a.date < b.date ? -1 : 1))) {
       const paid = here?.days[d.date]?.charges;
       if (!paid) charged = false;
@@ -161,11 +200,12 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
       adjust(d.date);
       const both = Math.min(d.bq, d.sq);
       const [buyAt, sellAt] = [d.bq > 0 ? d.bv / d.bq : 0, d.sq > 0 ? d.sv / d.sq : 0];
-      if (both > 0) add({ kind: 'intraday', entry: d.date, exit: d.date, ended: d.ended, cost: both * buyAt, got: both * sellAt, charges: cBoth, split: false, doubt: null });
+      if (both > 0) add({ kind: 'intraday', entry: d.date, exit: d.date, ended: d.ended, cost: both * buyAt, got: both * sellAt, qty: both, charges: cBoth, split: false, doubt: null, added: d.date, nifty: null });
       const buying = d.bq - both;
       if (buying > 1e-9) {
-        held ??= { entry: d.date, lots: [], cost: 0, buyCharges: 0, sellCharges: 0, split: false, doubt: null, sold: { qty: 0, cost: 0, got: 0, exit: '', ended: '', split: false, doubt: null } };
-        held.lots.push({ qty: buying, price: buyAt });
+        held ??= { entry: d.date, lots: [], added: d.date, cost: 0, buyCharges: 0, sellCharges: 0, split: false, doubt: null, sold: { qty: 0, cost: 0, got: 0, market: 0, exit: '', ended: '', split: false, doubt: null } };
+        held.added = d.date;
+        held.lots.push({ date: d.date, qty: buying, price: buyAt });
         held.cost += buying * buyAt;
         held.buyCharges += cBuy;
       }
@@ -173,21 +213,27 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
       if (selling <= 1e-9) continue;
       let left = selling;
       if (held) {
+        const before = { ...held.sold };
         for (let lot = held.lots[0]; lot && left > 1e-9; lot = held.lots[0]) {
           const take = Math.min(left, lot.qty);
           held.sold.qty += take;
           held.sold.cost += take * lot.price;
           held.sold.got += take * sellAt;
+          held.sold.market += take * lot.price * market(lot.date, d.date);
           lot.qty -= take;
           left -= take;
           if (lot.qty <= 1e-9) held.lots.shift();
         }
         held.sellCharges += cSell * ((selling - left) / selling);
+        const [costNow, gotNow] = [held.sold.cost - before.cost, held.sold.got - before.got];
+        const after = here?.days[d.date]?.after;
+        if (!held.doubt && !deep(costNow, gotNow) && !isParked(key, symbol))
+          sales.push({ id: `${key}|${d.date}`, key, symbol, date: d.date, price: sellAt, got: gotNow, cost: costNow, charges: cSell * ((selling - left) / selling) + (held.cost > 0 ? held.buyCharges * (costNow / held.cost) : 0), net: 0, pct: 0, ...(after ? { after } : {}) });
         // What comes after, a demerger say, is no doubt on what was sold before it.
         Object.assign(held.sold, { exit: d.date, ended: d.ended, split: held.split, doubt: held.doubt });
         if (isFlat(qty(), held.split)) {
-          const { entry, cost, buyCharges, sellCharges, sold } = held;
-          add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost, got: sold.got, charges: buyCharges + sellCharges, split: sold.split, doubt: sold.doubt ?? deep(cost, sold.got) });
+          const { entry, added, cost, buyCharges, sellCharges, sold } = held;
+          add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost, got: sold.got, qty: sold.qty, charges: buyCharges + sellCharges, split: sold.split, doubt: sold.doubt ?? deep(cost, sold.got), added, nifty: percent(sold.market, sold.cost) });
           held = null;
         }
       }
@@ -195,13 +241,15 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
     }
     adjust('9999-12-31');
     if (!held) continue;
-    const { entry, lots, cost, buyCharges, sellCharges, sold } = held as Held;
+    const { entry, lots, added, cost, buyCharges, sellCharges, sold, doubt } = held as Held;
     const left = qty();
-    open.push({ key, symbol, entry, qty: left, cost: lots.reduce((a, l) => a + l.qty * l.price, 0), booked: sold.got - sold.cost });
+    const costLeft = lots.reduce((a, l) => a + l.qty * l.price, 0);
+    const last = here?.last?.[0] ?? '';
+    open.push({ key, symbol, entry, qty: left, cost: costLeft, booked: sold.got - sold.cost, added, nifty: percent(lots.reduce((a, l) => a + l.qty * l.price * (!last ? Number.NaN : l.date < last ? market(l.date, last) : 1), 0), costLeft), doubt, parked: isParked(key, symbol), lots });
     if (sold.exit)
-      add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost: sold.cost, got: sold.got, charges: sellCharges + (cost > 0 ? buyCharges * (sold.cost / cost) : 0), split: sold.split, doubt: sold.doubt ?? deep(sold.cost, sold.got), partial: { sold: sold.qty, of: sold.qty + left } });
+      add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost: sold.cost, got: sold.got, qty: sold.qty, charges: sellCharges + (cost > 0 ? buyCharges * (sold.cost / cost) : 0), split: sold.split, doubt: sold.doubt ?? deep(sold.cost, sold.got), partial: { sold: sold.qty, of: sold.qty + left }, added, nifty: percent(sold.market, sold.cost) });
   }
-  for (const r of all) {
+  for (const r of [...all, ...sales]) {
     if (!charged) r.charges = 0;
     r.net = r.got - r.cost - r.charges;
     // Bought for nothing (shares credited at no price): no percentage of it.
@@ -213,6 +261,7 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
   return {
     closed: rest.filter((r) => !r.doubt),
     open: open.sort((a, b) => (a.entry < b.entry ? 1 : -1)),
+    sales: sales.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1)),
     unknown,
     doubted: rest.filter((r) => r.doubt),
     parked,
@@ -273,8 +322,8 @@ export interface Figures {
 
 const won = (r: Round) => r.net >= 0.005;
 const lost = (r: Round) => r.net <= -0.005;
-const sum = (xs: readonly number[]) => xs.reduce((a, x) => a + x, 0);
-const mean = (xs: readonly number[]): number | null => (xs.length ? sum(xs) / xs.length : null);
+export const sum = (xs: readonly number[]) => xs.reduce((a, x) => a + x, 0);
+export const mean = (xs: readonly number[]): number | null => (xs.length ? sum(xs) / xs.length : null);
 const over = (a: number | null, b: number | null): number | null => (a === null ? null : b ? a / Math.abs(b) : Number.POSITIVE_INFINITY);
 
 /** Trades in the order they ended. */
@@ -366,7 +415,7 @@ export const SETUP_RULES: readonly SetupRule[] = [
   { id: 'other', name: 'Other', rule: 'None of the above.' },
 ];
 
-const NO_SETUP: Record<NoSetup, string> = {
+export const NO_SETUP: Record<NoSetup, string> = {
   short: 'under 50 days of prices before the buy',
   none: 'no prices here around that day',
   scale: 'the price paid does not match the chart',
@@ -520,7 +569,10 @@ export function gapOf(w1: number, n1: number, w2: number, n2: number, z: number)
 }
 
 /** The averages these figures are in keeping with, 95 times in 100: drawn again and again from themselves, always the same way. */
-export function likelyMean(xs: readonly number[], rounds = 2000): [number, number] {
+export const likelyMean = (xs: readonly number[], rounds = 2000): [number, number] => likelyMeanBy(xs.map((x) => [x]), rounds);
+
+/** The same where figures come in groups that share their luck, those of one day: whole groups are drawn. */
+export function likelyMeanBy(groups: readonly (readonly number[])[], rounds = 2000): [number, number] {
   let seed = 0x9e3779b9;
   // mulberry32
   const random = () => {
@@ -529,10 +581,15 @@ export function likelyMean(xs: readonly number[], rounds = 2000): [number, numbe
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
   };
+  const totals = groups.map(sum);
   const means = Float64Array.from({ length: rounds }, () => {
-    let a = 0;
-    for (let i = 0; i < xs.length; i += 1) a += xs[Math.floor(random() * xs.length)]!;
-    return a / xs.length;
+    let [a, n] = [0, 0];
+    for (let i = 0; i < groups.length; i += 1) {
+      const at = Math.floor(random() * groups.length);
+      a += totals[at]!;
+      n += groups[at]!.length;
+    }
+    return a / n;
   }).sort();
   return [means[Math.floor(rounds * 0.025)]!, means[Math.ceil(rounds * 0.975) - 1]!];
 }
@@ -556,8 +613,9 @@ export function signedPct(v: number | null, digits = 1): string {
 }
 
 /**
- * At most four facts, each only where the trades are enough for it: how the average trade stands to nothing, the one or two
- * groups that won clearly more or less often than the rest, how long winners and losers were held, how much a few trades made.
+ * At most four facts, each only where the trades are enough for it: how the average trade stands to nothing, how much a few
+ * trades made and a few lost, the one or two groups that won clearly more or less often than the rest, how long winners and
+ * losers were held.
  */
 export function findingsOf(list: readonly Round[], context: Context | null, kind: Kind, rupees: Rupees = String): Finding[] {
   if (list.length < LEAST) return [];
@@ -586,23 +644,26 @@ export function findingsOf(list: readonly Round[], context: Context | null, kind
   }
   gaps.sort((a, b) => b.strength - a.strength);
   // Of two groups, one's gap is the other's told again: one line a way to split.
-  const told = new Set<string | number>();
-  for (const { finding } of gaps) {
-    if (told.size === 2 || told.has(finding.values[0]!)) continue;
-    told.add(finding.values[0]!);
-    out.push(finding);
-  }
+  const told = gaps.map((g) => g.finding).filter((g, i, all) => all.findIndex((x) => x.values[0] === g.values[0]) === i).slice(0, 2);
 
   const [w, l] = [list.filter(won), list.filter(lost)];
-  if (kind !== 'intraday' && w.length >= ENOUGH && l.length >= ENOUGH) {
-    const [a, b] = [likelyMean(w.map((r) => r.days)), likelyMean(l.map((r) => r.days))];
-    if (a[0] > b[1] || b[0] > a[1]) out.push({ text: 'You held winners for {0} days on average and losers for {1}.', values: [Math.round(f.winDays!), Math.round(f.lossDays!)] });
-  }
-  if (out.length < 4 && list.length >= 3 * ENOUGH && w.length >= ENOUGH) {
+  // Plain counts: a few trades that are half or more of all that was won, or lost.
+  if (list.length >= 3 * ENOUGH && w.length >= ENOUGH) {
     const gains = w.map((r) => r.net).sort((x, y) => y - x);
     const share = sum(gains.slice(0, 5)) / sum(gains);
     if (share >= 0.5) out.push({ text: 'Your 5 best trades made {0}% of everything your {1} winners made.', values: [Math.round(share * 100), w.length] });
   }
+  if (list.length >= 3 * ENOUGH && l.length >= ENOUGH) {
+    const worst = [...l].sort((x, y) => x.net - y.net).slice(0, 3);
+    const share = sum(worst.map((r) => r.net)) / sum(l.map((r) => r.net));
+    if (share >= 0.5) out.push({ text: 'Your 3 largest losses are {0}% of everything your {1} losers lost, held {2} days on average.', values: [Math.round(share * 100), l.length, Math.round(mean(worst.map((r) => r.days))!)] });
+  }
+  out.push(...told.slice(0, 1));
+  if (kind !== 'intraday' && w.length >= ENOUGH && l.length >= ENOUGH) {
+    const [a, b] = [likelyMean(w.map((r) => r.days)), likelyMean(l.map((r) => r.days))];
+    if (a[0] > b[1] || b[0] > a[1]) out.push({ text: 'You held winners for {0} days on average and losers for {1}.', values: [Math.round(f.winDays!), Math.round(f.lossDays!)] });
+  }
+  out.push(...told.slice(1));
   return out.slice(0, 4);
 }
 

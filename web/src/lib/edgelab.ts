@@ -5,6 +5,7 @@
  * as the journal's chart picture). The panel is panels/EdgeLabPanel; the
  * backtester and its assumptions are docs/edgelab/design.md.
  */
+import type { SwingPlans } from './swing-plans';
 import { NSE_HOLIDAYS } from './market-clock';
 import { authHeaders } from './owner';
 import { mergePlan, reasonOf, troubleOf, type PlanEntry, type Result } from './trade';
@@ -37,7 +38,7 @@ export interface RunSettings {
   [k: string]: unknown;
 }
 
-export type Mode = 'universe' | 'shortlists' | 'momentum';
+export type Mode = 'universe' | 'shortlists' | 'momentum' | 'plans';
 export type OrbStop = { kind: 'orLow' } | { kind: 'atrFrac'; frac: number };
 export type DipTrigger = { kind: 'downDays'; n: number } | { kind: 'rsi2'; below: number };
 export type DipEntry = { kind: 'open' } | { kind: 'limitBelow'; pct: number };
@@ -107,6 +108,8 @@ export interface RunConfig {
   mode?: Mode;
   shortlist?: ShortlistConfig;
   momentum?: MomentumConfig;
+  /** The account the swing plans are traded as. */
+  plans?: { capital: number; riskPct: number };
   setup: string;
   variants: Variant[];
   from: string | null;
@@ -453,6 +456,8 @@ export interface RunResult {
   mode?: Mode;
   matrix?: Matrix | null;
   momentum?: MomentumResult | null;
+  /** The swing plans' answer (lib/swing-plans). */
+  plans?: SwingPlans | null;
 }
 
 export interface Progress {
@@ -974,10 +979,26 @@ export function progressTxt(p: Progress | null | undefined): string {
   if (p.phase === 'prepare') return `Reading daily bars: ${p.done} of ${p.total} stocks`;
   if (p.phase === 'simulate') return `Simulating ${p.day ?? ''}: session ${p.done} of ${p.total} · ${p.trades} trades so far`;
   if (p.phase === 'done') return 'Finishing…';
+  const own = PLAN_PHASES[p.phase];
+  if (own) return own[0].replace('{0}', String(p.done)).replace('{1}', String(p.total));
   return 'Queued…';
 }
 
-export const progressFrac = (p: Progress | null | undefined): number => (!p || p.total <= 0 ? 0 : p.phase === 'lists' ? 0.1 * (p.done / p.total) : p.phase === 'prepare' ? 0.1 + 0.1 * (p.done / p.total) : p.phase === 'simulate' ? 0.2 + 0.8 * (p.done / p.total) : p.phase === 'done' ? 1 : 0);
+/** The swing plans' steps: their words, and the parts of the whole they begin and end at. */
+const PLAN_PHASES: Record<string, [string, number, number]> = {
+  delisted: ['Reading the companies that no longer trade…', 0, 0.2],
+  entries: ['Finding the entries: {0} of {1} stocks', 0.2, 0.4],
+  exits: ['Trying the exits: {0} of {1} stocks', 0.4, 0.7],
+  building: ['Trying the ways to put the money in: {0} of {1} stocks', 0.7, 0.8],
+  account: ['Trading it as an account…', 0.8, 0.9],
+  earlier: ['Looking at the years before 2018…', 0.9, 1],
+};
+
+export const progressFrac = (p: Progress | null | undefined): number => {
+  const own = p && PLAN_PHASES[p.phase];
+  return own ? own[1] + (own[2] - own[1]) * (p.total > 0 ? p.done / p.total : 0) : stepFrac(p);
+};
+const stepFrac = (p: Progress | null | undefined): number => (!p || p.total <= 0 ? 0 : p.phase === 'lists' ? 0.1 * (p.done / p.total) : p.phase === 'prepare' ? 0.1 + 0.1 * (p.done / p.total) : p.phase === 'simulate' ? 0.2 + 0.8 * (p.done / p.total) : p.phase === 'done' ? 1 : 0);
 
 // ---------------------------------------------------------------- drawing
 

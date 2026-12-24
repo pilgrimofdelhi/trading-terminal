@@ -171,6 +171,8 @@ export interface Position {
   /** Its share of what the holdings are worth now, in percent. */
   weight: number;
   stop: number | null;
+  /** The stop is the reader's own plan for this stock (lib/my-stops), not the rule's. */
+  planned: boolean;
   /** What is lost from today's price if the stop is hit; 0 where the price is already under it. */
   risk: number;
   /** In a word: strong (trend template), up (above a rising 200-day), weak (under the 200-day), or unknown. */
@@ -191,14 +193,16 @@ export function stopOf(rule: StopRule, h: Holding, health: Health | null): numbe
   return health.atr === null ? null : health.close - 2 * health.atr;
 }
 
-export function positions(list: Holding[], health: Map<string, Health>, rule: StopRule): Position[] {
+/** `plan`: the stop the reader set for a stock, by market, in place of the rule's. */
+export function positions(list: Holding[], health: Map<string, Health>, rule: StopRule, plan: (market: string) => number | null = () => null): Position[] {
   const rows = list.map((holding) => {
     const market = marketOfHolding(holding.instrument);
     const hl = health.get(market) ?? null;
     const price = hl?.close ?? 0;
     const invested = holding.qty * holding.avg;
     const value = holding.qty * price;
-    const stop = stopOf(rule, holding, hl);
+    const own = plan(market);
+    const stop = own ?? stopOf(rule, holding, hl);
     const trend: Position['trend'] = !hl
       ? 'unknown'
       : hl.template
@@ -220,6 +224,7 @@ export function positions(list: Holding[], health: Map<string, Health>, rule: St
       pnlPct: hl && invested > 0 ? (value / invested - 1) * 100 : 0,
       weight: 0,
       stop,
+      planned: own !== null,
       risk: hl && stop !== null ? Math.max(0, (price - stop) * holding.qty) : 0,
       trend,
       offHigh: hl && hl.high52 > 0 ? (price / hl.high52 - 1) * 100 : null,

@@ -101,6 +101,8 @@ pub enum Mode {
     Shortlists,
     /// A cross-sectional momentum portfolio on daily bars against NIFTY.
     Momentum,
+    /// Entries, exits and ways to build a swing position on every company ([`crate::plans`]).
+    Plans,
 }
 
 /// Where an opening-range breakout's stop goes.
@@ -506,6 +508,29 @@ impl MomentumConfig {
     }
 }
 
+/// The account the swing plans are traded as; everything else of that test is fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlansConfig {
+    pub capital: f64,
+    /// Percent of the account lost if a position's first exit is hit.
+    pub risk_pct: f64,
+}
+
+impl Default for PlansConfig {
+    fn default() -> Self {
+        Self { capital: 1_000_000.0, risk_pct: 1.0 }
+    }
+}
+
+impl PlansConfig {
+    fn check(&self, errs: &mut Vec<String>) {
+        if !(10_000.0..=1e12).contains(&self.capital) || !(0.1..=5.0).contains(&self.risk_pct) {
+            errs.push("swing plans: capital from ₹10,000, and 0.1% to 5% risked a position".into());
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunConfig {
@@ -515,6 +540,8 @@ pub struct RunConfig {
     pub shortlist: ShortlistConfig,
     /// The momentum portfolio's settings.
     pub momentum: MomentumConfig,
+    /// The swing plans' account.
+    pub plans: PlansConfig,
     /// A setup's id ([`crate::setup::SETUPS`]).
     pub setup: String,
     /// Run side by side over the same data; at least one.
@@ -563,6 +590,7 @@ impl Default for RunConfig {
             mode: Mode::Universe,
             shortlist: ShortlistConfig::default(),
             momentum: MomentumConfig::default(),
+            plans: PlansConfig::default(),
             setup: crate::setup::PDH_BREAKOUT.into(),
             variants: growth_variants(25.0),
             from: None,
@@ -708,6 +736,7 @@ impl RunConfig {
                 }
             }
             Mode::Momentum => self.momentum.check(&mut errs),
+            Mode::Plans => self.plans.check(&mut errs),
         }
         if self.bootstrap > 20_000 {
             errs.push(format!("bootstrap must be at most 20000 (got {})", self.bootstrap));

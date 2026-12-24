@@ -15,9 +15,10 @@ import { createEffect, createMemo, createResource, createSignal, For, on, onClea
 import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
 import { Segmented } from '../components/controls';
 import { analyse, flowsOf, isLong, salesOf, xirr, type Book, type Closed, type Open, type Sale } from '../lib/tradebook';
-import { contextAsked, forgetTradebook, importTradebooks, loadContext, loadTradebook, tradebookContext, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
+import { contextAsked, forgetTradebook, importTradebooks, isins, loadContext, loadIsins, loadTradebook, tradebookContext, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
 import { MarketLogo } from '../lib/exchanges';
 import { Icon } from '../lib/icons';
+import { loadStops, plannedStop, stopKey } from '../lib/my-stops';
 import { TradebookUpTo } from '../components/TradebookUpTo';
 import { loadHoldings, mergeHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Merged, type Position, type StopRule } from '../lib/holdings';
 import { symbolOf } from '../lib/markets';
@@ -99,6 +100,8 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   const legTip = (h: Holding) => `${h.qty} at ₹${fixed(h.avg, 2)}`;
   const [tick, setTick] = createSignal(0);
   const health = useFeed(() => healthFeed('nse'));
+  // Before every memo that reads it: one runs as it is made, the tradebook being in already once a chart has read it.
+  const healthMap = () => health.value() ?? new Map<string, Health>();
   const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
   const screens = useFeed(() => screensFeed('nse'));
   /** Today's screens each stock turned up in, by its market; none before the screens are read. */
@@ -109,6 +112,9 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   });
   const [sort, setSort] = createSignal<SortKey>('weight');
   void loadTradebook();
+  // The stops planned on the charts, by each stock's ISIN.
+  void loadStops();
+  void loadIsins();
   const book = createMemo<Book | null>(() => (trades().length ? analyse(trades(), tradebookContext()) : null));
   createEffect(on(tradebookKept, () => void loadContext()));
   /** What is still open from the tradebook, by symbol as the holdings name it. */
@@ -123,9 +129,8 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   let file!: HTMLInputElement;
   let tradeFiles!: HTMLInputElement;
 
-  const healthMap = () => health.value() ?? new Map<string, Health>();
   const rows = createMemo(() => {
-    const out = positions(list(), healthMap(), props.panel.stop);
+    const out = positions(list(), healthMap(), props.panel.stop, (market) => plannedStop(stopKey(market, isins()))?.now ?? null);
     const key = sort();
     const val = (r: Position): number => {
       if (key === 'day') return r.health?.change ?? -1e9;
@@ -379,7 +384,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             {head('rs', 'RS', 'Relative strength, 1 to 99, among liquid NSE stocks')}
             {head('offHigh', tl('Off high'), 'From the 52-week high')}
             {head(null, tl('Long-term'), 'From the tradebook: shares held more than 12 months now, of those it leaves open, or when the next lot becomes long-term')}
-            {head(null, tl('Stop'), 'By the rule chosen above')}
+            {head(null, tl('Stop'), 'The stop you planned on the stock’s chart where there is one, marked mine; else by the rule chosen above')}
             {head('risk', tl('Risk'), 'Lost from today’s price if the stop is hit')}
             <span class="sc-note-h">{tl('Today’s screens')}</span>
           </div>
@@ -412,15 +417,20 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                 <span class={`hd-trend ${r().trend}`} data-tip={TREND[r().trend][1]}>{TREND[r().trend][0]}</span>
                 <span class="num r" classList={{ bull: (r().health?.rs ?? 0) >= 80, bear: r().health?.rs !== null && r().health?.rs !== undefined && r().health!.rs! < 30 }}>{r().health?.rs ?? '–'}</span>
                 <span class="num r">{signed(r().offHigh, 0)}</span>
-                <span class="num r hd-lt" data-tip={heldOf(r().holding) ? `Held since ${heldOf(r().holding)!.since} (tradebook)` : 'Not in the tradebook'}>
+                <span class="num r hd-lt" data-tip={heldOf(r().holding) ? `Held since ${heldOf(r().holding)!.since} (tradebook)${heldOf(r().holding)!.next ? `; the next shares turn long-term on ${DATE(heldOf(r().holding)!.next!)}` : ''}` : 'Not in the tradebook'}>
                   {(() => {
                     const h = heldOf(r().holding);
                     if (!h) return '–';
                     if (h.long >= h.qty) return tl('all');
-                    return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? `${tl('from')} ${DATE(h.next)}` : '–';
+                    return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? DATE(h.next) : '–';
                   })()}
                 </span>
-                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop! }}>{fixed(r().stop, 2)}</span>
+                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop!, 'hd-own': r().planned }} data-tip={r().planned ? 'The stop you planned on this stock’s chart, in place of the rule' : undefined}>
+                  {fixed(r().stop, 2)}
+                  <Show when={r().planned}>
+                    <i>{tl('mine')}</i>
+                  </Show>
+                </span>
                 <span class="num r">{r().risk > 0 ? rupees(r().risk) : '–'}</span>
                 <span class="sc-note">{hits().get(r().market)?.join(', ') ?? ''}</span>
               </div>

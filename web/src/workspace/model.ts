@@ -143,7 +143,7 @@ export interface ChartPanelState extends PanelBase {
   paneMax?: string;
   /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
   infoShut?: boolean;
-  /** The paper BUY / SELL buttons on an NSE stock's chart: hidden unless true (Chart settings → Status line). */
+  /** The paper BUY / SELL buttons on an NSE stock's chart: hidden unless true (Chart settings → My trades). */
   buySell?: boolean;
   /** A line through the closes in place of the candles. */
   line?: boolean;
@@ -769,7 +769,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.pct = raw.pct === true || undefined;
     if (isObj(raw.chartTheme)) {
       const look: Record<string, string> = {};
-      for (const [k, v] of Object.entries(raw.chartTheme).slice(0, 80)) if (/^[\w.]{1,24}$/.test(k) && typeof v === 'string' && v.length <= 40) look[k] = v;
+      for (const [k, v] of Object.entries(raw.chartTheme).slice(0, 160)) if (/^[\w.]{1,24}$/.test(k) && typeof v === 'string' && v.length <= 40) look[k] = v;
       if (Object.keys(look).length) p.chartTheme = look;
     }
     p.invert = raw.invert === true || undefined;

@@ -87,6 +87,8 @@ pub struct AppState {
     pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
     /// The owner's trades from other brokers' files (`/api/tradebook`).
     pub tradebook: Arc<crate::tradebook::Tradebook>,
+    /// The stops the owner plans for what he holds (`/api/stops`): never orders.
+    pub stops: Arc<crate::tradebook::stops::Stops>,
     /// Edge Lab's backtests (`/api/edgelab/*`, the owner's alone).
     pub edgelab: Arc<crate::edgelab::EdgeLab>,
     /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
@@ -185,12 +187,13 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let screen_export = crate::screen_export::router(crate::screen_export::ExportApi { source: Arc::new(move |exchange, screen| indices.screen_export(exchange, screen)), auth: auth.clone() });
     let tradebook = crate::tradebook::router(crate::tradebook::TradebookApi { book: state.tradebook.clone(), auth: auth.clone() });
     let journal = state.auto_journal.clone();
-    let tradebook_context = crate::tradebook::context::router(crate::tradebook::context::ContextApi {
-        book: state.tradebook.clone(),
-        prices: Arc::new(crate::tradebook::context::Stores::new(state.indices.clone(), move || journal.model())),
-        auth: auth.clone(),
-        kept: Default::default(),
-    });
+    let prices: Arc<dyn crate::tradebook::context::Prices> = Arc::new(crate::tradebook::context::Stores::new(state.indices.clone(), move || journal.model()));
+    // A stop is carried over a split as its alert is: by the same actions, seen in the same trades.
+    let (splits_of, live, intraday) = (state.indices.clone(), state.live.clone(), state.intraday.clone());
+    let today: crate::tradebook::stops::Today = Arc::new(move |symbol| Some((splits_of.actions_of(symbol)?, crate::splits::own_of(live.as_ref(), &intraday, &format!("index:{symbol}"), tradoor_store::now_ms()))));
+    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), today, auth: auth.clone() });
+    let tradebook_context = crate::tradebook::context::router(crate::tradebook::context::ContextApi { book: state.tradebook.clone(), prices: prices.clone(), auth: auth.clone(), kept: Default::default() });
+    let tradebook_exits = crate::tradebook::exits::router(crate::tradebook::exits::ExitsApi { book: state.tradebook.clone(), prices, auth: auth.clone(), kept: Default::default(), weekly: Default::default(), trends: Default::default() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
     let mut api = Router::new();
     if let Some(r) = replay {
@@ -204,6 +207,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .merge(auto_journal)
         .merge(tradebook)
         .merge(tradebook_context)
+        .merge(stops)
+        .merge(tradebook_exits)
         .merge(screen_export)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
@@ -326,6 +331,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/depth/recordings", get(crate::depth::recordings).put(crate::depth::set_recordings).delete(crate::depth::delete_recordings))
         .route("/rvol", get(crate::rvol::rows))
         .route("/nse/session", get(crate::brokers::nse_session))
+        .route("/nse/calendar", get(crate::brokers::nse_calendar))
         .route("/mtf", get(crate::mtf::current))
         .route("/mtf/upload", axum::routing::post(crate::mtf::upload).layer(axum::extract::DefaultBodyLimit::max(crate::mtf::MAX_UPLOAD)))
         .route("/relay/rest", get(relay::rest).post(relay::rest_post))

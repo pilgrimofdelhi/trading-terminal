@@ -31,7 +31,8 @@ pub const TRAIL_SEED: usize = 120;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    /// `prepare` (the daily pass), `simulate`, `done`.
+    /// `prepare` (the daily pass), `simulate`, `done`; the swing plans' own: `delisted`, `entries`, `exits`, `building`,
+    /// `account`, `earlier`.
     pub phase: String,
     pub done: usize,
     pub total: usize,
@@ -117,6 +118,9 @@ pub struct RunResult {
     /// The momentum mode's portfolios and benchmark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub momentum: Option<crate::momentum::MomentumResult>,
+    /// The swing plans' answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plans: Option<crate::plans::PlansResult>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -267,6 +271,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         crate::config::Mode::Universe => run_universe(src, cfg, cancel, progress),
         crate::config::Mode::Shortlists => crate::shortlist::run(src, cfg, cancel, progress),
         crate::config::Mode::Momentum => crate::momentum::run(src, cfg, cancel, progress),
+        crate::config::Mode::Plans => crate::plans::run(src, cfg, cancel, progress),
     }
 }
 
@@ -377,6 +382,7 @@ fn run_universe(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, prog
         mode: crate::config::Mode::Universe,
         matrix: None,
         momentum: None,
+        plans: None,
         setup: setup.id().into(),
         setup_name: setup.name().into(),
         from: Some(day_str(days[0].1)),

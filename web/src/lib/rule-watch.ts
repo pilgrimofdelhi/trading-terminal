@@ -17,7 +17,8 @@
  * will: one under 15m, or one the server leaves to the page, with no other
  * Stonky tab in line to take the watch over.
  */
-import { alertState, announce, pageMarkets, pageOnlyAlerts, recorded, upsert } from './alerts';
+import { announce } from './alert-watch';
+import { alertState, pageMarkets, pageOnlyAlerts, recorded, upsert } from './alerts';
 import { onClose } from './alert-rules';
 import { checkRule } from './rule-check';
 import { api, type Alert } from './api';

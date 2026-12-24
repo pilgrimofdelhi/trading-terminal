@@ -9,6 +9,12 @@ mod embedded {
     refinery::embed_migrations!("../../migrations");
 }
 
+/// The first of `ours` that is not in a database though a later one is: merged late, and refinery runs it no more.
+fn passed_over(ours: &[i64], applied: &[i64]) -> Option<i64> {
+    let newest = applied.iter().max()?;
+    ours.iter().copied().filter(|v| v < newest && !applied.contains(v)).min()
+}
+
 pub struct Db {
     client: Client,
 }
@@ -36,7 +42,17 @@ impl Db {
     }
 
     pub async fn migrate(&mut self) -> Result<(), StoreError> {
-        let report = embedded::migrations::runner().run_async(&mut self.client).await?;
+        // A database a newer Stonky has been at is no reason not to start: its migrations only add, and the way back
+        // from an update is then the older image alone (docs/going-back.md).
+        let runner = embedded::migrations::runner().set_abort_missing(false);
+        // But one of ours numbered under what is in already would be passed over in silence, its columns never there.
+        // A new database has no list of them yet.
+        let begun: bool = self.client.query_one("SELECT to_regclass('refinery_schema_history') IS NOT NULL", &[]).await?.get(0);
+        let applied: Vec<i64> = if begun { runner.get_applied_migrations_async(&mut self.client).await?.iter().map(|m| i64::from(m.version())).collect() } else { Vec::new() };
+        if let Some(late) = passed_over(&runner.get_migrations().iter().map(|m| i64::from(m.version())).collect::<Vec<_>>(), &applied) {
+            return Err(StoreError::LateMigration(late));
+        }
+        let report = runner.run_async(&mut self.client).await?;
         for m in report.applied_migrations() {
             tracing::info!(migration = %m, "applied");
         }
@@ -108,5 +124,47 @@ impl Db {
             )
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::passed_over;
+
+    #[test]
+    fn only_a_migration_merged_late_stops_the_start() {
+        assert_eq!(passed_over(&[1, 2, 3], &[]), None, "a new database");
+        assert_eq!(passed_over(&[1, 2, 3], &[1, 2]), None, "one to run");
+        assert_eq!(passed_over(&[1, 2, 3], &[1, 2, 3, 4, 5]), None, "a newer Stonky's: started all the same");
+        assert_eq!(passed_over(&[1, 2, 3, 4], &[1, 2, 4]), Some(3), "3 came after 4 was in");
+        assert_eq!(passed_over(&[1, 2, 3], &[1, 3, 4]), Some(2));
+    }
+
+    #[test]
+    fn no_two_migrations_here_have_one_number() {
+        let mut all: Vec<_> = super::embedded::migrations::runner().get_migrations().iter().map(|m| m.version()).collect();
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n);
+    }
+
+    /// `DATABASE_URL=postgres://… cargo test -p tradoor-store migrate -- --ignored`: a scratch server, where it makes a database.
+    #[tokio::test]
+    #[ignore = "needs a Postgres at DATABASE_URL"]
+    async fn migrate_starts_on_a_new_database_and_a_newer_one_but_not_past_a_late_one() {
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+        let admin = super::Db::connect(&url).await.unwrap();
+        admin.client().batch_execute("DROP DATABASE IF EXISTS zz_test_migrate WITH (FORCE)").await.unwrap();
+        admin.client().batch_execute("CREATE DATABASE zz_test_migrate").await.unwrap();
+        let mut db = super::Db::connect(&format!("{}/zz_test_migrate", url.rsplit_once('/').unwrap().0)).await.unwrap();
+        db.migrate().await.unwrap();
+        db.migrate().await.unwrap();
+        db.client().batch_execute("INSERT INTO refinery_schema_history VALUES (9999, 'newer', '2027-01-01T00:00:00Z', '1')").await.unwrap();
+        db.migrate().await.unwrap();
+        db.client().batch_execute("DELETE FROM refinery_schema_history WHERE version = 66").await.unwrap();
+        assert!(matches!(db.migrate().await, Err(crate::StoreError::LateMigration(66))));
+        drop(db);
+        admin.client().batch_execute("DROP DATABASE zz_test_migrate WITH (FORCE)").await.unwrap();
     }
 }

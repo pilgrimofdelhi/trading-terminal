@@ -127,6 +127,11 @@ const PANELS = [
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
   // The tradebook's trades figured: tinted bars, groups too small to judge in grey, a trade held out.
   ['holdings-analytics', { type: 'holdings', source: 'csv', view: 'analytics' }],
+  ['holdings-since', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'since', 'trade-analytics-since': '2026-11-01' } }],
+  ['holdings-after', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'after' } }],
+  // His buys with other exits, and weekly RSI on every stock: both of its tables of figures.
+  ['holdings-exits', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'exits' } }],
+  ['holdings-exits-real', { type: 'holdings', source: 'csv', view: 'analytics', _prefs: { 'trade-analytics-view': 'exits', 'trade-analytics-exit-money': 'real', 'trade-analytics-build-on': 'all', 'trade-analytics-build-held': 'held12' } }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-funds', { type: 'account', tab: 'funds' }],
   ['tradeplan', { type: 'tradeplan' }],
@@ -137,6 +142,7 @@ const PANELS = [
   ['edgelab-today', { type: 'edgelab', tab: 'today' }],
   ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
+  ['edgelab-plans', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['financials', { type: 'financials' }],
@@ -159,7 +165,7 @@ const PANELS = [
   ['signals', { type: 'signals' }],
 ];
 
-function workspaceWith({ _doc, _signedIn, ...panel }, theme) {
+function workspaceWith({ _doc, _signedIn, _prefs, ...panel }, theme) {
   return {
     ..._doc,
     v: 1,
@@ -177,6 +183,11 @@ const click = (sel, wait = 1200) => async (page) => {
   await page.locator(sel).first().click({ timeout: 4000 });
   await page.waitForTimeout(wait);
 };
+const unfold = async (page) => {
+  await page.locator('.el-fold').first().waitFor({ timeout: 8000 });
+  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+  await page.waitForTimeout(500);
+};
 const menuItem = (label) => async (page) => {
   await click('.tsb .layout-at .tsb-btn', 600)(page);
   await page.locator('.tsb-menu button', { hasText: label }).first().click({ timeout: 4000 });
@@ -193,6 +204,9 @@ async function fullTicket(page, side) {
  * What is opened over the workspace: [name, root selector, panel under it (null: the default layout), how to open it].
  * `settings` is audited section by section.
  */
+/** A stop planned for the mock tradebook's KAYNES, as this browser keeps one. */
+const MY_STOP = JSON.stringify({ INE000K01: { price: 5_400, on: '2026-12-01', how: 'price', symbol: 'KAYNES', isin: 'INE000K01010', alert: null, now: 5_400 } });
+
 const SCENES = [
   ['workspace', 'body', null, async () => {}],
   ['broker-popover', '.bk-pop', null, click('.bk-btn')],
@@ -396,8 +410,13 @@ const SCENES = [
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
   // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
+  // The swing plans' results, every table unfolded; and the form of a mode with settings (the first has none).
+  ['edgelab-plans-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }, unfold],
+  ['edgelab-universe', '.el-run', { type: 'edgelab', tab: 'run' }, click('.el-modes button:nth-child(2)', 600)],
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
   ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
+  // Holdings → Analytics' Export: what the file holds, over the panel.
+  ['analytics-export', '.ta-exp', { type: 'holdings', source: 'csv', view: 'analytics' }, click('.tabs .panelbody .ta-export', 1500)],
   // The Screener's Export menu: a picture or a CSV of the list.
   ['screener-export-menu', '.sc-exp-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sc-exp', 600)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
@@ -464,10 +483,18 @@ const SCENES = [
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
   // A chart's own settings, from the gear by the A and L buttons: tab by tab, as Settings.
   ['chart-settings', '.dialog.cs-dialog', { type: 'chart' }, click('.chartcol .cs-gear', 1200)],
+  // My position on a stock the mock tradebook holds: its strip and the two boxes from it, a stop kept in the browser.
+  ['my-position-stop', '.mypos', { type: 'chart', market: 'index:KAYNES_NS', link: null, _prefs: { 'my-stops': MY_STOP } }, click('.mypos .mypos-b', 700)],
+  ['my-position-add', '.mypos', { type: 'chart', market: 'index:KAYNES_NS', link: null, _prefs: { 'my-stops': MY_STOP } }, async (page) => {
+    await page.locator('.mypos .mypos-b').nth(1).click({ timeout: 6000 });
+    await page.locator('.mypos-box input').first().fill('10');
+    await page.waitForTimeout(400);
+  }],
   // The colour picker (components/ColorPopover) over a chart's settings: the palette, My colours with a colour
   // being added, the colour in use outlined; then an indicator's line colour, which keeps an opacity.
   ['colour-picker', '.cpop', { type: 'chart', _doc: { colours: SAVED_COLOURS } }, async (page) => {
     await click('.chartcol .cs-gear', 1200)(page);
+    await page.locator('.cs-dialog .set-nav button', { hasText: 'Candles' }).click();
     await page.locator('.cs-dialog button.swatchbtn[aria-label^="Up candles"]').click({ timeout: 4000 });
     await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
     await page.locator('.cpop .cp-add').click();
@@ -918,14 +945,15 @@ async function judge(page, theme, scene, measured, shoot = true) {
 async function newPage(browser, theme, panel, extra = {}) {
   const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: 1, reducedMotion: 'reduce', ...extra });
   await mockRoutes(context, BASE);
-  await context.addInitScript(([doc, signedIn]) => {
+  await context.addInitScript(([doc, signedIn, prefs]) => {
     if (sessionStorage.getItem('audit-seeded')) return;
     sessionStorage.setItem('audit-seeded', '1');
     localStorage.clear();
     localStorage.setItem('tradoor:holdings', JSON.stringify([{ instrument: 'MACPOWER', qty: 12_345, avg: 1_234.56 }, { instrument: 'RELIANCE', qty: 10, avg: 1_400 }, { instrument: 'SAILIFE', qty: 50, avg: 812.3 }]));
     if (doc) localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
     if (signedIn) localStorage.setItem('tradoor:session', '5'.repeat(64));
-  }, [panel ? workspaceWith(panel, theme.colors) : null, !!panel?._signedIn]);
+    for (const [k, v] of Object.entries(prefs)) localStorage.setItem(`tradoor:${k}`, v);
+  }, [panel ? workspaceWith(panel, theme.colors) : null, !!panel?._signedIn, panel?._prefs ?? {}]);
   const page = await context.newPage();
   page.on('pageerror', (e) => console.log('  page error:', e.message));
   return { context, page };

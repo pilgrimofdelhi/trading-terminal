@@ -29,7 +29,10 @@ use tradoor_core::ChartTimeframe;
 use tradoor_store::now_ms;
 use tradoor_venues::MarketRef;
 
+use tradoor_brokers::clock::IstDate;
+
 use crate::api::{owner, ApiError, ApiResult, AppState};
+use crate::splits;
 
 pub const CONDITIONS: [&str; 5] = ["crossing", "crossing_up", "crossing_down", "greater", "less"];
 /// Alerts one account keeps: indicator and script alerts, and price alerts.
@@ -41,7 +44,7 @@ const MAX_MESSAGE: usize = 280;
 /// Markets one watchlist alert may name.
 pub const MAX_MARKETS: usize = 50;
 
-const COLUMNS: &str = "id, market, condition, price, message, active, created_at, triggered_at, trigger_price, start_price, style, rule, timeframe, repeat, last_bar, markets, script_name, source, inputs, error, armed";
+const COLUMNS: &str = "id, market, condition, price, message, active, created_at, triggered_at, trigger_price, start_price, style, rule, timeframe, repeat, last_bar, markets, script_name, source, inputs, error, armed, splits, original->>'price', basis_day, base, doubt";
 /// A price alert firing every time fires again no sooner than this.
 pub const EVERY_TIME_GAP_MS: i64 = 60_000;
 const LOG_COLUMNS: &str = "id, alert_id, market, condition, price, message, time, value, start_price, rule, timeframe, text";
@@ -63,6 +66,28 @@ pub fn title_of(r: &tokio_postgres::Row) -> Option<String> {
     rule_title(r.get::<_, Option<String>>(11).as_deref()).or_else(|| r.get(16))
 }
 
+/// Mumbai's day, days since the epoch: a price alert's price is always in its terms.
+fn today() -> i64 {
+    IstDate::of_ms(now_ms()).0
+}
+
+/// An owner's price alerts on Indian stocks, or one of them, carried over the splits gone ex by now.
+async fn carried(state: &AppState, client: &tokio_postgres::Client, owner: &str, only: Option<i64>) -> Result<(), tokio_postgres::Error> {
+    splits::alerts(client, owner, only, now_ms(), |m| Some((splits::of_market(state, m)?, splits::own_today(state, m, now_ms()))), |m| state.indices.closes_of(m)).await
+}
+
+/// An alert's row as told, with what a split near it leaves to be said (`splits::note`).
+fn noted(state: &AppState, r: &tokio_postgres::Row, mut v: Value) -> Value {
+    if on_close(r.get(2)) {
+        return v;
+    }
+    let market: String = r.get(1);
+    if let Some(a) = splits::of_market(state, &market) {
+        v["note"] = splits::note(&a, splits::own_today(state, &market, now_ms()), today(), r.get(23), r.get(24), r.get(25)).unwrap_or_default();
+    }
+    v
+}
+
 fn row_json(r: &tokio_postgres::Row) -> Value {
     json!({
         "id": r.get::<_, i64>(0), "market": r.get::<_, String>(1), "condition": r.get::<_, String>(2), "price": r.get::<_, f64>(3),
@@ -74,6 +99,9 @@ fn row_json(r: &tokio_postgres::Row) -> Value {
         "script": r.get::<_, Option<String>>(17).map(|source| json!({ "name": r.get::<_, Option<String>>(16), "source": source, "inputs": r.get::<_, Option<Vec<f64>>>(18).unwrap_or_default() })),
         "error": r.get::<_, Option<String>>(19),
         "armed": r.get::<_, bool>(20),
+        // The splits its price was carried over (splits.rs), and the price it was set at.
+        "splits": r.get::<_, Option<Value>>(21), "setAt": r.get::<_, Option<String>>(22).and_then(|p| p.parse::<f64>().ok()),
+        "terms": today(),
     })
 }
 
@@ -247,6 +275,7 @@ pub fn parse_body(body: &Value) -> Result<AlertInput, String> {
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let client = state.pool.get().await?;
+    carried(&state, &client, &owner, None).await?;
     let alerts = client.query(&format!("SELECT {COLUMNS} FROM alert WHERE owner = $1 ORDER BY id DESC"), &[&owner]).await?;
     let log = client
         .query(&format!("SELECT {LOG_COLUMNS} FROM alert_log WHERE owner = $1 ORDER BY time DESC, id DESC LIMIT $2"), &[&owner, &LOG_KEPT])
@@ -266,7 +295,7 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
     let list: Vec<Value> = alerts
         .iter()
         .map(|r| {
-            let mut v = with_served(r, &served);
+            let mut v = noted(&state, r, with_served(r, &served));
             let id = r.get::<_, i64>(0);
             if on_close(r.get(2)) && v["markets"].is_array() {
                 let bars: serde_json::Map<String, Value> = fired.iter().filter(|f| f.get::<_, i64>(0) == id).map(|f| (f.get::<_, String>(1), json!(f.get::<_, i64>(2)))).collect();
@@ -303,9 +332,9 @@ fn with_served(r: &tokio_postgres::Row, served: &HashMap<i64, Vec<String>>) -> V
 }
 
 /// An alert row answered to its owner, with `with_served`.
-async fn answered(client: &tokio_postgres::Client, owner: &str, r: &tokio_postgres::Row) -> Result<Value, tokio_postgres::Error> {
+async fn answered(state: &AppState, client: &tokio_postgres::Client, owner: &str, r: &tokio_postgres::Row) -> Result<Value, tokio_postgres::Error> {
     if !on_close(r.get(2)) {
-        return Ok(row_json(r));
+        return Ok(noted(state, r, row_json(r)));
     }
     Ok(with_served(r, &served_of(client, owner).await?))
 }
@@ -351,9 +380,15 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(body
     if same.is_some() {
         return Err(ApiError(StatusCode::CONFLICT, "this alert is set already".into()));
     }
+    // In the terms of the price it was set from, which a chart may still show as of before a split.
+    let actions = splits::of_market(&state, &input.market).filter(|_| !indicator);
+    let put = actions.as_ref().map(|a| {
+        let own = splits::own_today(&state, &input.market, now_ms());
+        if body.get("now") == Some(&Value::Bool(true)) { splits::today_s(a, own, today(), input.price, input.at_price) } else { splits::set(a, own, today(), input.price, input.at_price) }
+    });
     let row = client
         .query_one(
-            &format!("INSERT INTO alert (owner, market, condition, price, message, created_at, start_price, style, rule, timeframe, repeat, markets, script_name, source, inputs) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING {COLUMNS}"),
+            &format!("INSERT INTO alert (owner, market, condition, price, message, created_at, start_price, style, rule, timeframe, repeat, markets, script_name, source, inputs, basis_day, base, doubt) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {COLUMNS}"),
             &[
                 &owner,
                 &input.market,
@@ -361,7 +396,7 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(body
                 &input.price,
                 &input.message,
                 &now_ms(),
-                &input.at_price,
+                &put.as_ref().map_or(input.at_price, |p| p.start),
                 &input.style,
                 &input.rule.as_ref().map(|r| &r.0).filter(|r| !r.is_empty()),
                 &input.rule.as_ref().map(|r| &r.1),
@@ -370,10 +405,17 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(body
                 &input.script.as_ref().map(|s| &s.name),
                 &input.script.as_ref().map(|s| &s.source),
                 &input.script.as_ref().map(|s| &s.inputs),
+                &put.as_ref().map(|p| p.basis),
+                &put.as_ref().and_then(splits::Put::base_json),
+                &put.as_ref().and_then(|p| p.doubt.clone()),
             ],
         )
         .await?;
-    Ok((StatusCode::CREATED, Json(json!({ "alert": answered(&client, &owner, &row).await? }))))
+    // Said back as it stands from now on.
+    let id: i64 = row.get(0);
+    carried(&state, &client, &owner, Some(id)).await?;
+    let row = client.query_one(&format!("SELECT {COLUMNS} FROM alert WHERE id = $1"), &[&id]).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "alert": answered(&state, &client, &owner, &row).await? }))))
 }
 
 /// Stop an alert at the price that met it and write its log line, returning
@@ -499,6 +541,12 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
     let owner = owner(&headers)?;
     let b = body.as_object().ok_or_else(|| ApiError::bad_request("body must be a JSON object"))?;
     let client = state.pool.get().await?;
+    let market: Option<String> = client.query_opt("SELECT market FROM alert WHERE id = $1 AND owner = $2 AND condition NOT IN ('rule', 'script')", &[&id, &owner]).await?.map(|r| r.get(0));
+    // Carried over a split first, by the server's own prices of the day: then anything is compared.
+    let actions = market.as_deref().and_then(|m| Some((splits::of_market(&state, m)?, splits::own_today(&state, m, now_ms()))));
+    if actions.is_some() {
+        carried(&state, &client, &owner, Some(id)).await?;
+    }
     let row = client.query_opt(&format!("SELECT {COLUMNS} FROM alert WHERE id = $1 AND owner = $2"), &[&id, &owner]).await?;
     let row = row.ok_or_else(|| ApiError::not_found(format!("alert {id} not found")))?;
 
@@ -515,6 +563,14 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         } else {
             None
         };
+        // A page's word is taken for a trade, but not near a split: its alert may be of before it, or its price.
+        if let Some((a, own)) = &actions {
+            let level: f64 = row.get(3);
+            let stale = t.get("level").and_then(Value::as_f64).is_some_and(|l| (l / level - 1.0).abs() > 1e-6);
+            if stale || !splits::holds(a, *own, today(), row.get(2), level, approach, value) {
+                return Ok(Json(json!({ "alert": answered(&state, &client, &owner, &row).await?, "log": null })));
+            }
+        }
         let recorded = if is_rule {
             let bar = t.get("bar").and_then(Value::as_i64).ok_or_else(|| ApiError::bad_request("triggered.bar must be the open time of the bar it fired on"))?;
             record_rule_trigger(&client, &owner, id, market, value, bar, now, text.as_deref()).await?
@@ -522,27 +578,43 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
             record_trigger(&client, &owner, id, value, now, approach).await?
         };
         let Some((fired, log)) = recorded else {
-            return Ok(Json(json!({ "alert": answered(&client, &owner, &row).await?, "log": null })));
+            return Ok(Json(json!({ "alert": answered(&state, &client, &owner, &row).await?, "log": null })));
         };
         let market = market.map_or_else(|| fired.get::<_, String>(1), str::to_string);
         crate::telegram::notify_fired(state.notify.as_ref(), &owner, &fired, &market, value, now, approach, text.as_deref()).await;
-        return Ok(Json(json!({ "alert": answered(&client, &owner, &fired).await?, "log": log_json(&log) })));
+        return Ok(Json(json!({ "alert": answered(&state, &client, &owner, &fired).await?, "log": log_json(&log) })));
     }
 
     // The page saw the price go back from the level: a price alert firing every
     // time may fire again.
     if b.get("rearm") == Some(&Value::Bool(true)) {
         let armed = client.query_opt(&format!("UPDATE alert SET armed = TRUE WHERE id = $1 AND owner = $2 AND active AND repeat AND NOT armed RETURNING {COLUMNS}"), &[&id, &owner]).await?;
-        return Ok(Json(json!({ "alert": row_json(armed.as_ref().unwrap_or(&row)) })));
+        return Ok(Json(json!({ "alert": answered(&state, &client, &owner, armed.as_ref().unwrap_or(&row)).await? })));
     }
 
     if on_close(row.get(2)) {
-        return update_rule(&client, &owner, id, &row, b).await;
+        return update_rule(&state, &client, &owner, id, &row, b).await;
     }
     let new_price = match b.get("price") {
         Some(v) => price(Some(v)).map_err(ApiError::bad_request)?,
         None => row.get(3),
     };
+    // A page sends the price with any change: it is another only where it is not the one the page showed (`was`), and is then
+    // in that one's terms. `now`: in today's, as a stop kept beside it was just answered (tradebook/stops.rs).
+    let set_at: Option<f64> = row.get::<_, Option<String>>(22).and_then(|p| p.parse().ok());
+    let at_price = b.get("atPrice").and_then(Value::as_f64).filter(|p| p.is_finite() && *p > 0.0);
+    let held = splits::Kept { now: row.get(3), first: set_at, basis: row.get(23), base: splits::list_of(row.get(24)), since: splits::list_of(row.get(21)), start: row.get(9) };
+    let was = b.get("was").and_then(Value::as_f64);
+    let put = actions.as_ref().filter(|_| b.contains_key("price")).and_then(|(a, own)| {
+        let is_now = b.get("now") == Some(&Value::Bool(true));
+        if is_now { (new_price != held.now).then(|| splits::today_s(a, *own, today(), new_price, at_price)) } else { splits::edited(a, *own, today(), new_price, was, &held, at_price) }
+    });
+    let new_price = if actions.is_some() && put.is_none() { held.now } else { new_price };
+    let mut history: Option<Value> = None;
+    if put.is_some() && set_at.is_some() {
+        let was = client.query_one("SELECT original, splits, basis_day, history FROM alert WHERE id = $1", &[&id]).await?;
+        history = Some(splits::remembered(was.get(3), json!({ "original": was.get::<_, Option<Value>>(0), "splits": was.get::<_, Option<Value>>(1), "basis": was.get::<_, Option<i64>>(2) })));
+    }
     let new_condition = match b.get("condition") {
         Some(v) => condition(Some(v)).map_err(ApiError::bad_request)?,
         None => row.get(2),
@@ -564,25 +636,35 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
     let active = if stop { false } else { restart || row.get::<_, bool>(5) };
     // A level moved is a level set afresh: the price it was moved from is the
     // one that says which way it is reached.
-    let start = b.get("atPrice").and_then(Value::as_f64).filter(|p| p.is_finite() && *p > 0.0).or_else(|| row.get(9));
+    let start = match &put {
+        Some(p) => p.start.or_else(|| row.get(9)),
+        None => at_price.filter(|_| set_at.is_none()).or_else(|| row.get(9)),
+    };
     let updated = client
         .query_one(
             &format!(
                 "UPDATE alert SET price = $3, condition = $4, message = $5, active = $6, start_price = $8, style = $9, repeat = $10,
+                        basis_day = COALESCE($11, basis_day), splits = CASE WHEN $11 IS NULL THEN splits END, original = CASE WHEN $11 IS NULL THEN original END,
+                        base = CASE WHEN $11 IS NULL THEN base ELSE $12::jsonb END, doubt = CASE WHEN $11 IS NULL THEN doubt ELSE $13::jsonb END,
+                        history = COALESCE($14::jsonb, history),
                         armed = CASE WHEN $7 THEN TRUE ELSE armed END,
                         triggered_at = CASE WHEN $7 THEN NULL ELSE triggered_at END,
                         trigger_price = CASE WHEN $7 THEN NULL ELSE trigger_price END
                  WHERE id = $1 AND owner = $2 RETURNING {COLUMNS}"
             ),
-            &[&id, &owner, &new_price, &new_condition, &new_message, &active, &restart, &start, &new_style, &new_repeat],
+            &[&id, &owner, &new_price, &new_condition, &new_message, &active, &restart, &start, &new_style, &new_repeat, &put.as_ref().map(|p| p.basis), &put.as_ref().and_then(splits::Put::base_json), &put.as_ref().and_then(|p| p.doubt.clone()), &history],
         )
         .await?;
-    Ok(Json(json!({ "alert": row_json(&updated) })))
+    if put.is_some() {
+        carried(&state, &client, &owner, Some(id)).await?;
+    }
+    let updated = client.query_one(&format!("SELECT {COLUMNS} FROM alert WHERE id = $1"), &[&updated.get::<_, i64>(0)]).await?;
+    Ok(Json(json!({ "alert": answered(&state, &client, &owner, &updated).await? })))
 }
 
 /// A rule alert edited: its rule, timeframe, trigger, message or style. A new
 /// rule or timeframe is a rule set afresh, so it starts again.
-async fn update_rule(client: &tokio_postgres::Client, owner: &str, id: i64, row: &tokio_postgres::Row, b: &serde_json::Map<String, Value>) -> ApiResult<Json<Value>> {
+async fn update_rule(state: &AppState, client: &tokio_postgres::Client, owner: &str, id: i64, row: &tokio_postgres::Row, b: &serde_json::Map<String, Value>) -> ApiResult<Json<Value>> {
     if b.contains_key("price") || b.contains_key("condition") {
         return Err(ApiError::bad_request("a rule alert has no price or condition; edit its rule"));
     }
@@ -656,7 +738,7 @@ async fn update_rule(client: &tokio_postgres::Client, owner: &str, id: i64, row:
             ],
         )
         .await?;
-    Ok(Json(json!({ "alert": answered(client, owner, &updated).await? })))
+    Ok(Json(json!({ "alert": answered(state, client, owner, &updated).await? })))
 }
 
 /// Watchlist alerts started again: each market may fire anew, but not on a bar

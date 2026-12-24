@@ -1,12 +1,11 @@
-import { setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
+import { openChartSettings, setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
 import { createMemo, createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { api, type DiscordStatus, errorText, json, type PushStatus, type TelegramStatus } from '../lib/api';
 import { authHeaders, OWNER_PATTERN, ownerId, session, switchOwner } from '../lib/owner';
 import { ALL_EXCHANGES, ExchangeLogo } from '../lib/exchanges';
 import { Icon, type IconName } from '../lib/icons';
 import { deviceZone, LOCAL_ZONE, offsetLabel, offsetMinutes, TIME_ZONE_KEY, timeZone } from '../lib/timezone';
-import { CANDLE_PARTS, CHART_THEME, FONT_BOLD, FONT_PX, INK_THEME, LEGEND, TEXT_SCALE, UI_THEME, WATERMARK } from '../lib/theme';
-import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
+import { CANDLE_PARTS, CHART_THEME, FONT_BOLD, FONT_PX, INK_THEME, TEXT_SCALE, UI_THEME } from '../lib/theme';
 import { FONT, FONTS, fontOf } from '../lib/fonts';
 import { THEMES, themeOf, withTheme, type ThemePreset } from '../lib/themes';
 import { ThemePreview } from './ThemePreview';
@@ -827,138 +826,29 @@ function TextCard() {
   );
 }
 
-const LEGEND_PARTS = [
-  { key: LEGEND.bar, label: 'Bar', tip: 'Beside the symbol: the timeframe and exchange, then the bar\'s open, high, low, close, change and volume', on: 'Timeframe, exchange, open, high, low, close', off: 'The symbol alone' },
-  { key: LEGEND.inputs, label: 'Indicator settings', tip: 'The figures an indicator is set with, after its name: Stochastics 14 3 3', on: 'Name and settings', off: 'Name alone' },
-  { key: LEGEND.values, label: 'Indicator values', tip: 'Each indicator\'s figures at the crosshair, or at the last bar', on: 'Figures beside the name', off: 'No figures' },
-];
-
-/** What every chart's legend writes, each part on or off; the eye, gear and bin stay. */
-function LegendCard() {
+/** What a chart shows and how is set on the chart itself: this says where, and goes there. */
+function ChartCard(props: { onClose(): void }) {
+  /** A chart on the screen, the first of them. */
+  const chart = () => Object.values(doc.panels).find((p) => p.type === 'chart' && document.querySelector(`.canvasbox[data-slot="${CSS.escape(p.id)}"]`));
   return (
     <>
-      <h3 class="set-sub">{tl('Chart legend')}</h3>
-      <p class="lead">{tl('What the writing at a chart\'s top left shows. Off leaves the names and their buttons, so a busy chart reads cleaner.')}</p>
+      <h3 class="set-sub">{tl('Charts')}</h3>
       <div class="set-card">
-        <For each={LEGEND_PARTS}>
+        <p class="lead">{tl('A chart’s legend, watermark, margins, separators, crosshair and every other setting are in its own Chart settings: the gear in the chart’s bottom corner, or a right-click on it. There, “Apply to all charts” gives them to every chart.')}</p>
+        <Show when={chart()}>
           {(p) => (
-            <Row label={p.label} tip={p.tip}>
-              <label class="set-check">
-                <input type="checkbox" checked={doc.theme[p.key] !== '0'} onChange={(e) => setThemeValue(p.key, e.currentTarget.checked ? null : '0')} />
-                <span>{tl(doc.theme[p.key] !== '0' ? p.on : p.off)}</span>
-              </label>
-            </Row>
+            <button
+              class="btn"
+              onClick={() => {
+                const panelId = p().id;
+                props.onClose();
+                openChartSettings({ panelId });
+              }}
+            >
+              {tl('Open chart settings')}
+            </button>
           )}
-        </For>
-      </div>
-    </>
-  );
-}
-
-/** A faint mark behind every chart: the market, its exchange and timeframe, and a line of the reader's own. */
-function WatermarkCard() {
-  const on = () => doc.theme[WATERMARK.on] === '1';
-  const parts = () => splitParts(doc.theme[WATERMARK.parts] ?? WATERMARK_PARTS.map((p) => p.value).join(','));
-  const setPart = (part: string, keep: boolean) => {
-    const next = WATERMARK_PARTS.map((p) => p.value).filter((p) => (p === part ? keep : parts().includes(p)));
-    setThemeValue(WATERMARK.parts, next.length === WATERMARK_PARTS.length ? null : next.join(',') || 'none');
-  };
-  return (
-    <>
-      <h3 class="set-sub">{tl('Chart watermark')}</h3>
-      <p class="lead">{tl('A faint mark behind every chart: its symbol, exchange and timeframe, and a line of your own. Handy for screenshots.')}</p>
-      <div class="set-card">
-        <Row label="Show" tip="The symbol with its exchange's logo, the timeframe under it">
-          <label class="set-check">
-            <input type="checkbox" checked={on()} onChange={(e) => setThemeValue(WATERMARK.on, e.currentTarget.checked ? '1' : null)} />
-            <span>{on() ? tl('On every chart') : tl('Off')}</span>
-          </label>
-        </Row>
-        <Row label="What it shows" tip="The ticker alone, your text alone, or any of them together">
-          <div class="set-checks">
-            <For each={WATERMARK_PARTS}>
-              {(p) => (
-                <label class="set-check">
-                  <input type="checkbox" disabled={!on()} checked={parts().includes(p.value)} onChange={(e) => setPart(p.value, e.currentTarget.checked)} />
-                  <span>{tl(p.label)}</span>
-                </label>
-              )}
-            </For>
-          </div>
-        </Row>
-        <Row label="Position">
-          <select class="box wide" disabled={!on()} onChange={(e) => setThemeValue(WATERMARK.at, e.currentTarget.value === 'mc' ? null : e.currentTarget.value)}>
-            <For each={WATERMARK_PLACES}>
-              {(p) => (
-                <option value={p.value} selected={(doc.theme[WATERMARK.at] ?? 'mc') === p.value}>
-                  {tl(p.label)}
-                </option>
-              )}
-            </For>
-          </select>
-        </Row>
-        <Row label="Your text" tip="A line under the timeframe: your name, a channel, a note. Up to 40 letters">
-          <input class="box wide" disabled={!on()} maxLength={40} placeholder={tl('Optional')} value={doc.theme[WATERMARK.text] ?? ''} onChange={(e) => setThemeValue(WATERMARK.text, e.currentTarget.value.trim() || null)} />
-        </Row>
-        <Row label="Colour and opacity" tip="The page's text colour unless you pick one; how strongly it shows over the chart">
-          <div class="set-inline">
-            <ColorField alpha={false} disabled={!on()} value={doc.theme[WATERMARK.color] ?? '#dfe6e0'} title={tl('Watermark colour')} onChange={(v) => setThemeValue(WATERMARK.color, v)} />
-            <input type="range" disabled={!on()} min={2} max={60} value={doc.theme[WATERMARK.alpha] ?? '9'} onInput={(e) => setThemeValue(WATERMARK.alpha, e.currentTarget.value === '9' ? null : e.currentTarget.value)} />
-            <span class="num dim">{doc.theme[WATERMARK.alpha] ?? '9'}%</span>
-          </div>
-        </Row>
-      </div>
-    </>
-  );
-}
-
-const splitParts = (raw: string) => raw.split(',').filter(Boolean);
-
-/** A number kept in the theme, empty for the engine's own. */
-function NumberRow(props: { label: string; tip: string; name: string; fallback: number; min: number; max: number; unit: string }) {
-  return (
-    <Row label={props.label} tip={props.tip}>
-      <div class="set-inline">
-        <input
-          class="box num"
-          type="number"
-          min={props.min}
-          max={props.max}
-          value={doc.theme[props.name] ?? props.fallback}
-          onChange={(e) => {
-            const v = Number(e.currentTarget.value);
-            setThemeValue(props.name, Number.isFinite(v) && v >= props.min && v <= props.max && v !== props.fallback ? String(v) : null);
-          }}
-        />
-        <span class="dim">{tl(props.unit)}</span>
-      </div>
-    </Row>
-  );
-}
-
-/** The charts' room around the bars, the lines between panes, and the crosshair. */
-function ChartCard() {
-  const sepOff = () => doc.theme.separatorOff === '1';
-  return (
-    <>
-      <h3 class="set-sub">{tl('Chart')}</h3>
-      <p class="lead">{tl('Room around the bars on every chart, the lines between its panes, and the crosshair.')}</p>
-      <div class="set-card">
-        <NumberRow label="Top margin" tip="Empty room above the highest bar on screen" name="marginTop" fallback={20} min={0} max={45} unit="%" />
-        <NumberRow label="Bottom margin" tip="Empty room under the lowest bar on screen" name="marginBottom" fallback={10} min={0} max={45} unit="%" />
-        <NumberRow label="Right margin" tip="Empty bars right of the last one, where the chart opens or resets" name="rightBars" fallback={2} min={0} max={200} unit="bars" />
-        <Row label="Pane separators" tip="The line between the price pane and each pane under it">
-          <div class="set-inline">
-            <label class="set-check">
-              <input type="checkbox" checked={!sepOff()} onChange={(e) => setThemeValue('separatorOff', e.currentTarget.checked ? null : '1')} />
-              <span>{sepOff() ? tl('None') : tl('Shown')}</span>
-            </label>
-            <ColorField alpha={false} disabled={sepOff()} value={doc.theme.separator ?? doc.theme.border ?? '#232823'} title={tl('Separator colour')} onChange={(v) => setThemeValue('separator', v)} />
-          </div>
-        </Row>
-        <Row label="Crosshair" tip="The crosshair's lines; the theme's colour unless you pick one">
-          <ColorField alpha={false} value={doc.theme.crosshair ?? '#7c847d'} title={tl('Crosshair colour')} onChange={(v) => setThemeValue('crosshair', v)} />
-        </Row>
+        </Show>
       </div>
     </>
   );
@@ -989,7 +879,7 @@ function LanguageRow() {
   );
 }
 
-function GeneralSection() {
+function GeneralSection(props: { onClose(): void }) {
   return (
     <>
       <h2>{tl('General')}</h2>
@@ -1030,9 +920,7 @@ function GeneralSection() {
         </Row>
       </div>
       <TextCard />
-      <ChartCard />
-      <LegendCard />
-      <WatermarkCard />
+      <ChartCard onClose={props.onClose} />
       <BrowserFootprints />
       <BrowserHistory />
     </>
@@ -1876,7 +1764,7 @@ export function Settings(props: { onClose(): void }) {
               <TradingRulesSection />
             </Show>
             <Show when={section() === 'general'}>
-              <GeneralSection />
+              <GeneralSection onClose={props.onClose} />
             </Show>
             <Show when={section() === 'themes'}>
               <ThemesSection />

@@ -720,6 +720,14 @@ pub async fn nse_session(State(state): State<AppState>) -> Json<tradoor_brokers:
     Json(state.brokers.clock.state_at(tradoor_brokers::now_ms()))
 }
 
+/// `GET /api/nse/calendar`: the days NSE is shut and those with hours of their
+/// own, `sessions.json`'s with the built-in ones, as a chart takes them: days
+/// since the epoch, and minutes after Mumbai's midnight.
+pub async fn nse_calendar(State(state): State<AppState>) -> Json<Value> {
+    let (closed, special) = state.brokers.clock.calendar();
+    Json(serde_json::json!({ "closed": closed, "special": special }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};

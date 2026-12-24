@@ -1456,6 +1456,17 @@ fn bse_copies(list: &[crate::filings::Filing], market_of: impl Fn(&crate::filing
 }
 
 impl Indices {
+    /// A listed stock's splits, bonuses and consolidations (splits.rs).
+    pub(crate) fn actions_of(&self, symbol: &str) -> Option<crate::splits::Actions> {
+        self.stocks.iter().find_map(|s| s.splits_of(symbol))
+    }
+
+    /// A listed stock's daily closes, `index:` and all before its symbol or not: none for any other market.
+    pub(crate) fn closes_of(&self, market: &str) -> Vec<(i64, f64)> {
+        let symbol = market.strip_prefix("index:").unwrap_or(market);
+        self.stocks.iter().find(|s| s.stock_of(symbol).is_some()).map(|s| s.daily_closes(symbol)).unwrap_or_default()
+    }
+
     pub(crate) fn exchange(&self, e: crate::bhavcopy::Exch) -> Option<&Arc<Bhavcopy>> {
         self.stocks.iter().find(|s| s.exchange() == e)
     }

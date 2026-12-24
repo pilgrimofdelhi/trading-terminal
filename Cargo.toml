@@ -36,3 +36,10 @@ opt-level = 3
 # The heatmap colours a column of cells as it comes and a whole picture now and then: speed too.
 [profile.wasm.package.tradoor-heatmap-wasm]
 opt-level = 3
+
+# Frost Script runs a chart's scripts over every bar held, in the worker that draws: speed too, the
+# language and its module both. A module of its own, loaded when a chart has a script.
+[profile.wasm.package.tradoor-frost-script]
+opt-level = 3
+[profile.wasm.package.tradoor-frost-script-wasm]
+opt-level = 3

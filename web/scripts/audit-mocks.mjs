@@ -5,6 +5,8 @@
  * make is answered here; anything not listed gets a 404 `{error}`, which shows
  * the panel's own error or empty state (worth auditing too).
  */
+import { MOCK_PLANS } from './mock-plans.mjs';
+import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 
 const DAY = 86_400_000;
@@ -409,12 +411,19 @@ export function answer(path, q) {
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
-    // The owner's own trades (Chart settings → Trades, Holdings → Realised and Analytics): invented (mock-tradebook.mjs),
+    // The owner's own trades (Chart settings → My trades, Holdings → Realised and Analytics): invented (mock-tradebook.mjs),
     // on stocks no scene's chart shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
     case '/api/tradebook':
       return { trades: MOCK_TRADEBOOK.trades, total: MOCK_TRADEBOOK.trades.length, first: MOCK_TRADEBOOK.trades[0][2], last: MOCK_TRADEBOOK.trades.at(-1)[2], years: [], trouble: null };
     case '/api/tradebook/context':
       return MOCK_TRADEBOOK.context;
+    // The same positions with other exits, and weekly RSI on every stock (Analytics → Exit test): invented too (mock-exits.mjs).
+    case '/api/tradebook/exits':
+      return MOCK_EXITS;
+    case '/api/tradebook/exits/rsi':
+      return MOCK_WEEKLY_RSI;
+    case '/api/tradebook/exits/trends':
+      return MOCK_TRENDS;
     case '/api/isins':
       return { nse: Object.fromEntries(STOCKS.map(([s], i) => [s === 'KAYNES' ? 'INE000K01010' : `INE${String(100000 + i)}A01011`, `${s}_NS`])), bse: {} };
     case '/api/journal/fills':
@@ -492,6 +501,9 @@ export function answer(path, q) {
       return { asOf: '2026-12-15', source: 'dhan', stocks: Object.fromEntries(STOCKS.slice(0, 6).map(([s], i) => [s, { leverage: i % 2 ? 4.5 : 5 }])) };
     case '/api/broker/status':
       return { brokers: [{ id: 'dhan', name: 'Dhan', configured: true, owner: true, token: { valid: true, expiresAt: NOW + 20 * 3_600_000 }, tokenSource: 'saved', live: true, subscribed: 187, wanted: 212, max: 1_000 }] };
+    case '/api/nse/calendar':
+      // Christmas 2026 and Republic Day 2027; Muhurat trading, a Sunday evening's hour.
+      return { closed: [20_812, 20_844], special: [[20_765, 1_080, 1_140]] };
     case '/api/nse/session':
       return { state: 'open', phase: 'Normal market', date: '2026-12-15', ist: '11:30', tradingDay: true };
     case '/api/broker/account':
@@ -565,6 +577,7 @@ export function answer(path, q) {
       if (path.includes('/pairs/')) return EDGE_LAB.pair;
       if (path === `/api/edgelab/runs/${EL_SL_RUN.id}`) return EDGE_LAB.slRun;
       if (path === `/api/edgelab/runs/${EL_MOM_RUN.id}`) return EDGE_LAB.momRun;
+      if (path === `/api/edgelab/runs/${MOCK_PLANS.id}`) return MOCK_PLANS;
       if (path.startsWith('/api/edgelab/runs/')) return EDGE_LAB.run;
       if (path.startsWith('/api/journal/trades/')) return { ...TRADE, bars: candles('MACPOWER', 60).map((r) => [r[0], r[1], r[2], r[3], r[4], r[5]]), stopMoves: [{ ts: NOW, why: 'initial', from: null, to: 2_350 }], timeline: [{ ts: NOW, kind: 'fill', text: 'Bought 1,818 at ₹2,401.60' }] };
       return undefined;
@@ -665,7 +678,7 @@ const EL_TODAY_PAIRS = {
 
 export const EDGE_LAB = {
   setups: { setups: [{ id: 'pdh-breakout', name: 'S1 · PDH breakout', description: 'The rulebook’s entry: price crosses the previous day’s high, a 5-min candle closes above it with time-of-day RVol ≥ 2, 09:15–14:00, not more than 3% above PDH. Stop, size, partial at +4%, breakeven, 5-min trail and the 15:15 square-off are the live engine’s.', presets: [] }], filters: [], defaults: EL_CONFIG },
-  runs: { runs: [EL_RUN, EL_SL_RUN, EL_MOM_RUN, { ...EL_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'no 5-min bars kept for any stock: the entry rule needs them', variants: EL_RUN.variants.slice(0, 1) }] },
+  runs: { runs: [EL_RUN, EL_SL_RUN, EL_MOM_RUN, { ...MOCK_PLANS, config: undefined, result: undefined }, { ...EL_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'no 5-min bars kept for any stock: the entry rule needs them', variants: EL_RUN.variants.slice(0, 1) }] },
   run: { ...EL_RUN, config: EL_CONFIG, result: EL_RESULT },
   slRun: { ...EL_SL_RUN, config: EL_SL_CONFIG, result: { ...EL_RESULT, mode: 'shortlists', setup: 'shortlists', setupName: 'Shortlists × entry models', variants: [], matrix: EL_MATRIX, warnings: ['98 pairs tested (87 with at least 50 trades): at the usual 90% interval about 4 of them would look like an edge by luck alone. Verdicts here use Holm’s correction across the judged pairs and need the out-of-sample part to agree.'] } },
   momRun: { ...EL_MOM_RUN, config: { ...EL_CONFIG, mode: 'momentum' }, result: { ...EL_RESULT, mode: 'momentum', setup: 'momentum', setupName: 'Cross-sectional momentum', variants: [], momentum: EL_MOMENTUM, warnings: [EL_MOMENTUM.survivorship] } },
@@ -800,8 +813,8 @@ function qualityAnswer(q) {
 const Q_CELL = (n, hit, ret, r) => ({ n, hit, ret, r });
 const QUALITY_REPORT = {
   version: 1, verdict: 'lift', headline: Q_HEAD.headline, note: 'Past results, costs included; a guide to which names to look at first, not a promise. Markets change: the check is run again every week.',
-  from: Date.UTC(2020, 0, 2), to: Date.UTC(2026, 10, 28), events: 386_412, seen: 1_912_334, keepRate: 0.25, scored: 318_220, baseRate: 27.8, auc: 0.584,
-  folds: [2021, 2022, 2023, 2024, 2025].map((y, k) => ({ from: Date.UTC(y, 0, 3), to: Date.UTC(y, 11, 29), train: 60_000 * (k + 1), test: 63_644, purged: 1_204, auc: 0.57 + k * 0.006, topHit: 38.4 + k, allHit: 27.1 + k * 0.3 })),
+  from: Date.UTC(2020, 0, 2) / DAY, to: Date.UTC(2026, 10, 28) / DAY, events: 386_412, seen: 1_912_334, keepRate: 0.25, scored: 318_220, baseRate: 27.8, auc: 0.584,
+  folds: [2021, 2022, 2023, 2024, 2025].map((y, k) => ({ from: Date.UTC(y, 0, 3) / DAY, to: Date.UTC(y, 11, 29) / DAY, train: 60_000 * (k + 1), test: 63_644, purged: 1_204, auc: 0.57 + k * 0.006, topHit: 38.4 + k, allHit: 27.1 + k * 0.3 })),
   reliability: Array.from({ length: 10 }, (_, k) => ({ n: 31_822, predicted: 14 + k * 3.6, actual: 13.2 + k * 3.8 })),
   lift: [Q_CELL(63_644, 41.2, 2.84, 0.212), Q_CELL(63_644, 31.5, 1.31, 0.034), Q_CELL(63_644, 27.0, 0.62, -0.051), Q_CELL(63_644, 22.6, -0.1, -0.142), Q_CELL(63_644, 17.1, -1.24, -0.268), Q_CELL(318_220, 27.8, 0.69, -0.043)].map((c, k) => ({ label: ['Top 20%', 'Next 20%', 'Middle 20%', 'Next 20%', 'Bottom 20%', 'All'][k], ...c })),
   thresholds: [25, 30, 35, 40, 50],

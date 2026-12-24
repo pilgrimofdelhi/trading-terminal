@@ -59,6 +59,15 @@ impl TimeScale {
 
     /// The column at a bar edge.
     pub fn edge_column(&self, edge: f64) -> f64 {
+        // Volume candles have a knot a bar, the one at edge `i` the `i`th: found at once rather than
+        // searched for, which for every point of every line was a third of a wide chart's frame.
+        if edge >= 0.0
+            && let Some([a, b, ..]) = self.warp.get(edge as usize..)
+            && a.0 <= edge
+            && edge < b.0
+        {
+            return a.1 + (edge - a.0) / (b.0 - a.0) * (b.1 - a.1);
+        }
         through(&self.warp, edge, |k| k.0, |k| k.1)
     }
 
@@ -364,6 +373,55 @@ mod tests {
         assert!((t.x(499.0) - (1000.0 - 25.0)).abs() < 1e-9, "the right edge is held in columns as before");
         assert!((t.edge_x(300.0) - (t.x(300.0) - 5.0)).abs() < 1e-9, "an edge is half a column left of its bar's centre");
         assert_eq!(t.nearest_bar(t.edge_x(105.0) + 0.1), Some(105), "just right of an edge is the bar it starts");
+    }
+
+    /// The knot found by its index is the one a search finds, to the last bit, whatever the knots:
+    /// a bar each (volume candles), a few bars each (profiles), from bar 0 or later.
+    #[test]
+    fn a_knot_by_index_is_the_knot_searched_for() {
+        let mut s = 88_172_645_463_325_252_u64;
+        let mut r = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for round in 0..600 {
+            let n = 1 + (r() * 400.0) as usize;
+            let (mut warp, mut edge, mut column) = (vec![], if round % 3 == 2 { (r() * 50.0).floor() } else { 0.0 }, 0.0);
+            for _ in 0..=n {
+                warp.push((edge, column));
+                edge += if round % 3 == 0 { 1.0 } else { 1.0 + (r() * 4.0).floor() };
+                column += 0.35 + r() * 7.65;
+            }
+            // More bars than the knots reach, fewer, or as many; any spacing and offset.
+            let bars = (warp[n].0 + (r() * 9.0).floor() - 4.0).max(1.0) as usize;
+            let t = TimeScale { bar_spacing: 0.5 + r() * 80.0, right_offset: r() * 60.0 - 40.0, width: 50.0 + r() * 2000.0, bars, min_spacing: MIN_BAR_SPACING, warp };
+            let searched = |edge: f64| through(&t.warp, edge, |k| k.0, |k| k.1);
+            let column = |logical: f64| searched(logical + 0.5) - 0.5;
+            let same = |a: f64, b: f64, what: &str| assert_eq!(a.to_bits(), b.to_bits(), "round {round}, {what}: {a} for {b}");
+            let reach = t.warp[n].0;
+            let ends = [-1e300, -1.0, -0.5, -0.0, 0.0, 0.5, reach - 0.5, reach, reach + 0.5, reach * 2.0 + 7.0, 1e300, f64::INFINITY, f64::NEG_INFINITY];
+            let knots: Vec<f64> = t.warp.iter().flat_map(|k| [k.0, k.0 + 0.5, k.0.next_down(), k.0.next_up()]).collect();
+            for v in ends.into_iter().chain(knots).chain((0..200).map(|_| r() * (reach + 40.0) - 20.0)) {
+                same(t.edge_column(v), searched(v), "column");
+                let last = column(bars as f64 - 1.0);
+                same(t.x(v), t.width - (last + t.right_offset - column(v) + 0.5) * t.bar_spacing, "x");
+                if v.is_finite() {
+                    let mut ended = t.clone();
+                    ended.end_at(v);
+                    same(ended.right_offset, column(v) - 0.5 - last, "end_at");
+                }
+            }
+            assert!(t.edge_column(f64::NAN).is_nan());
+            for i in [0, n / 2, n, n + 3] {
+                same(t.slot(i), (searched(i as f64 + 1.0) - searched(i as f64)) * t.bar_spacing, "slot");
+            }
+            same(t.room(), column(bars as f64 - 1.0) + t.right_offset + 1.0 - searched(bars as f64), "room");
+            let mut set = t.clone();
+            set.set_room(3.25);
+            same(set.right_offset, searched(bars as f64) + 3.25 - 1.0 - column(bars as f64 - 1.0), "set_room");
+        }
     }
 
     #[test]

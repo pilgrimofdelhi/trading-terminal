@@ -23,7 +23,7 @@ const closedOf = (trades: Trade[], c: Context | null = null) => roundsOf(trades,
 const made = (nets: number[], more: (i: number) => Partial<Round> = () => ({})): Round[] =>
   nets.map((net, i) => {
     const day = new Date(Date.UTC(2026, 0, 5 + i)).toISOString().slice(0, 10);
-    return { id: String(i), key: `K${i}`, symbol: `S${i}`, kind: 'delivery', entry: day, exit: day, ended: day, cost: 1000, got: 1000 + net, charges: 0, net, pct: net / 10, days: 5, split: false, doubt: null, ...more(i) };
+    return { id: String(i), key: `K${i}`, symbol: `S${i}`, kind: 'delivery', entry: day, exit: day, ended: day, cost: 1000, got: 1000 + net, qty: 10, charges: 0, net, pct: net / 10, days: 5, split: false, doubt: null, added: day, nifty: null, ...more(i) };
   });
 
 Deno.test('bought more and sold in parts is one trade, from flat to flat', () => {
@@ -44,7 +44,7 @@ Deno.test('what was sold of a position still open is a trade so far, the shares 
   const r = roundsOf([t('2026-01-05', 'B', 100, 10), t('2026-01-06', 'B', 100, 12), t('2026-02-02', 'S', 150, 15)], null);
   eq(r.closed.map((x) => [x.cost, x.got, x.net, x.entry, x.exit, x.days, x.partial]), [[1600, 2250, 650, '2026-01-05', '2026-02-02', 28, { sold: 150, of: 200 }]]);
   eq([r.unknown.length, figuresOf(r.closed).partial], [0, 1]);
-  eq(r.open, [{ key: KEY, symbol: 'AAA', entry: '2026-01-05', qty: 50, cost: 600, booked: 650 }]);
+  eq(r.open, [{ key: KEY, symbol: 'AAA', entry: '2026-01-05', qty: 50, cost: 600, booked: 650, added: '2026-01-06', nifty: null, doubt: null, parked: false, lots: [{ date: '2026-01-06', qty: 50, price: 12 }] }]);
 });
 
 Deno.test('80% sold, then the rest: a part, then one full trade in its place', () => {
@@ -287,6 +287,10 @@ Deno.test('what stands out is said only where the trades are enough', () => {
   eq(h.includes('You held winners for 40 days on average and losers for 6.'), true, h.join(' | '));
   eq(h.some((l) => /^Your 5 best trades made 97% of everything your 22 winners made/.test(l) || /^Your 5 best trades made 9\d%/.test(l)), true, h.join(' | '));
   eq(h.length <= 4, true);
+  // 12 losers of 40, three of them ₹1,000 each held 700 days, the other nine ₹100: 3,000 of 3,900.
+  const heavy = made(Array.from({ length: 40 }, (_, i) => (i < 3 ? -1000 : i < 12 ? -100 : 200)), (i) => ({ days: i < 3 ? 700 : 10 }));
+  eq(said(heavy).includes('Your 3 largest losses are 77% of everything your 12 losers lost, held 700 days on average.'), true, said(heavy).join(' | '));
+  eq(said(made(Array.from({ length: 40 }, (_, i) => (i < 12 ? -100 : 200)))).some((l) => /largest losses/.test(l)), false, 'spread alike: not said');
 });
 
 Deno.test('a trade’s chart, by the server or the list of ISINs', () => {

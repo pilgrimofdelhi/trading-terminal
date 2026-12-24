@@ -2,34 +2,47 @@
  * Holdings → Analytics: how the trades of the tradebook went (lib/trade-analytics
  * says what a trade is and works every figure out). Its totals, the running
  * result, each month, the spread of results, how entries of each kind did, what
- * is left out and why, and every trade, a click from its chart.
+ * is left out and why, and every trade, a click from its chart. Three more views beside
+ * it: panels/TradesSince (those started since a date, open ones too),
+ * panels/TradeAfterSale (what stocks did once sold) and panels/ExitTest (his buys
+ * with other exits).
  *
  * The charts behind the entries, splits and estimated charges come in one answer
  * from the owner's server; a tradebook kept in this browser has none of them,
  * and the page says so rather than guess.
  */
-import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, on, Show, Suspense } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { TradebookUpTo } from '../components/TradebookUpTo';
 import { linePath } from '../lib/breadth-series';
 import { tl, tlf } from '../lib/i18n';
+import { lazy } from '../lib/lazy';
 import { readPref, writePref } from '../lib/prefs';
 import { barOf, compactRs, money, tone } from '../lib/trade-journal';
-import { entryOf, figuresOf, findingsOf, groupBy, isWorth, marketFinder, monthsOf, pick, roundsOf, runningOf, SETUP_RULES, signedPct, SPLITS, spreadOf, wilson, type By, type Doubt, type Figures, type Kind, type Round } from '../lib/trade-analytics';
+import { Card, dayText, rupees, shares, Stock } from './trade-analytics-bits';
+import { figuresOf, findingsOf, groupBy, isWorth, marketFinder, monthsBefore, monthsOf, pick, roundsOf, runningOf, SETUP_RULES, signedPct, SPLITS, spreadOf, wilson, type By, type Doubt, type Figures, type Kind, type Round } from '../lib/trade-analytics';
 import type { Context } from '../lib/trade-context';
+import { dateOr } from '../lib/trade-views';
 import { fyOf } from '../lib/tradebook';
 import { contextAsked as asked, isins, loadContext, loadIsins, loadTradebook, tradebook, tradebookContext as context, tradebookFacts, tradebookKept } from '../lib/tradebook-store';
+import { Trades } from './TradeList';
+import { AfterSale } from './TradeAfterSale';
+import { TradesSince } from './TradesSince';
 import './trade-journal.css';
 import './trade-analytics.css';
 
+/** Its own chunk, and its figures asked for, when the view is opened. */
+const ExitTest = lazy(() => import('./ExitTest').then((m) => ({ default: m.ExitTest })));
+/** Loaded when the export is first asked for. */
+const AnalyticsExport = lazy(() => import('./AnalyticsExport').then((m) => ({ default: m.AnalyticsExport })));
+
 const KIND_KEY = 'trade-analytics-kind';
 const PERIOD_KEY = 'trade-analytics-period';
-/** Trades shown at first, and more at a time. */
-const PAGE = 50;
+const VIEW_KEY = 'trade-analytics-view';
+const SINCE_KEY = 'trade-analytics-since';
+const VIEWS = ['all', 'since', 'after', 'exits'] as const;
+type View = (typeof VIEWS)[number];
 
-const rupees = (v: number) => money(v).replace(/^\+/, '');
-const shares = (v: number) => Number(v.toFixed(2)).toLocaleString('en-IN');
-const dayText = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit', timeZone: 'UTC' });
 const monthText = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' });
 const times = (v: number | null) => (v === null ? '–' : v === Number.POSITIVE_INFINITY ? '∞' : `${v.toFixed(2)}×`);
 const daysText = (v: number | null) => (v === null ? '–' : tlf(v.toFixed(v < 10 ? 1 : 0) === '1.0' ? '{0} day' : '{0} days', v.toFixed(v < 10 ? 1 : 0).replace(/\.0$/, '')));
@@ -51,10 +64,14 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
   );
   const rounds = createMemo(() => (asked().state === 'loading' ? null : roundsOf(tradebook(), context())));
 
+  const [view, setView] = createSignal<View>(VIEWS.find((v) => v === readPref(VIEW_KEY)) ?? 'all');
+  const [exporting, setExporting] = createSignal(false);
   const [kind, setKind] = createSignal<Kind>((['delivery', 'intraday', 'both'] as const).find((k) => k === readPref(KIND_KEY)) ?? 'delivery');
   const [period, setPeriod] = createSignal(readPref(PERIOD_KEY) ?? 'all');
   const today = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
-  const years = createMemo(() => [...new Set((rounds()?.closed ?? []).map((r) => fyOf(r.exit)))].sort().reverse());
+  // Two months back, until a day is picked.
+  const [since, setSince] = createSignal(dateOr(readPref(SINCE_KEY), monthsBefore(today, 2)));
+  const years = createMemo(() => [...new Set([...(rounds()?.closed ?? []).map((r) => r.exit), ...(rounds()?.sales ?? []).map((x) => x.date)].map(fyOf))].sort().reverse());
   // A year kept from another tradebook is not offered: all of them, then.
   const chosen = () => (['3m', '12m'].includes(period()) || years().includes(period()) ? period() : 'all');
   const keep = (key: string, set: (v: never) => void) => (v: string) => {
@@ -62,7 +79,7 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
     writePref(key, v);
   };
   const list = createMemo(() => pick(rounds()?.closed ?? [], kind(), chosen(), today));
-  const ofKind = (k: Kind) => pick(rounds()?.closed ?? [], k, chosen(), today).length;
+  const ofKind = (k: Kind) => (view() === 'since' ? (rounds()?.closed ?? []).filter((r) => (k === 'both' || r.kind === k) && r.entry >= since()).length : pick(rounds()?.closed ?? [], k, chosen(), today).length);
   const figures = createMemo(() => figuresOf(list()));
   const findings = createMemo(() => findingsOf(list(), context(), kind(), rupees));
   const marketOf = createMemo(() => marketFinder(isins(), context()));
@@ -85,31 +102,69 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
       }
     >
       <div class="jr ta">
+        <Show when={exporting()}>
+          <Suspense>
+            <AnalyticsExport since={since()} today={today} onClose={() => setExporting(false)} />
+          </Suspense>
+        </Show>
         <div class="toolbar jr-bar">
           <Segmented
             items={[
-              { id: 'delivery' as const, label: tlf('Delivery ({0})', ofKind('delivery')), tip: 'Shares held overnight or longer' },
-              { id: 'intraday' as const, label: tlf('Intraday ({0})', ofKind('intraday')), tip: 'What was both bought and sold in one stock on one day, at that day’s average prices, even beside shares you kept' },
-              { id: 'both' as const, label: tl('Both'), tip: 'Delivery and intraday trades together' },
+              { id: 'all' as const, label: tl('All trades'), tip: 'Every closed trade: its figures, by month, and how each setup did' },
+              { id: 'since' as const, label: tl('Since a date'), tip: 'Only trades you started on or after a day you pick, with the positions still open beside them' },
+              { id: 'after' as const, label: tl('After I sold'), tip: 'What each stock did in the three months after you sold it' },
+              { id: 'exits' as const, label: tl('Exit test'), tip: 'Your own buys sold by simple rules instead, and your weekly RSI idea on every stock' },
             ]}
-            value={kind()}
-            onChange={keep(KIND_KEY, setKind as (v: never) => void)}
+            value={view()}
+            onChange={keep(VIEW_KEY, setView as (v: never) => void)}
           />
-          <select class="jr-sel" aria-label={tl('Period')} data-tip="Which trades, by the day each one ended" value={chosen()} onChange={(e) => keep(PERIOD_KEY, setPeriod as (v: never) => void)(e.currentTarget.value)}>
-            <option value="all">{tl('All years')}</option>
-            <option value="3m">{tl('Last 3 months')}</option>
-            <option value="12m">{tl('Last 12 months')}</option>
-            <For each={years()}>{(y) => <option value={y}>{y}</option>}</For>
-          </select>
+          <span class="grow" />
+          <button class="jr-btn ta-export" data-tip="Every figure and trade of all four views in one file, saved to your computer" onClick={() => setExporting(true)}>
+            {tl('Export')}
+          </button>
         </div>
+        {/* The exit test is of every delivery position there is: nothing to pick. */}
+        <Show when={view() !== 'exits'}>
+          <div class="toolbar jr-bar">
+            <Show when={view() !== 'after'}>
+              <Segmented
+                items={[
+                  { id: 'delivery' as const, label: tlf('Delivery ({0})', ofKind('delivery')), tip: 'Shares held overnight or longer' },
+                  { id: 'intraday' as const, label: tlf('Intraday ({0})', ofKind('intraday')), tip: 'What was both bought and sold in one stock on one day, at that day’s average prices, even beside shares you kept' },
+                  { id: 'both' as const, label: tl('Both'), tip: 'Delivery and intraday trades together' },
+                ]}
+                value={kind()}
+                onChange={keep(KIND_KEY, setKind as (v: never) => void)}
+              />
+            </Show>
+            <Show
+              when={view() !== 'since'}
+              fallback={
+                <label class="ta-since">
+                  {tl('Trades started since')}
+                  <input type="date" class="jr-date" max={today} value={since()} onChange={(e) => (e.currentTarget.value = dateOr(e.currentTarget.value, since())) && keep(SINCE_KEY, setSince as (v: never) => void)(e.currentTarget.value)} />
+                </label>
+              }
+            >
+              <select class="jr-sel" aria-label={tl('Period')} data-tip={view() === 'after' ? 'Which sales, by the day you sold' : 'Which trades, by the day each one ended'} value={chosen()} onChange={(e) => keep(PERIOD_KEY, setPeriod as (v: never) => void)(e.currentTarget.value)}>
+                <option value="all">{tl('All years')}</option>
+                <option value="3m">{tl('Last 3 months')}</option>
+                <option value="12m">{tl('Last 12 months')}</option>
+                <For each={years()}>{(y) => <option value={y}>{y}</option>}</For>
+              </select>
+            </Show>
+          </div>
+        </Show>
         <Show when={rounds()} fallback={<div class="jr-empty" role="status">{tl('Reading the prices around your trades…')}</div>}>
           {(r) => (
             <div class="jr-body ta-body">
               <TradebookUpTo onAdd={props.onAdd} />
-              <p class="ta-about">
-                {tlf('From your tradebook, {0} to {1}. One trade is a stock from the first share bought to the last one sold, however many buys and sales it took. Where you still hold a part, what you sold so far counts as a trade against what those shares cost, until the rest is sold and it becomes one full trade.', dayText(tradebookFacts().first), dayText(tradebookFacts().last))}{' '}
-                {r().charged ? tl('Results are after estimated charges: Zerodha’s and the government’s at today’s rates, as a tradebook lists none.') : tl('Results are before brokerage, STT and other charges: a tradebook lists none.')}
-              </p>
+              <Show when={view() === 'all'}>
+                <p class="ta-about">
+                  {tlf('From your tradebook, {0} to {1}. One trade is a stock from the first share bought to the last one sold, however many buys and sales it took. Where you still hold a part, what you sold so far counts as a trade against what those shares cost, until the rest is sold and it becomes one full trade.', dayText(tradebookFacts().first), dayText(tradebookFacts().last))}{' '}
+                  {r().charged ? tl('Results are after estimated charges: Zerodha’s and the government’s at today’s rates, as a tradebook lists none.') : tl('Results are before brokerage, STT and other charges: a tradebook lists none.')}
+                </p>
+              </Show>
               <Show when={asked().state === 'browser'}>
                 <p class="ta-about">{tl('This tradebook is kept in this browser only, so there are no setups, no estimated charges and no adjustment for splits. Those need the owner signed in to their own server.')}</p>
               </Show>
@@ -123,23 +178,36 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
                   </div>
                 )}
               </Show>
-              <Show
-                when={list().length}
-                fallback={<div class="jr-empty">{r().closed.length ? tl('No trades of this kind ended in this period.') : tl('No trades to figure yet: every share bought is still held, or the purchase of those sold is not in the tradebook.')}</div>}
-              >
-                <Show when={list().length < 20} fallback={<Findings list={findings()} />}>
-                  <p class="ta-few">{tlf('Only {0} closed trades here: too few to say what stands out.', list().length)}</p>
-                </Show>
-                <Cards f={figures()} charged={r().charged} kind={kind()} />
-                <div class="ta-charts">
-                  <Running list={list()} />
-                  <Months list={list()} />
-                  <Spread list={list()} />
-                </div>
-                <Groups list={list()} context={context()} kind={kind()} />
+              <Show when={view() === 'since'}>
+                <TradesSince rounds={r()} context={context()} since={since()} kind={kind()} today={today} active={props.active} open={props.open} marketOf={marketOf()} />
               </Show>
-              <LeftOut rounds={r()} left={context()?.left ?? 0} open={props.open} marketOf={marketOf()} />
-              <Trades list={list()} context={context()} active={props.active} open={props.open} marketOf={marketOf()} />
+              <Show when={view() === 'after'}>
+                <AfterSale rounds={r()} context={context()} period={chosen()} today={today} active={props.active} open={props.open} marketOf={marketOf()} />
+              </Show>
+              <Show when={view() === 'exits'}>
+                <Suspense fallback={<div class="jr-empty" role="status">{tl('Loading…')}</div>}>
+                  <ExitTest active={props.active} open={props.open} marketOf={marketOf()} />
+                </Suspense>
+              </Show>
+              <Show when={view() === 'all'}>
+                <Show
+                  when={list().length}
+                  fallback={<div class="jr-empty">{r().closed.length ? tl('No trades of this kind ended in this period.') : tl('No trades to figure yet: every share bought is still held, or the purchase of those sold is not in the tradebook.')}</div>}
+                >
+                  <Show when={list().length < 20} fallback={<Findings list={findings()} />}>
+                    <p class="ta-few">{tlf('Only {0} closed trades here: too few to say what stands out.', list().length)}</p>
+                  </Show>
+                  <Cards f={figures()} charged={r().charged} kind={kind()} />
+                  <div class="ta-charts">
+                    <Running list={list()} />
+                    <Months list={list()} />
+                    <Spread list={list()} />
+                  </div>
+                  <Groups list={list()} context={context()} kind={kind()} />
+                </Show>
+                <LeftOut rounds={r()} left={context()?.left ?? 0} open={props.open} marketOf={marketOf()} />
+                <Trades list={list()} context={context()} active={props.active} open={props.open} marketOf={marketOf()} />
+              </Show>
             </div>
           )}
         </Show>
@@ -162,18 +230,6 @@ function Findings(props: { list: ReturnType<typeof findingsOf> }) {
 }
 
 // ---------------------------------------------------------------- figures
-
-function Card(props: { label: string; value: string; sub?: string; tone?: string; tip: string }) {
-  return (
-    <div class="jr-card" data-tip={props.tip}>
-      <span class="jr-card-l">{props.label}</span>
-      <b class={`jr-card-v ${props.tone ?? ''}`}>{props.value}</b>
-      <Show when={props.sub}>
-        <span class="jr-card-s">{props.sub}</span>
-      </Show>
-    </div>
-  );
-}
 
 function Cards(props: { f: Figures; charged: boolean; kind: Kind }) {
   const f = () => props.f;
@@ -473,130 +529,5 @@ function LeftOut(props: { rounds: ReturnType<typeof roundsOf>; left: number; ope
         </Show>
       </ul>
     </section>
-  );
-}
-
-/** A stock's name, a button to its chart where there is one here. */
-function Stock(props: { symbol: string; market: string | null; open(market: string): void }) {
-  return (
-    <Show when={props.market} fallback={<span data-tip="This stock has no chart here">{props.symbol}</span>}>
-      {(m) => (
-        <button class="jr-sym" data-tip="Show on the chart, with your buys and sales marked" onClick={(e) => (e.stopPropagation(), props.open(m()))}>
-          {props.symbol}
-        </button>
-      )}
-    </Show>
-  );
-}
-
-// ---------------------------------------------------------------- every trade
-
-type SortKey = 'symbol' | 'entry' | 'exit' | 'days' | 'cost' | 'pct' | 'net' | 'setup';
-
-const COLUMNS: { key: SortKey; label: string; tip: string; hide?: boolean }[] = [
-  { key: 'symbol', label: 'Stock', tip: 'Click a stock for its chart' },
-  { key: 'entry', label: 'Bought', tip: 'The day of the first buy', hide: true },
-  { key: 'exit', label: 'Sold', tip: 'The day of the last sale; of a position you still hold a part of, the latest' },
-  { key: 'days', label: 'Days', tip: 'Calendar days held', hide: true },
-  { key: 'cost', label: 'Paid', tip: 'Everything paid for the shares; of a part sold, for the shares sold', hide: true },
-  { key: 'pct', label: 'Result %', tip: 'The result in percent of what was paid' },
-  { key: 'net', label: 'Result', tip: 'Made or lost, in rupees' },
-  { key: 'setup', label: 'Setup', tip: 'The setup worked out from the prices before the first buy', hide: true },
-];
-
-function Trades(props: { list: Round[]; context: Context | null; active: string; open(market: string): void; marketOf(r: { key: string; symbol: string }): string | null }) {
-  const [sort, setSort] = createSignal<{ key: SortKey; down: boolean }>({ key: 'exit', down: true });
-  const [most, setMost] = createSignal(PAGE);
-  createEffect(on(() => props.list, () => setMost(PAGE), { defer: true }));
-  const setupOf = (r: Round) => SETUP_RULES.findIndex((s) => s.id === entryOf(r, props.context)?.setup);
-  const value = (r: Round, key: SortKey): string | number => (key === 'setup' ? (setupOf(r) + 7) % 7 : key === 'exit' ? r.ended : r[key]);
-  const sorted = createMemo(() => {
-    const { key, down } = sort();
-    return props.list.map((r, i) => ({ r, i, v: value(r, key) })).sort((a, b) => (a.v < b.v ? -1 : a.v > b.v ? 1 : a.i - b.i) * (down ? -1 : 1)).map((x) => x.r);
-  });
-  const by = (key: SortKey) => setSort((s) => ({ key, down: s.key === key ? !s.down : key !== 'symbol' && key !== 'setup' }));
-  const cell = (key: SortKey, r: Round): JSX.Element => {
-    switch (key) {
-      case 'symbol':
-        return (
-          <>
-            <Stock symbol={r.symbol} market={props.marketOf(r)} open={props.open} />
-            <Show when={r.kind === 'intraday'}>
-              <span class="jr-tag">{tl('intraday')}</span>
-            </Show>
-            <Show when={r.partial}>
-              {(p) => (
-                <span class="jr-tag" data-tip={`${shares(p().sold)} of ${shares(p().of)} shares sold; the result is on the shares sold, against what they cost`}>
-                  {tl('part sold')}
-                </span>
-              )}
-            </Show>
-            <Show when={r.split}>
-              <span class="jr-tag" data-tip="Held through a split or bonus: shares and cost are adjusted for it">{tl('split')}</span>
-            </Show>
-          </>
-        );
-      case 'entry':
-        return dayText(r.entry);
-      case 'exit':
-        return dayText(r.exit);
-      case 'days':
-        return r.days;
-      case 'cost':
-        return rupees(r.cost);
-      case 'pct':
-        return signedPct(r.pct);
-      case 'net':
-        return money(r.net);
-      case 'setup':
-        return tl(SETUP_RULES[setupOf(r)]?.name ?? 'Not known');
-    }
-  };
-  return (
-    <Show when={props.list.length}>
-      <section class="jr-list" aria-label={tl('Trades')}>
-        <div class="jr-list-head">
-          <b>{tl('Trades')}</b>
-          <span class="dim">{props.list.length}</span>
-        </div>
-        <div class="jr-scroll">
-          <table class="jr-table ta-trades">
-            <thead>
-              <tr>
-                <For each={COLUMNS}>
-                  {(c) => (
-                    <th scope="col" classList={{ 'jr-hide-sm': !!c.hide }} aria-sort={sort().key === c.key ? (sort().down ? 'descending' : 'ascending') : 'none'}>
-                      <button class="ta-sort" classList={{ on: sort().key === c.key }} data-tip={c.tip} onClick={() => by(c.key)}>
-                        {tl(c.label)}
-                        <Show when={sort().key === c.key}>
-                          <span aria-hidden="true">{sort().down ? ' ▾' : ' ▴'}</span>
-                        </Show>
-                      </button>
-                    </th>
-                  )}
-                </For>
-              </tr>
-            </thead>
-            <tbody>
-              <For each={sorted().slice(0, most())}>
-                {(r) => {
-                  const market = () => props.marketOf(r);
-                  return (
-                    <tr classList={{ pick: !!market(), active: market() === props.active }} onClick={() => market() && props.open(market()!)}>
-                      <For each={COLUMNS}>{(c) => <td classList={{ 'jr-hide-sm': !!c.hide, [tone(r.net)]: c.key === 'pct' || c.key === 'net' }}>{cell(c.key, r)}</td>}</For>
-                    </tr>
-                  );
-                }}
-              </For>
-            </tbody>
-          </table>
-        </div>
-        <Show when={sorted().length > most()}>
-          <button class="jr-btn ta-more" onClick={() => setMost((n) => n + PAGE * 4)}>
-            {tlf('Show more ({0} left)', sorted().length - most())}
-          </button>
-        </Show>
-      </section>
-    </Show>
   );
 }

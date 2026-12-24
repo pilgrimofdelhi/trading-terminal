@@ -18,7 +18,10 @@ use serde_json::{json, Map, Value};
 use tradoor_core::ChartTimeframe;
 use tradoor_venues::MarketRef;
 
+use tradoor_brokers::clock::IstDate;
+
 use crate::api::{owner, ApiError, ApiResult, AppState};
+use crate::splits;
 
 pub const KINDS: [&str; 62] = [
     "path", "trendline", "horizontal", "vertical", "cross", "ray", "rect", "fib", "text", "measure", "long", "short", "brush", "channel", "circle", "disk", "ellipse", "triangle", "rotrect", "arc", "curve", "dcurve", "regression", "flat", "disjoint", "pitchfork", "schiff", "mschiff", "marker", "markup", "markdown", "pricelabel",
@@ -170,33 +173,50 @@ impl Scope {
     }
 }
 
-pub(crate) const COLUMNS: &str = "id, market, timeframe, kind, points, style, label, (extract(epoch FROM created_at) * 1000)::int8";
+pub(crate) const COLUMNS: &str = "id, market, timeframe, kind, points, style, label, (extract(epoch FROM created_at) * 1000)::int8, splits";
 
 pub(crate) fn row_json(r: &tokio_postgres::Row) -> Value {
     json!({
         "id": r.get::<_, i64>(0), "market": r.get::<_, String>(1), "timeframe": r.get::<_, String>(2), "kind": r.get::<_, String>(3),
         "points": r.get::<_, Value>(4), "style": r.get::<_, Value>(5), "label": r.get::<_, Option<String>>(6), "createdAt": r.get::<_, i64>(7),
+        "splits": r.get::<_, Option<Value>>(8),
     })
+}
+
+/// Mumbai's day, days since the epoch.
+fn today() -> i64 {
+    IstDate::of_ms(tradoor_store::now_ms()).0
+}
+
+/// A drawing told with the day its prices are in the terms of: the page sends it back with a
+/// change, so one begun before a split was applied is not taken for one of after it (splits.rs).
+fn with_terms(mut drawing: Value, actions: Option<&splits::Actions>) -> Value {
+    drawing["terms"] = json!(actions.map(|a| a.built));
+    drawing
 }
 
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Query(scope): Query<Scope>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let (market, _, chart) = scope.validated()?;
     let client = state.pool.get().await?;
+    let actions = splits::of_market(&state, &market);
+    if let Some(a) = &actions {
+        splits::drawings(&client, &owner, &market, None, a, || state.indices.closes_of(&market)).await?;
+    }
     let rows = client.query(&format!("SELECT {COLUMNS} FROM drawing WHERE owner = $1 AND market = $2 AND chart = $3 ORDER BY id"), &[&owner, &market, &chart]).await?;
     // Kinds this version no longer draws are left out rather than shipped to a
     // renderer that cannot show — or delete — them.
-    let drawings: Vec<Value> = rows.iter().filter(|r| KINDS.contains(&r.get::<_, &str>(3))).map(row_json).collect();
-    Ok(Json(json!({ "count": drawings.len(), "drawings": drawings })))
+    let drawings: Vec<Value> = rows.iter().filter(|r| KINDS.contains(&r.get::<_, &str>(3))).map(|r| with_terms(row_json(r), actions.as_ref())).collect();
+    Ok(Json(json!({ "count": drawings.len(), "drawings": drawings, "terms": actions.map(|a| a.built) })))
 }
 
-pub async fn insert(client: &tokio_postgres::Client, owner: &str, market: &str, timeframe: &str, chart: &str, input: &DrawingInput) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
+pub async fn insert(client: &tokio_postgres::Client, owner: &str, market: &str, timeframe: &str, chart: &str, input: &DrawingInput, put: Option<&splits::Put>) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
     let points = serde_json::to_value(&input.points).expect("points serialise");
     let style = Value::Object(input.style.clone());
     client
         .query_one(
-            &format!("INSERT INTO drawing (owner, market, timeframe, chart, kind, points, style, label) VALUES ($1, $2, $3, $8, $4, $5, $6, $7) RETURNING {COLUMNS}"),
-            &[&owner, &market, &timeframe, &input.kind, &points, &style, &input.label, &chart],
+            &format!("INSERT INTO drawing (owner, market, timeframe, chart, kind, points, style, label, basis_day, base) VALUES ($1, $2, $3, $8, $4, $5, $6, $7, $9, $10) RETURNING {COLUMNS}"),
+            &[&owner, &market, &timeframe, &input.kind, &points, &style, &input.label, &chart, &put.map(|p| p.basis), &put.and_then(splits::Put::base_json)],
         )
         .await
 }
@@ -213,9 +233,31 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Query(sco
     if held == 0 && !crate::limits::new_owner(&state, &headers) {
         return Err(ApiError(axum::http::StatusCode::TOO_MANY_REQUESTS, "too many new browser ids from this address; wait a while".into()));
     }
-    let row = insert(&client, &owner, &market, timeframe, chart, &input).await?;
-    let drawing = row_json(&row);
+    let actions = splits::of_market(&state, &market);
+    let mut input = input;
+    let terms = body.get("terms").and_then(Value::as_i64);
+    let mut put = None;
+    if let Some(a) = &actions {
+        knows(a, terms)?;
+        let mut prices: Vec<f64> = input.points.iter().map(|p| p.price).collect();
+        let mut style = Value::Object(std::mem::take(&mut input.style));
+        splits::caught_up(a, terms, &mut prices, Some(&mut style));
+        input.points.iter_mut().zip(&prices).for_each(|(p, price)| p.price = *price);
+        input.style = style.as_object().cloned().unwrap_or_default();
+        put = Some(splits::put_down(a, &prices, today()));
+    }
+    let row = insert(&client, &owner, &market, timeframe, chart, &input, put.as_ref()).await?;
+    let drawing = with_terms(row_json(&row), actions.as_ref());
     Ok((StatusCode::CREATED, Json(json!({ "drawing": drawing }))))
+}
+
+/// A page that does not say which day's bars its prices are on was opened before Stonky was updated: after a split
+/// nobody can tell what it means by them, and nothing is guessed.
+fn knows(a: &splits::Actions, terms: Option<i64>) -> ApiResult<()> {
+    if terms.is_none() && splits::may_be_stale(a, today()) {
+        return Err(ApiError(StatusCode::CONFLICT, "this page is of before an update, and the stock was split lately: reload the page, then draw".into()));
+    }
+    Ok(())
 }
 
 /// Move, relabel or restyle one drawing. Its kind and its market never change.
@@ -224,14 +266,13 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
     let b = body.as_object().ok_or_else(|| ApiError::bad_request("body must be a JSON object"))?;
     let client = state.pool.get().await?;
     // Someone else's drawing is not found, not forbidden: its existence is not theirs to learn.
-    let row = client.query_opt("SELECT kind, label FROM drawing WHERE id = $1 AND owner = $2", &[&id, &owner]).await?;
+    let row = client.query_opt("SELECT kind, label, market FROM drawing WHERE id = $1 AND owner = $2", &[&id, &owner]).await?;
     let row = row.ok_or_else(|| ApiError::not_found(format!("drawing {id} not found")))?;
     let kind: String = row.get(0);
 
-    let points = match b.get("points") {
+    let mut points = match b.get("points") {
         Some(value) => {
-            let points = parse_points(&kind, Some(value)).map_err(ApiError::bad_request)?;
-            Some(serde_json::to_value(points).expect("points serialise"))
+            Some(parse_points(&kind, Some(value)).map_err(ApiError::bad_request)?)
         }
         None => None,
     };
@@ -246,7 +287,7 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
             Some(Some(text.to_string()))
         }
     };
-    let style = match b.get("style") {
+    let mut style = match b.get("style") {
         None => None,
         Some(value) if value.is_object() => parse_style(Some(value)).map_err(ApiError::bad_request)?.map(Value::Object),
         Some(_) => return Err(ApiError::bad_request("style must be an object")),
@@ -259,13 +300,41 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
     }
     let label = label.unwrap_or_else(|| row.get(1));
 
+    let market: String = row.get(2);
+    let actions = splits::of_market(&state, &market);
+    let priced = points.is_some() || style.as_ref().is_some_and(|s| s.get("legs").is_some());
+    let mut put = None;
+    if let Some(a) = actions.as_ref().filter(|_| priced) {
+        let terms = b.get("terms").and_then(Value::as_i64);
+        knows(a, terms)?;
+        // The row as its bars are, then what the page sends in the same terms, from which it starts afresh.
+        splits::drawings(&client, &owner, &market, Some(id), a, || state.indices.closes_of(&market)).await?;
+        let mut prices: Vec<f64> = points.iter().flatten().map(|p| p.price).collect();
+        splits::caught_up(a, terms, &mut prices, style.as_mut());
+        points.iter_mut().flatten().zip(&prices).for_each(|(p, price)| p.price = *price);
+        put = Some(splits::put_down(a, &prices, today()));
+    }
+    let points = points.map(|p| serde_json::to_value(p).expect("points serialise"));
+    // What was put down before, where a split carried it: kept, should it be asked for.
+    let mut history = None;
+    if put.is_some() {
+        let was = client.query_one("SELECT original, splits, basis_day, history FROM drawing WHERE id = $1", &[&id]).await?;
+        if let Some(original) = was.get::<_, Option<Value>>(0) {
+            history = Some(splits::remembered(was.get(3), json!({ "original": original, "splits": was.get::<_, Option<Value>>(1), "basis": was.get::<_, Option<i64>>(2) })));
+        }
+    }
     let row = client
         .query_one(
-            &format!("UPDATE drawing SET points = COALESCE($2::jsonb, points), label = $3, style = COALESCE($4::jsonb, style) WHERE id = $1 AND owner = $5 RETURNING {COLUMNS}"),
-            &[&id, &points, &label, &style, &owner],
+            &format!(
+                "UPDATE drawing SET points = COALESCE($2::jsonb, points), label = $3, style = COALESCE($4::jsonb, style),
+                        basis_day = COALESCE($6, basis_day), splits = CASE WHEN $6 IS NULL THEN splits END, original = CASE WHEN $6 IS NULL THEN original END,
+                        base = CASE WHEN $6 IS NULL THEN base ELSE $7::jsonb END, history = COALESCE($8::jsonb, history)
+                 WHERE id = $1 AND owner = $5 RETURNING {COLUMNS}"
+            ),
+            &[&id, &points, &label, &style, &owner, &put.as_ref().map(|p| p.basis), &put.as_ref().and_then(|p| p.base_json()), &history],
         )
         .await?;
-    let drawing = row_json(&row);
+    let drawing = with_terms(row_json(&row), actions.as_ref());
     Ok(Json(json!({ "drawing": drawing })))
 }
 
