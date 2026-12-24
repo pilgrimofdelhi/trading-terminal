@@ -178,7 +178,8 @@ The file format is described in [format.md](format.md).
 | `PATCH /api/training/positions/{symbol}` · `POST /api/training/positions/{symbol}/close` · `POST /api/training/positions/{symbol}/reverse` · `PUT /api/training/leverage/{symbol}` · `POST /api/training/reset` | a position's take profit and stop loss; closed at the market, all or part; turned the other way at the market, as much against it, with no take profit or stop loss; a coin's leverage while it has no position or order; a new run at 100,000 |
 | `GET /api/history` | archived markets and what each base covers |
 | `GET POST DELETE /api/drawings?market=&timeframe=` | list, create, clear — every timeframe of the market; `timeframe` records where it was drawn |
-| `PATCH DELETE /api/drawings/{id}` | move, relabel or restyle one drawing; remove it |
+| `PATCH DELETE /api/drawings/{id}` | move, relabel or restyle one drawing; remove it. `terms` (as listed) says which day's bars an Indian stock's prices are on |
+| `GET /api/nse/calendar` | the days NSE is shut, and those with hours of their own |
 | `GET /api/liquidations/{ticker}/live` | every exchange's liquidations of a followed ticker as they happen, as server-sent events |
 | `GET /api/flow?coin=` · `GET /api/flow/minutes?market=` · `PUT /api/flow/{market}` | one coin's flow on every market it is followed on, the coins followed, and this reader's crossings; the minutes a chart marks; the threshold and whether to be told |
 | `PUT /api/flow/coins/{coin}` · `DELETE /api/flow/coins/{coin}` | a signed-in reader's: follow a coin's flow for the next day, week (`?for=week`) or until stopped (`?for=always`), seven at most; or take it off their list |
@@ -550,6 +551,14 @@ is shown there per market, and any market or all of them can be deleted. A
 chart folds the minutes as it folds the server's, and a bar no recording reached
 is its thin candle alone.
 
+An Indian stock's drawings and price alerts are carried over a split, a bonus or a
+consolidation (`splits.rs`; not rights or demergers). A row keeps the day its
+prices were put down in; reading it scales it by what went ex since, worked out
+from the prices as put down each time, so it is done once and undone if the
+exchange takes the action back. Drawings go with the bars, once those are built
+with the action; alerts from the ex-date's first minute, by what NSE's files list
+ahead, and a page's trigger is weighed again by the server before anyone is told.
+
 Price alerts are rows per browser id, like drawings (`/api/alerts`); the
 browser watches the prices, each alert market's daily candle stream, and fires
 them — Crossing, Crossing Up or Down, Greater or Less Than — with a sound, a
@@ -676,6 +685,26 @@ restored, the engine makes its program and buffers again and draws
 (`Gl::restore`); a context not back within three seconds says so in the status
 line. `__tradoorSend({ t: 'loseGpu', id: 'chart-1', ms: 1500 })` in a
 development console loses one and gives it back.
+
+An engine that dies is started again (`engine/restart.ts`): the WebAssembly
+trapping (`crashed`), or some twenty seconds without an answer while the page is
+looked at — a worker the browser killed says nothing. The page keeps the last of
+each setting it sent (`engine/journal.ts`); the new worker is told them all on new
+canvases, at the view last scrolled to, and once the bars are in the presses of
+a drawing under way. Three times in five minutes, then the page says so. An error
+the worker did not catch is a toast and no more.
+
+A chart is drawn at whole device pixels: its box as the browser rounds it
+(`engine/size.ts`), told again when the pixel ratio alone changes. A stroke is as
+many pixels thick wherever it falls (`Frame::across`), and a candle's body odd or
+even as its wick is.
+
+The bars to come stand on the market's calendar (`tradoor_core::Calendar`,
+`crates/render/src/chart/slots.rs`): nights, weekends, holidays and special
+sessions have no slot, NSE's from `GET /api/nse/calendar` (`sessions.json`
+included). A time goes to its place on the axis and back through one pair of
+functions, the forming bar among the bars, so a drawing's end ahead of the
+newest bar stays where it is as the bars come.
 
 The worker is built as one file, its lazy imports inlined (`vite.config.ts`).
 A chunk split off it imports back from the worker's own file, and Safari runs

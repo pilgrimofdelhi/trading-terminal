@@ -116,6 +116,8 @@
  *   words, Stop; done, the answer first and the tables folded, each unfolded and read against the run's own figures; the
  *   file saved; a run the server had already done opened at once; a failure said (--plans-shot DIR).
  *
+ * - Split alerts: an Indian stock's price alerts on a split's ex-date, in a page open since the day before: the first price
+ *   of the new shares fires nothing, the alert says what it was set at, a true cross of the carried level is told.
  * - Exit test: Holdings → Analytics → Exit test: asked for only when opened, his rules' figures against the mock's own
  *   positions, both readings, a rule's positions, the verdicts in words; the weekly RSI table over each span, an episode
  *   opened on a weekly chart; the ways to build a position on both sets of days, how long uptrends last by both of its
@@ -5341,11 +5343,77 @@ async function realisedGains(browser) {
   await bare.context.close();
 }
 
+/**
+ * An Indian stock's price alerts on a split's ex-date, in a page open since the day before: the day's first price, a fifth
+ * of the last, fires nothing; the server's no is taken; a true cross is told once the server has it; and the alert says what it was set at.
+ */
+async function splitAlerts(browser) {
+  const DAY = 86_400_000;
+  const today = Math.floor((Date.now() + 19_800_000) / DAY);
+  const market = `index:${MOCK_STOCK.slice(6)}`;
+  const base = { market, message: null, active: true, createdAt: Date.now() - 9 * DAY, triggeredAt: null, triggerPrice: null, style: {}, repeat: false, armed: true };
+  const over = { splits: [{ day: today, factor: 0.2, words: '1:5 split' }], terms: today };
+  const server = { price: 1_350, split: false, says: 'no', hits: [] };
+  // The list this page holds is of before the split until it has asked: the worst case.
+  const alerts = (carried = server.split) => [
+    { ...base, id: 1, condition: 'crossing_down', ...(carried ? { price: 260, startPrice: 270, setAt: 1_300, ...over } : { price: 1_300, startPrice: 1_350 }) },
+    { ...base, id: 2, condition: 'less', ...(carried ? { price: 250, startPrice: 270, setAt: 1_250, ...over } : { price: 1_250, startPrice: 1_350 }) },
+  ];
+  const { context, page, errors } = await open(
+    browser,
+    { type: 'alerts' },
+    async (path, body) => {
+      const id = Number(/^\/api\/alerts\/(\d+)$/.exec(path)?.[1]);
+      if (!id || !body.triggered) return null;
+      server.hits.push({ id, ...body.triggered });
+      const alert = alerts()[id - 1];
+      const t = body.triggered;
+      return { body: server.says === 'no' ? { alert, log: null } : { alert: { ...alert, active: false, triggeredAt: Date.now(), triggerPrice: t.value }, log: { id: 1, alertId: id, market, condition: alert.condition, price: alert.price, message: null, time: Date.now(), value: t.value, startPrice: alert.startPrice } } };
+    },
+    undefined,
+    async (c) => {
+      await c.route('**/api/alerts', (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ alerts: alerts(server.hits.length > 0), log: [], account: true }) }) : route.fallback()));
+      await c.route('**/api/index/latest?**', (route) => {
+        const symbols = new URL(route.request().url()).searchParams.get('symbols').split(',');
+        const p = server.price;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Object.fromEntries(symbols.map((x) => [x, [[(today - (server.split ? 0 : 1)) * DAY, p, p, p, p, 1_000]]]))) });
+      });
+    },
+  );
+  const told = () => page.locator('.toasts', { hasText: /Crossing Down|Less Than/ }).count();
+  const next = async (price) => {
+    server.price = price;
+    const asked = page.waitForRequest((r) => r.url().includes('/api/index/latest'), { timeout: 40_000 });
+    await asked;
+    await page.waitForTimeout(700);
+  };
+  await page.waitForSelector('.al-row', { timeout: 10_000 });
+  await next(1_350);
+  // The ex-date: the price is of the new shares, the list still of the old ones. The page would fire; the server knows better.
+  server.split = true;
+  await next(268);
+  check('split alerts: a level of before the split is asked about, and nobody is told', server.hits.length > 0 && server.hits.every((h) => h.level > 1_000) && (await told()) === 0, JSON.stringify(server.hits));
+  // Its answer brought the levels carried over.
+  const row = await page.locator('.al-row', { hasText: 'Crossing Down' }).innerText();
+  check('split alerts: the alert says what it was set at and why', /260/.test(row) && /Adjusted for 1:5 split on \d+ \w+ \d{4}: set at 1,300\.00/.test(row), row.replaceAll('\n', ' '));
+  const before = server.hits.length;
+  await next(264);
+  check('split alerts: nothing fires over the new levels', server.hits.length === before && (await told()) === 0, JSON.stringify(server.hits.slice(before)));
+  server.says = 'yes';
+  await page.waitForTimeout(10_000);
+  await next(259);
+  const last = server.hits.at(-1);
+  check('split alerts: a true cross of the new level is told', server.hits.length === before + 1 && last.id === 1 && last.level === 260 && last.from === 264 && (await told()) === 1, JSON.stringify(server.hits.slice(before)));
+  check('split alerts: no page errors', errors.length === 0, errors.join(' | '));
+  if (args.includes('--split-shot')) await page.screenshot({ path: args[args.indexOf('--split-shot') + 1] });
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
