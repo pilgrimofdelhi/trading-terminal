@@ -44,7 +44,7 @@ Deno.test('what was sold of a position still open is a trade so far, the shares 
   const r = roundsOf([t('2026-01-05', 'B', 100, 10), t('2026-01-06', 'B', 100, 12), t('2026-02-02', 'S', 150, 15)], null);
   eq(r.closed.map((x) => [x.cost, x.got, x.net, x.entry, x.exit, x.days, x.partial]), [[1600, 2250, 650, '2026-01-05', '2026-02-02', 28, { sold: 150, of: 200 }]]);
   eq([r.unknown.length, figuresOf(r.closed).partial], [0, 1]);
-  eq(r.open, [{ key: KEY, symbol: 'AAA', entry: '2026-01-05', qty: 50, cost: 600, booked: 650, added: '2026-01-06', nifty: null, doubt: null, parked: false }]);
+  eq(r.open, [{ key: KEY, symbol: 'AAA', entry: '2026-01-05', qty: 50, cost: 600, booked: 650, added: '2026-01-06', nifty: null, doubt: null, parked: false, lots: [{ date: '2026-01-06', qty: 50, price: 12 }] }]);
 });
 
 Deno.test('80% sold, then the rest: a part, then one full trade in its place', () => {

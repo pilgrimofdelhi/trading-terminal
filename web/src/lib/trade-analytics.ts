@@ -93,6 +93,8 @@ export interface OpenRound {
   /** The price moved by more or less than the stock did, as for a trade: what it is worth says too little. */
   doubt: Doubt | null;
   parked: boolean;
+  /** The buys still held, the first first, in today's shares. */
+  lots: { date: string; qty: number; price: number }[];
 }
 
 export interface Unknown {
@@ -243,7 +245,7 @@ export function roundsOf(trades: readonly Trade[], context: Context | null): Rou
     const left = qty();
     const costLeft = lots.reduce((a, l) => a + l.qty * l.price, 0);
     const last = here?.last?.[0] ?? '';
-    open.push({ key, symbol, entry, qty: left, cost: costLeft, booked: sold.got - sold.cost, added, nifty: percent(lots.reduce((a, l) => a + l.qty * l.price * (!last ? Number.NaN : l.date < last ? market(l.date, last) : 1), 0), costLeft), doubt, parked: isParked(key, symbol) });
+    open.push({ key, symbol, entry, qty: left, cost: costLeft, booked: sold.got - sold.cost, added, nifty: percent(lots.reduce((a, l) => a + l.qty * l.price * (!last ? Number.NaN : l.date < last ? market(l.date, last) : 1), 0), costLeft), doubt, parked: isParked(key, symbol), lots });
     if (sold.exit)
       add({ kind: 'delivery', entry, exit: sold.exit, ended: sold.ended, cost: sold.cost, got: sold.got, qty: sold.qty, charges: sellCharges + (cost > 0 ? buyCharges * (sold.cost / cost) : 0), split: sold.split, doubt: sold.doubt ?? deep(sold.cost, sold.got), partial: { sold: sold.qty, of: sold.qty + left }, added, nifty: percent(sold.market, sold.cost) });
   }

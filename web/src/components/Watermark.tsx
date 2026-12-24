@@ -1,6 +1,6 @@
 /**
  * A faint mark behind a chart: its exchange's logo and symbol, the timeframe
- * and exchange, and a line of the reader's own (Settings → General). Its own
+ * and exchange, and a line of the reader's own (Chart settings → Labels). Its own
  * chunk, loaded the first time a watermark is turned on.
  */
 import { Show } from 'solid-js';

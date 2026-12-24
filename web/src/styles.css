@@ -522,7 +522,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 /* TPO settings: tabs down the side, a name and its control a row. */
 .dialog.tpo-dialog { max-width: 600px; height: min(520px, 86vh); }
 /* A chart's own settings (ChartSettings): the tabs down the side, each one's rows beside them; along the top on a phone. */
-.dialog.cs-dialog { max-width: 640px; height: min(560px, 88vh); }
+.dialog.cs-dialog { max-width: 680px; height: min(600px, 88vh); }
 .cs-dialog .set { grid-template-columns: 130px minmax(0, 1fr); }
 .cs-body { gap: 4px; padding: 10px 16px 14px; }
 .cs-body .set-sub { margin: 8px 0 2px; }
@@ -536,7 +536,29 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .cs-body input[type='color']:disabled { opacity: .4; cursor: default; }
 .cs-body input.box.num { width: 64px; }
 .cs-body .seg-mini button { padding: 4px 8px; font-size: .6875rem; }
-/* Chart settings → Trades: the tradebooks kept, a chip a year, a line a file read. */
+/* Show: two columns of switches, each with the gear to its details. A group: its switch is its heading, its rows dimmed while it is off. */
+.cs-tab { display: flex; flex-direction: column; gap: 4px; }
+.cs-tab[hidden] { display: none; }
+.cs-shows { columns: 2; column-gap: 26px; }
+.cs-shows section { break-inside: avoid; padding-bottom: 8px; }
+.cs-show { display: flex; align-items: center; gap: 6px; min-height: 27px; }
+.cs-show .iconbtn { color: var(--muted); }
+.cs-show .iconbtn:hover { color: var(--text); }
+.cs-show .dim { font-size: .625rem; }
+.cs-note { margin: 4px 0 0; line-height: 1.5; }
+.cs-group { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
+.cs-tab .trs > .cs-group:first-child, .cs-tab > .cs-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.cs-group-head { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--text); font-weight: 600; cursor: pointer; }
+.cs-group fieldset { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; padding: 0 0 0 21px; border: 0; }
+.cs-group fieldset:disabled { opacity: .45; }
+.cs-group fieldset:disabled input, .cs-group fieldset:disabled select, .cs-group fieldset:disabled button { cursor: default; }
+.cs-found { background: color-mix(in oklab, var(--primary) 12%, transparent); outline: 1px solid var(--border); outline-offset: 3px; }
+.cs-find { flex: 0 1 190px; margin-left: auto; font-size: .6875rem; }
+.cs-finds { margin: 0; padding: 0; list-style: none; }
+.cs-finds button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 7px 8px; color: var(--text); text-align: left; }
+.cs-finds button:is(:hover, :focus-visible) { background: var(--surface-3); }
+.cs-scope { flex: 1 1 130px; color: var(--muted); font-size: .6875rem; }
+/* Chart settings → My trades: the tradebooks kept, a chip a year, a line a file read. */
 .trs { display: flex; flex-direction: column; gap: 4px; border-radius: 4px; }
 .trs.over { outline: 1px dashed var(--primary); outline-offset: 6px; }
 .trs-kept { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 30px; }
@@ -550,7 +572,6 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .trs-note { margin: 4px 0 0; line-height: 1.5; }
 .cs-themes { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); margin: 6px 0 0; }
 .cs-themes .theme-preview { height: 40px; }
-.cs-dialog > footer .spacer { flex: 1; }
 .tpo-dialog .set { grid-template-columns: 140px minmax(0, 1fr); }
 .tpo-body { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; padding: 12px 16px; font-size: .6875rem; }
 .tpo-row { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--muted); }
@@ -576,6 +597,11 @@ input.box:focus { border-color: var(--primary); outline: 0; }
   .cs-dialog .set-nav button { flex: none; padding: 10px; }
   .cs-dialog .set-nav button.on { box-shadow: inset 0 -2px 0 var(--primary); }
   .cs-row { flex-wrap: wrap; }
+  .cs-shows { columns: 1; }
+  .cs-show { min-height: 36px; }
+  .cs-find { font-size: 1rem; }
+  .cs-foot { flex-wrap: wrap; }
+  .cs-foot .cs-scope { flex-basis: 100%; }
   .cs-row .label { flex-basis: 100%; }
   .cs-body input.box, .cs-body select.box { font-size: 1rem; }
   .cs-body .seg-mini button { min-height: 32px; }
@@ -1039,7 +1065,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-span b { font-weight: 600; color: var(--text); }
 .hd-alloc { display: flex; height: 5px; margin: 0; background: var(--surface-2); }
 .hd-alloc span { height: 100%; min-width: 1px; }
-.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 68px 66px 14ch minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 72px 86px 14ch minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
 .hd-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
 .hd-head > :nth-child(n+2):not(.sc-note-h) { text-align: right; }
 .hd-row { cursor: pointer; color: var(--muted); }
@@ -1062,7 +1088,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-trend.up { color: var(--bull); }
 .hd-trend.weak { color: var(--bear); }
 .hd-trend.flat, .hd-trend.unknown { color: var(--dim); }
-@container (max-width: 680px) { .hd-head, .hd-row { grid-template-columns: minmax(90px, 1fr) 50px 58px 54px 54px 30px 52px 64px; } .hd-head > :nth-child(n+9), .hd-row > :nth-child(n+9) { display: none; } }
+@container (max-width: 740px) { .hd-head, .hd-row { grid-template-columns: minmax(90px, 1fr) 50px 58px 54px 54px 30px 52px 64px; } .hd-head > :nth-child(n+9), .hd-row > :nth-child(n+9) { display: none; } }
 /* Account (Dhan): the owner's broker account, read-only. Tables scroll sideways on a narrow panel rather than squeeze. */
 .acct { container-type: inline-size; }
 .acct-bar { gap: 6px; padding: 0 8px; }
@@ -1146,6 +1172,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
   .gn-lot > :nth-child(6) { grid-area: gain; }
 }
 .gn-about { white-space: normal; }
+.hd-own i { margin-left: 3px; padding: 0 3px; color: var(--muted); font-size: .5625rem; font-style: normal; background: var(--surface-3); border-radius: 6px; }
 .gn-tog { width: 16px; margin-right: 2px; padding: 0; color: var(--muted); font: inherit; background: none; border: 0; cursor: pointer; }
 .gn-tog:hover { color: var(--text); }
 .gn-part { background: var(--surface-2); }

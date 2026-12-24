@@ -284,6 +284,12 @@ export const [liveShapes, setLiveShapes] = createSignal<Record<string, ShownTrad
 /** Paper orders, positions and the open order ticket's lines over a stock's charts, by market (trade/paper-lines). */
 export const [paperShapes, setPaperShapes] = createSignal<Record<string, ShownTrades['parts']>>({});
 
+/** A chart's settings, open at one tab: `null`, shut. */
+export const [chartSettings, openChartSettings] = createSignal<{ panelId: string; tab?: import('../lib/chart-options').Tab } | null>(null, { equals: false });
+
+/** A picture of the charts is being taken: what is not for pictures is sent to them without (lib/my-position), and back at once. */
+export const [picturing, setPicturing] = createSignal(false);
+
 /** The panel whose tab is being dragged, while it is. */
 export const [dragging, setDragging] = createSignal<string | null>(null);
 

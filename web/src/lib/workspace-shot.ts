@@ -1,3 +1,4 @@
+import { setPicturing } from '../app/ui';
 import { call } from '../engine/client';
 import { errorText } from './api';
 import { heatShots } from './heat-shots';
@@ -76,6 +77,8 @@ async function drawWorkspace(): Promise<Shot> {
 
   // Each chart seen, drawn again by its engine at the picture's size; its heatmap as it stands.
   const charts = new Map<string, Promise<string[]>>();
+  // Asked for in the order sent: each chart is drawn without what is not for pictures, and has it back at once.
+  setPicturing(true);
   for (const box of root.querySelectorAll<HTMLElement>('.canvasbox[data-slot]')) {
     const b = box.getBoundingClientRect();
     if (!(b.width > 0 && b.height > 0) || box.getClientRects().length === 0) continue;
@@ -86,6 +89,7 @@ async function drawWorkspace(): Promise<Shot> {
       call('capture', { id: slot, wide: Math.round(b.width * scale), mark: false }).then((s) => s.picture),
     ]).then((pictures) => Promise.all(pictures.filter((p) => p !== null).map(dataUrl))));
   }
+  setPicturing(false);
   const pictures = new Map<string, string[]>();
   for (const [slot, p] of charts) pictures.set(slot, await p);
 

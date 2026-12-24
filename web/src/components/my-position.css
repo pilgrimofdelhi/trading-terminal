@@ -1,0 +1,26 @@
+/* My position on a chart (components/MyPosition): loaded with its chunk. */
+.mypos { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; margin: 3px 0 2px 3px; pointer-events: auto; font-size: .6875rem; }
+/* Beside an Indian stock's info box, not under it. */
+.canvasbox:has(.stock-info) .mypos { max-width: max(190px, calc(100cqw - 420px)); }
+.mypos-say { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; padding: 1px 5px; color: var(--text); background: var(--surface-2); border-left: 2px solid var(--info); border-radius: 2px; }
+.mypos-say b { font-weight: 600; }
+.mypos .dim { color: var(--muted); }
+.mypos-flag { padding: 0 4px; color: var(--bg); font-size: .625rem; font-style: normal; font-weight: 700; background: var(--warn); border-radius: 2px; }
+.mypos-b { display: inline-flex; align-items: center; gap: 5px; padding: 1px 6px; color: var(--text); font: inherit; background: var(--surface-2); border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
+.mypos-b:hover, .mypos-b.on { border-color: var(--muted); background: var(--surface-3); }
+.mypos-b:disabled { opacity: .45; cursor: default; }
+.mypos-b.primary { color: var(--bg); background: var(--text); border-color: var(--text); }
+.mypos-box { position: absolute; top: calc(100% + 4px); left: 0; z-index: 8; display: flex; flex-direction: column; gap: 8px; width: min(310px, 86vw); padding: 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 8px 28px var(--shade, #000a); }
+.mypos-box p { margin: 0; line-height: 1.5; }
+.mypos-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
+.mypos-row label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
+.mypos-row input { width: 100%; }
+.mypos-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.mypos-note { color: var(--muted); font-size: .625rem; }
+.mypos-go { display: flex; gap: 6px; }
+.mypos-by { display: inline-flex; gap: 8px; }
+.mypos-by button { padding: 0; color: var(--muted); font: inherit; background: none; border: 0; border-bottom: 1px solid transparent; cursor: pointer; }
+.mypos-by button.on { color: var(--text); border-bottom-color: var(--text); }
+.mypos-after { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
+.mypos-after dt { color: var(--muted); }
+.mypos-after dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }

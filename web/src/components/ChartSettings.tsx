@@ -1,14 +1,15 @@
 /**
- * One chart's settings, in tabs, as TradingView has them: the candles or line
- * (Symbol), what the legend writes (Status line), the price scale (Scales),
- * the background, grid, crosshair and text (Canvas), the reader's own buys and
- * sells on the candles (Trades), and a whole theme
- * (Theme). Opened from the gear by the A and L buttons, or a right-click on the
- * chart. Every change applies at once and is this chart's alone, kept with the
- * panel over the workspace's theme (`chartTheme`); "Apply to all charts" makes
- * it the workspace's, "Reset" lets the chart follow the workspace again.
+ * One chart's settings, each in one place (lib/chart-options says which tab):
+ * Show has a switch for everything that can be on the chart, each with a gear
+ * to its details; Candles, Labels, Scales, My trades, Events and Look have the
+ * details, a group's dimmed while its switch, beside it, is off. Opened from
+ * the gear by the A and L buttons, a right-click on the chart, or a link to one
+ * tab (app/ui openChartSettings). Every change applies at once and is this
+ * chart's alone, kept with the panel over the workspace's theme (`chartTheme`)
+ * or in its own fields; the footer says so, on every tab, and has the button
+ * that gives it to every chart and the two that take it back.
  */
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import { createEffect, createSignal, For, type JSX, on as when, onMount, Show } from 'solid-js';
 import { Dialog } from './Dialog';
 import { ColorField } from './ColorField';
 import { ThemePreview } from './ThemePreview';
@@ -17,26 +18,22 @@ import { SCALE_MODES, scaleMode, scaleModePatch } from './ScaleMenu';
 import { contrastLib } from '../lib/contrast-lazy';
 import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VOLUME_REFS, VOLUME_SPACING, VOLUME_WINDOWS, WATERMARK } from '../lib/theme';
 import { THEME_KEYS, THEMES, themeDefault, type ThemePreset } from '../lib/themes';
-import { TRADE_DEFAULTS } from '../lib/trade-marks';
-import { tl } from '../lib/i18n';
+import { TRADES } from '../lib/trade-marks';
+import { DEFAULTS, fieldsOf, find, keysOf, type Tab, TABS } from '../lib/chart-options';
+import { Icon } from '../lib/icons';
+import { stockExchange } from '../lib/markets';
+import { MINE } from '../lib/my-position';
+import { INFO_BOX, splitList, withLayer } from '../lib/study-style';
+import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
+import { tl, tlf } from '../lib/i18n';
 import type { ChartPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel, update } from '../workspace/store';
-
-const TABS = ['Symbol', 'Status line', 'Scales', 'Canvas', 'Trades', 'Theme'] as const;
 
 /** The keys a theme sets on a chart: its colours and switches, not the page's. */
 const CHART_KEYS = THEME_KEYS.filter((k) => !k.startsWith('ui.'));
 
 /** Worked out from the candles and background (App does the same for the workspace's): kept with a chart's own look, never moved to the workspace's. */
 const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
-
-/** Values where neither the chart nor the workspace sets one. */
-const DEFAULTS: Record<string, string> = {
-  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.size]: '100', [VOLUME_CANDLES.exag]: '100', [VOLUME_CANDLES.overlap]: '0', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
-  marginTop: '20', marginBottom: '10', rightBars: '2', separatorOff: '0', [FONT_PX.name]: FONT_PX.value, [WATERMARK.on]: '0',
-  ...TRADE_DEFAULTS,
-  [LEGEND.bar]: '1', [LEGEND.inputs]: '1', [LEGEND.values]: '1',
-};
 
 const LINE_SOURCES = [
   { value: '0', label: 'Close' },
@@ -63,8 +60,27 @@ const GRID_AXES = [
   { value: '2', label: 'Vertical' },
 ];
 
-export default function ChartSettings(props: { panel: ChartPanelState; auto: boolean; autoScale(): void; onClose(): void }) {
-  const [tab, setTab] = createSignal(0);
+/** The panel's fields "Apply to all charts" gives with the look: what is on a chart and where, not how its prices are read. */
+const SHARED = ['buySell', 'infoShut', 'axisLeft'] as const;
+
+export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab; auto: boolean; autoScale(): void; infoBox(): void; onClose(): void }) {
+  const [tab, setTab] = createSignal<Tab>(props.tab ?? 'show');
+  const [text, setText] = createSignal('');
+  let body!: HTMLDivElement;
+  let nav!: HTMLElement;
+  /** To a tab, and one of its rows. */
+  const go = (to: Tab, row?: string) => {
+    setText('');
+    setTab(to);
+    body.scrollTop = 0;
+    const el = row && body.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'start' });
+    el.classList.add('cs-found');
+    setTimeout(() => el.classList.remove('cs-found'), 1_400);
+    (el.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), select:not(:disabled)') ?? nav.querySelector<HTMLElement>('.on'))?.focus({ preventScroll: true });
+  };
+  createEffect(when(() => props.tab, (t) => t && go(t), { defer: true }));
   const own = (): Record<string, string> => props.panel.chartTheme ?? {};
   /** The workspace's value, or the default. */
   const base = (k: string): string => doc.theme[k] ?? (k in DEFAULTS ? DEFAULTS[k]! : themeDefault(k) || (UI_THEME.find((t) => t.name === k)?.value ?? ''));
@@ -118,19 +134,33 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
   };
   /** This chart's look made the workspace's: every chart has it, none keeps that key of its own. */
   const applyAll = () => {
+    const shared = Object.fromEntries(SHARED.map((k) => [k, props.panel[k] || undefined]));
     const mine = Object.fromEntries(Object.entries(own()).filter(([k]) => !DERIVED.includes(k)));
     update((d) => {
       Object.assign(d.theme, mine);
       for (const p of Object.values(d.panels)) {
-        if (p.type !== 'chart' || !p.chartTheme) continue;
+        if (p.type !== 'chart') continue;
+        Object.assign(p, shared);
+        if (!p.chartTheme) continue;
         const left = Object.fromEntries(Object.entries(p.chartTheme).filter(([k]) => !(k in mine) && !DERIVED.includes(k)));
         p.chartTheme = Object.keys(left).length ? left : undefined;
       }
     });
   };
 
+  /** Whether a tab has anything this chart does not share with the workspace, or that a new chart would not have. */
+  const changed = (t: Tab) => keysOf(t).some((k) => k in own()) || Object.entries(fieldsOf(t)).some(([k, v]) => (props.panel[k as keyof ChartPanelState] || undefined) !== (v || undefined));
+  const reset = (tabs: readonly Tab[], all: boolean) => {
+    const keys = new Set(tabs.flatMap((t) => keysOf(t)));
+    pick(Object.assign({}, ...tabs.map(fieldsOf)));
+    save(all ? {} : Object.fromEntries(Object.entries(own()).filter(([k]) => !keys.has(k))));
+  };
+  const resetAll = () => {
+    if (confirm(tl('Every setting of this chart back to the workspace’s, its style, scale and colours too? Its indicators and drawings stay.'))) reset(TABS.map((t) => t.id), true);
+  };
+
   const Row = (p: { label: string; tip?: string; children: JSX.Element }) => (
-    <div class="set-row cs-row">
+    <div class="set-row cs-row" data-row={p.label}>
       <span class="label" data-tip={p.tip ? tl(p.tip) : undefined}>
         {tl(p.label)}
       </span>
@@ -142,6 +172,18 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
       <input type="checkbox" checked={on(p.k)} onChange={() => flip(p.k)} />
       <span>{tl(p.label)}</span>
     </label>
+  );
+  /** Rows under the switch they depend on, which stands beside their name; dimmed and out of reach while it is off. */
+  const Group = (p: { label: string; tip?: string; on: boolean; flip(): void; children: JSX.Element }) => (
+    <section class="cs-group" data-row={p.label}>
+      <label class="cs-group-head">
+        <input type="checkbox" checked={p.on} onChange={() => p.flip()} />
+        <span data-tip={p.tip ? tl(p.tip) : undefined}>{tl(p.label)}</span>
+      </label>
+      <fieldset disabled={!p.on} aria-label={tl(p.label)}>
+        {p.children}
+      </fieldset>
+    </section>
   );
   const Colour = (p: { k: string; label: string; fallback?: string; disabled?: boolean }) => (
     <ColorField alpha={false} title={tl(p.label)} disabled={p.disabled} value={(get(p.k) || p.fallback || '#000000').slice(0, 7)} onChange={(v) => set(p.k, v)} />
@@ -195,9 +237,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
     { value: 'line', label: 'Line' },
   ];
 
-  const SymbolTab = () => (
+  const Candles = () => (
     <>
-      <h3 class="set-sub">{tl('Bars')}</h3>
       <Row label="Style">
         <Seg label="Style" value={line() ? 'line' : volCandles() ? 'volcandles' : bars() ? 'bars' : 'candles'} options={STYLES} onPick={(v) => pick({ line: v === 'line', volCandles: v === 'volcandles' || undefined, bars: v === 'bars' || undefined, tpo: '', footprint: false })} />
       </Row>
@@ -293,51 +334,177 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
           <Check k={CANDLE_PARTS.previous} label="Previous close" />
         </Row>
       </Show>
-      <h3 class="set-sub">{tl('Last price')}</h3>
-      <Part k={CANDLE_PARTS.last} label="Line" up="lastUp" down="lastDown" fallback="1" />
     </>
   );
 
-  const StatusLine = () => (
+  // ---------------------------------------------------------------- the switches
+  const stock = () => stockExchange(marketOf(props.panel)) !== null;
+  const infoOn = () => !props.panel.infoShut && !splitList(props.panel.removed).includes(INFO_BOX);
+  const flipInfo = () => pick(infoOn() ? { infoShut: true } : { ...withLayer(props.panel, INFO_BOX), infoShut: undefined });
+  const flipRows = () => pick({ legendShut: !props.panel.legendShut });
+  const flipButtons = () => pick({ buySell: props.panel.buySell === true ? undefined : true });
+  /** One thing that can be on the chart: its switch, and the gear to its details (`row` on `tab`). */
+  interface Switch {
+    label: string;
+    tip: string;
+    on(): boolean;
+    flip(): void;
+    tab: Tab;
+    row: string;
+    /** Only where the market has it. */
+    stocks?: true;
+  }
+  const key = (k: string, label: string, tip: string, tab: Tab, row = label, more: Partial<Switch> = {}): Switch => ({ label, tip, on: () => on(k), flip: () => flip(k), tab, row, ...more });
+  const inverse = (k: string, label: string, tip: string, tab: Tab): Switch => ({ label, tip, on: () => !on(k), flip: () => flip(k), tab, row: label });
+  const priceLine = key('lastLine', 'Price line', 'The line across the chart at the last price', 'labels');
+  const priceTag = key('lastBadge', 'Price tag', 'The last price’s tag on the scale', 'labels');
+  const countdown = key('countdown', 'Countdown', 'The time left in the bar, under the last price', 'labels');
+  const barFigures = key(LEGEND.bar, 'Bar figures', 'Beside the symbol: the timeframe and exchange, then the bar’s open, high, low, close, change and volume', 'labels');
+  const rows: Switch = { label: 'Indicator rows', tip: 'A row for each indicator under the symbol, or all folded under its arrow. The eye on a row hides that one', on: () => !props.panel.legendShut, flip: flipRows, tab: 'labels', row: 'Indicator rows' };
+  const inputs = key(LEGEND.inputs, 'Indicator settings', 'The figures an indicator is set with, after its name: Stochastics 14 3 3', 'labels');
+  const values = key(LEGEND.values, 'Indicator values', 'Each indicator’s figures at the crosshair, or at the last bar', 'labels');
+  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, at the chart’s right', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box', stocks: true };
+  const watermark = key(WATERMARK.on, 'Watermark', 'The market, its exchange and timeframe, faint behind the bars', 'labels');
+  const buttons: Switch = { label: 'Buy/sell buttons', tip: 'On an NSE stock’s chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it', on: () => props.panel.buySell === true, flip: flipButtons, tab: 'trades', row: 'Buy/sell buttons', stocks: true };
+  const events = key('events', 'Event marks', 'The small marks at the foot of a stock’s chart, each on its day', 'events', 'Event marks', { stocks: true });
+  const kinds = [
+    key('evResults', 'Results', 'The day a company’s quarterly results came', 'events', 'Results', { stocks: true }),
+    key('evActions', 'Dividends and splits', 'Dividends, bonus issues, splits and rights', 'events', 'Dividends and splits', { stocks: true }),
+    key('evNews', 'Announcements', 'Orders won and board meetings, as filed', 'events', 'Announcements', { stocks: true }),
+    key('evDeals', 'Bulk and block deals', 'Large trades the exchange publishes, with who bought and sold', 'events', 'Bulk and block deals', { stocks: true }),
+  ];
+  const grid = key('grid', 'Grid', 'Faint lines at the scales’ labels', 'look');
+  const separators = inverse('separatorOff', 'Pane separators', 'The line between the price pane and each pane under it', 'look');
+  const crosshair = inverse('crossOff', 'Crosshair', 'The two lines through the pointer. Off, the scales still show its price and time', 'look');
+  const GROUPS: [string, Switch[]][] = [
+    ['Price', [priceLine, priceTag, countdown]],
+    ['Labels', [barFigures, rows, inputs, values, infoBox, watermark]],
+    ['My trades', [
+      key(TRADES.on, 'Buy and sell labels', 'B and S on the candles you bought and sold on', 'trades', 'Buy and sell labels', { stocks: true }),
+      key(TRADES.paper, 'Paper trades', 'Your paper trades among the buy and sell labels, outlined only', 'trades', 'Which', { stocks: true }),
+      key(MINE.on, 'My position', 'Of a stock you hold: your average, the stop you plan and what adding would do', 'trades', 'My position', { stocks: true }),
+      buttons,
+    ]],
+    ['Events', [events, ...kinds]],
+    ['Canvas', [grid, crosshair, separators]],
+  ];
+  /** A switch that only works under another: paper trades with the labels off, a kind of event with the marks off. */
+  const under = (w: Switch) => (w.label === 'Paper trades' && !on(TRADES.on) ? 'Buy and sell labels' : kinds.includes(w) && !on('events') ? 'Event marks' : w === countdown && !on('lastBadge') ? 'Price tag' : null);
+  const TheSwitch = (p: { s: Switch }) => (
+    <label class="set-check" data-tip={tl(p.s.tip)}>
+      <input type="checkbox" checked={p.s.on()} disabled={under(p.s) !== null} onChange={() => p.s.flip()} />
+      <span>{tl(p.s.label)}</span>
+    </label>
+  );
+  /** The same switch on its own tab, where it has no details but itself. */
+  const Lone = (p: { s: Switch; say: string }) => (
+    <Row label={p.s.label} tip={p.s.tip}>
+      <label class="set-check">
+        <input type="checkbox" checked={p.s.on()} disabled={under(p.s) !== null} onChange={() => p.s.flip()} />
+        <span>{tl(p.say)}</span>
+      </label>
+    </Row>
+  );
+
+  const ShowTab = () => (
+    <div class="cs-shows">
+      <For each={GROUPS}>
+        {([name, list]) => (
+          <section>
+            <h3 class="set-sub">{tl(name)}</h3>
+            <For each={list}>
+              {(s) => (
+                <div class="cs-show" data-show={s.label}>
+                  <TheSwitch s={s} />
+                  <Show when={s.stocks && !stock()}>
+                    <span class="dim">{tl('NSE and BSE stocks')}</span>
+                  </Show>
+                  <span class="spacer" />
+                  <button class="iconbtn" data-tip={tl('More of it')} aria-label={tlf('{0}: more settings', tl(s.label))} onClick={() => go(s.tab, s.row)}>
+                    <Icon name="settings" size={12} />
+                  </button>
+                </div>
+              )}
+            </For>
+          </section>
+        )}
+      </For>
+      <p class="cs-note dim">{tl('An indicator is hidden by the eye on its row in the legend, drawings and paper orders by the eye in the drawing bar.')}</p>
+    </div>
+  );
+
+  const parts = () => (get(WATERMARK.parts) || WATERMARK_PARTS.map((p) => p.value).join(',')).split(',').filter(Boolean);
+  const setPart = (part: string, keep: boolean) => {
+    const next = WATERMARK_PARTS.map((p) => p.value).filter((p) => (p === part ? keep : parts().includes(p)));
+    set(WATERMARK.parts, next.length === WATERMARK_PARTS.length && !doc.theme[WATERMARK.parts] ? null : next.join(',') || 'none');
+  };
+  const Labels = () => (
     <>
       <h3 class="set-sub">{tl('Legend')}</h3>
-      <Row label="Bar" tip="Beside the symbol: the timeframe and exchange, then the bar's open, high, low, close, change and volume">
+      <Lone s={barFigures} say="Open, high, low, close, change and volume" />
+      <Lone s={rows} say="A row each" />
+      <Lone s={inputs} say="Name and settings" />
+      <Lone s={values} say="Figures beside the name" />
+      <h3 class="set-sub">{tl('Last price')}</h3>
+      <Row label="Price line" tip={priceLine.tip}>
         <label class="set-check">
-          <input type="checkbox" checked={get(LEGEND.bar) !== '0'} onChange={() => set(LEGEND.bar, get(LEGEND.bar) === '0' ? '1' : '0')} />
-          <span>{tl('OHLC, change and volume')}</span>
+          <input type="checkbox" checked={on('lastLine')} onChange={() => flip('lastLine')} />
         </label>
+        <Colour k="lastUp" label="Line: up" fallback={get('bull')} disabled={!on('lastLine')} />
+        <Colour k="lastDown" label="Line: down" fallback={get('bear')} disabled={!on('lastLine')} />
       </Row>
-      <Row label="Indicator settings" tip="The figures an indicator is set with, after its name: Stochastics 14 3 3">
-        <label class="set-check">
-          <input type="checkbox" checked={get(LEGEND.inputs) !== '0'} onChange={() => set(LEGEND.inputs, get(LEGEND.inputs) === '0' ? '1' : '0')} />
-          <span>{tl('Name and settings')}</span>
-        </label>
-      </Row>
-      <Row label="Indicator values" tip="Each indicator's figures at the crosshair, or at the last bar">
-        <label class="set-check">
-          <input type="checkbox" checked={get(LEGEND.values) !== '0'} onChange={() => set(LEGEND.values, get(LEGEND.values) === '0' ? '1' : '0')} />
-          <span>{tl('Figures beside the name')}</span>
-        </label>
-      </Row>
-      <Row label="Indicators" tip="The rows under the symbol, or folded under its arrow">
-        <label class="set-check">
-          <input type="checkbox" checked={!props.panel.legendShut} onChange={() => pick({ legendShut: !props.panel.legendShut })} />
-          <span>{tl('A row each')}</span>
-        </label>
-      </Row>
-      <h3 class="set-sub">{tl('Trading')}</h3>
-      <Row label="Buy/sell buttons" tip="On an NSE stock's chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it">
-        <label class="set-check">
-          <input type="checkbox" checked={props.panel.buySell === true} onChange={() => pick({ buySell: props.panel.buySell === true ? undefined : true })} />
-          <span>{tl('Show buy/sell buttons')}</span>
-        </label>
-      </Row>
+      <Lone s={priceTag} say="Price label on the scale" />
+      <Lone s={countdown} say="Time to bar close" />
+      <Group label="Info box" tip={infoBox.tip} on={infoOn()} flip={flipInfo}>
+        <Row label="Fields" tip="Which figures it has and in what order: one choice for every chart">
+          <button class="btn" disabled={!stock()} onClick={() => props.infoBox()}>
+            {tl('Choose its fields…')}
+          </button>
+          <span class="dim">{stock() ? tl('the same on every chart') : tl('on NSE and BSE stocks')}</span>
+        </Row>
+      </Group>
+      <Group label="Watermark" tip={watermark.tip} on={on(WATERMARK.on)} flip={() => flip(WATERMARK.on)}>
+        <Row label="It says" tip="The ticker alone, your text alone, or any of them together">
+          <For each={WATERMARK_PARTS}>
+            {(p) => (
+              <label class="set-check">
+                <input type="checkbox" checked={parts().includes(p.value)} onChange={(e) => setPart(p.value, e.currentTarget.checked)} />
+                <span>{tl(p.label)}</span>
+              </label>
+            )}
+          </For>
+        </Row>
+        <Row label="Your text" tip="A line under the timeframe: your name, a channel, a note. Up to 40 letters">
+          <input class="box wide" maxLength={40} aria-label={tl('Your text')} placeholder={tl('Optional')} value={get(WATERMARK.text)} onChange={(e) => set(WATERMARK.text, e.currentTarget.value.trim() || (doc.theme[WATERMARK.text] ? '' : null))} />
+        </Row>
+        <Row label="Position">
+          <select class="box" aria-label={tl('Position')} onChange={(e) => set(WATERMARK.at, e.currentTarget.value)}>
+            <For each={WATERMARK_PLACES}>{(p) => <option value={p.value} selected={get(WATERMARK.at) === p.value}>{tl(p.label)}</option>}</For>
+          </select>
+        </Row>
+        <Row label="Colour" tip="The page's text colour unless you pick one; how strongly it shows over the chart">
+          <Colour k={WATERMARK.color} label="Watermark colour" fallback="#dfe6e0" />
+          <input type="range" aria-label={tl('Watermark strength')} min={2} max={60} value={get(WATERMARK.alpha)} onInput={(e) => set(WATERMARK.alpha, e.currentTarget.value)} />
+          <span class="num dim">{get(WATERMARK.alpha)}%</span>
+        </Row>
+      </Group>
+    </>
+  );
+
+  const Events = () => (
+    <>
+      <Show when={!stock()}>
+        <p class="cs-note dim">{tl('Event marks are drawn on NSE and BSE stocks’ charts.')}</p>
+      </Show>
+      <Group label="Event marks" tip={events.tip} on={on('events')} flip={() => flip('events')}>
+        <For each={kinds}>{(k) => <Lone s={k} say="Shown" />}</For>
+      </Group>
+      <p class="cs-note dim">{tl('Point at a mark to read it. A bar with several has them stacked.')}</p>
     </>
   );
 
   const Scales = () => (
     <>
-      <h3 class="set-sub">{tl('Price scale')}</h3>
       <Row label="Mode" tip="Regular; logarithmic, where equal percentage moves take equal space; or in percent from the first bar in view">
         <Seg label="Mode" value={scaleMode(props.panel)} options={SCALE_MODES} onPick={(v) => pick(scaleModePatch(v as (typeof SCALE_MODES)[number]['value']))} />
       </Row>
@@ -353,19 +520,13 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
           <span>{tl('Upside down')}</span>
         </label>
       </Row>
-      <Row label="Placement">
-        <Seg label="Placement" value={props.panel.axisLeft ? 'left' : 'right'} options={[{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }]} onPick={(v) => pick({ axisLeft: v === 'left' || undefined })} />
+      <Row label="Side" tip="Which edge of the chart the prices stand at">
+        <Seg label="Side" value={props.panel.axisLeft ? 'left' : 'right'} options={[{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }]} onPick={(v) => pick({ axisLeft: v === 'left' || undefined })} />
       </Row>
-      <Row label="Labels" tip="How close together the price labels stand: round steps either way">
-        <Seg label="Labels" value={get('tickGap')} options={DENSITIES} onPick={(v) => set('tickGap', v)} />
+      <Row label="Price labels" tip="How close together the price labels stand: round steps either way">
+        <Seg label="Price labels" value={get('tickGap')} options={DENSITIES} onPick={(v) => set('tickGap', v)} />
       </Row>
-      <Row label="Last price" tip="The last price's tag on the scale">
-        <Check k="lastBadge" label="Price label" />
-      </Row>
-      <Row label="Countdown" tip="The time left in the bar, under the last price">
-        <Check k="countdown" label="Time to bar close" />
-      </Row>
-      <h3 class="set-sub">{tl('Margins')}</h3>
+      <h3 class="set-sub" data-row="Margins">{tl('Margins')}</h3>
       <Row label="Top" tip="Empty room above the highest bar on screen">
         <Num k="marginTop" label="Top margin" min={0} max={45} unit="%" />
       </Row>
@@ -378,7 +539,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
     </>
   );
 
-  const Canvas = () => (
+  const Look = () => (
     <>
       <h3 class="set-sub">{tl('Background')}</h3>
       <Row label="Fill">
@@ -391,38 +552,37 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
           <Colour k="gradientColor" label="The colour at the foot" fallback={get('labelBackground')} />
         </Show>
       </Row>
-      <Row label="Grid lines">
-        <label class="set-check">
-          <input type="checkbox" checked={on('grid')} onChange={() => flip('grid')} />
-        </label>
-        <Seg label="Grid lines" value={get('gridAxes') || '0'} options={GRID_AXES} onPick={(v) => set('gridAxes', v)} />
-        <Colour k="gridColor" label="Grid colour" fallback={get('border')} disabled={!on('grid')} />
-      </Row>
-      <Row label="Pane separators" tip="The line between the price pane and each pane under it">
-        <label class="set-check">
-          <input type="checkbox" checked={get('separatorOff') !== '1'} onChange={() => set('separatorOff', get('separatorOff') === '1' ? '0' : '1')} />
-        </label>
-        <Colour k="separator" label="Separator colour" fallback={get('border')} disabled={get('separatorOff') === '1'} />
-      </Row>
-      <Row label="Crosshair">
-        <Colour k="crosshair" label="Crosshair colour" />
-        <Seg label="Crosshair style" value={get('crossStyle')} options={CROSS_STYLES} onPick={(v) => set('crossStyle', v)} />
-        <Seg label="Crosshair width" value={get('crossWidth')} options={[1, 2, 3].map((w) => ({ value: String(w), label: `${w}px` }))} onPick={(v) => set('crossWidth', v)} />
-      </Row>
-      <h3 class="set-sub">{tl('Scales and text')}</h3>
-      <Row label="Text" tip="The scales' writing, and its size on this chart">
+      <Group label="Grid" tip={grid.tip} on={on('grid')} flip={() => flip('grid')}>
+        <Row label="Lines">
+          <Seg label="Grid lines" value={get('gridAxes') || '0'} options={GRID_AXES} onPick={(v) => set('gridAxes', v)} />
+          <Colour k="gridColor" label="Grid colour" fallback={get('border')} />
+        </Row>
+      </Group>
+      <Group label="Crosshair" tip={crosshair.tip} on={!on('crossOff')} flip={() => flip('crossOff')}>
+        <Row label="Lines">
+          <Colour k="crosshair" label="Crosshair colour" />
+          <Seg label="Crosshair style" value={get('crossStyle')} options={CROSS_STYLES} onPick={(v) => set('crossStyle', v)} />
+          <Seg label="Crosshair width" value={get('crossWidth')} options={[1, 2, 3].map((w) => ({ value: String(w), label: `${w}px` }))} onPick={(v) => set('crossWidth', v)} />
+        </Row>
+      </Group>
+      <Group label="Pane separators" tip={separators.tip} on={!on('separatorOff')} flip={() => flip('separatorOff')}>
+        <Row label="Colour">
+          <Colour k="separator" label="Separator colour" fallback={get('border')} />
+        </Row>
+      </Group>
+      <h3 class="set-sub">{tl('Scales')}</h3>
+      <Row label="Scale text" tip="The scales' writing, and its size on this chart">
         <Colour k="text" label="Text colour" />
         <Num k={FONT_PX.name} label="Text size" min={8} max={20} unit="px" />
       </Row>
-      <Row label="Lines" tip="The scales' borders, and the grid's unless it has its own colour">
+      <Row label="Scale lines" tip="The scales' borders, and the grid's unless it has its own colour">
         <Colour k="border" label="Scale lines" />
       </Row>
-      <Row label="Labels" tip="Behind the crosshair's price and time">
+      <Row label="Label background" tip="Behind the crosshair's price and time">
         <Colour k="labelBackground" label="Label background" />
       </Row>
-      <Row label="Watermark" tip="The market, its exchange and timeframe, faint behind the bars (Settings → General sets what it shows)">
-        <Check k={WATERMARK.on} label="Shown" />
-      </Row>
+      <h3 class="set-sub" data-row="Theme">{tl('Theme')}</h3>
+      <Theme />
     </>
   );
 
@@ -444,45 +604,104 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
     </>
   );
 
+  /** The arrows move along the tabs, as a tab list's do. */
+  const arrows = (e: KeyboardEvent) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    const i = TABS.findIndex((t) => t.id === tab());
+    const to = step ? (i + step + TABS.length) % TABS.length : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : null;
+    if (to === null) return;
+    e.preventDefault();
+    go(TABS[to]!.id);
+    nav.querySelector<HTMLElement>('.on')?.focus();
+  };
+  const found = () => find(text());
+  onMount(() => nav.querySelector<HTMLElement>('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+
   return (
-    <Dialog class="cs-dialog" title={tl('Chart settings')} onClose={() => props.onClose()}>
+    <Dialog
+      class="cs-dialog"
+      title={tl('Chart settings')}
+      head={
+        <input
+          class="box cs-find"
+          type="search"
+          placeholder={tl('Find a setting')}
+          aria-label={tl('Find a setting')}
+          value={text()}
+          onInput={(e) => setText(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter' && found()[0]) go(found()[0]!.tab, found()[0]!.label);
+            if (e.key === 'Escape') text() ? setText('') : props.onClose();
+          }}
+        />
+      }
+      onClose={() => props.onClose()}
+    >
       <div class="set">
-        <nav class="set-nav" role="tablist">
+        <nav class="set-nav" role="tablist" aria-label={tl('Chart settings')} ref={nav} onKeyDown={arrows}>
           <For each={TABS}>
-            {(name, i) => (
-              <button role="tab" classList={{ on: tab() === i() }} aria-selected={tab() === i()} onClick={() => setTab(i())}>
-                {tl(name)}
+            {(t) => (
+              <button role="tab" classList={{ on: tab() === t.id }} aria-selected={tab() === t.id} tabIndex={tab() === t.id ? 0 : -1} onClick={() => go(t.id)}>
+                {tl(t.label)}
               </button>
             )}
           </For>
         </nav>
-        <div class="set-body cs-body">
-          <Show when={tab() === 0}>
-            <SymbolTab />
+        <div class="set-body cs-body" role="tabpanel" ref={body}>
+          <Show when={text().trim()}>
+            <Show when={found().length} fallback={<p class="cs-note dim">{tl('No setting by that name.')}</p>}>
+              <ul class="cs-finds">
+                <For each={found()}>
+                  {(f) => (
+                    <li>
+                      <button onClick={() => go(f.tab, f.label)}>
+                        {tl(f.label)} <span class="dim">{tl(TABS.find((t) => t.id === f.tab)!.label)}</span>
+                      </button>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
           </Show>
-          <Show when={tab() === 1}>
-            <StatusLine />
-          </Show>
-          <Show when={tab() === 2}>
-            <Scales />
-          </Show>
-          <Show when={tab() === 3}>
-            <Canvas />
-          </Show>
-          <Show when={tab() === 4}>
-            <TradesSettings market={marketOf(props.panel)} get={get} set={set} Row={Row} />
-          </Show>
-          <Show when={tab() === 5}>
-            <Theme />
-          </Show>
+          {/* Hidden, not taken down, while a search is on: a setting found is there at once. */}
+          <div class="cs-tab" hidden={text().trim() !== ''}>
+            <Show when={tab() === 'show'}>
+              <ShowTab />
+            </Show>
+            <Show when={tab() === 'candles'}>
+              <Candles />
+            </Show>
+            <Show when={tab() === 'labels'}>
+              <Labels />
+            </Show>
+            <Show when={tab() === 'scales'}>
+              <Scales />
+            </Show>
+            <Show when={tab() === 'trades'}>
+              <TradesSettings market={marketOf(props.panel)} get={get} set={set} Row={Row} Group={Group}>
+                <h3 class="set-sub">{tl('Paper trading')}</h3>
+                <Lone s={buttons} say="Show buy/sell buttons" />
+              </TradesSettings>
+            </Show>
+            <Show when={tab() === 'events'}>
+              <Events />
+            </Show>
+            <Show when={tab() === 'look'}>
+              <Look />
+            </Show>
+          </div>
         </div>
       </div>
-      <footer>
-        <button class="btn" disabled={!props.panel.chartTheme} data-tip="This chart's colours and settings back to the workspace's theme" onClick={() => patchPanel(props.panel.id, { chartTheme: undefined })}>
-          {tl('Reset to theme')}
+      <footer class="cs-foot">
+        <span class="cs-scope">{tl('For this chart only, kept as you go.')}</span>
+        <button class="btn" disabled={!changed(tab())} data-tip="This tab's settings back to the workspace's" onClick={() => reset([tab()], false)}>
+          {tl('Reset this tab')}
         </button>
-        <span class="spacer" />
-        <button class="btn" disabled={!props.panel.chartTheme} data-tip="This chart's look on every chart: the workspace's theme takes it" onClick={applyAll}>
+        <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Every setting of this chart back to the workspace's" onClick={resetAll}>
+          {tl('Reset all')}
+        </button>
+        <button class="btn" data-tip="Every chart gets this chart's settings. Each keeps its own style (candles, bars, line), price scale mode and folded rows" onClick={applyAll}>
           {tl('Apply to all charts')}
         </button>
         <button class="btn primary" onClick={() => props.onClose()}>
