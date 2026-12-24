@@ -6,7 +6,8 @@
  * before any price is weighed, the price before is read in the day's shares,
  * and the server takes a trigger before anyone is told of it.
  */
-import { announce, alertState, listedAt, loadAlerts, recorded, upsert } from './alerts';
+import { announce } from './alert-watch';
+import { alertState, listedAt, loadAlerts, recorded, upsert } from './alerts';
 import { EVERY_TIME_GAP_MS, fires, onClose, rearms } from './alert-rules';
 import { api, type AlertCondition } from './api';
 import { carried, istDay } from './carried';

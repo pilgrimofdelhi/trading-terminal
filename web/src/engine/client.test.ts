@@ -28,6 +28,9 @@ class FakeWorker {
   }
 }
 const canvas = () => ({ dataset: {} as Record<string, string>, transferControlToOffscreen: () => ({}), remove() {}, replaceWith(this: { by?: unknown }, by: unknown) { this.by = by; } });
+/** The first engine's web lock: had by the page once `free`d. */
+let free: (() => void) | undefined;
+Object.defineProperty(navigator, 'locks', { value: { request: (_: string, had: () => void) => new Promise<void>((done) => (free = () => (had(), done()))) }, configurable: true });
 Object.assign(globalThis, { Worker: FakeWorker, document: { createElement: canvas, visibilityState: 'visible' } });
 
 const handlers = { cursor() {}, legend() {}, studies() {}, event() {}, status() {}, replay() {} };
@@ -45,7 +48,7 @@ Deno.test({ name: 'an engine that dies is replaced, told all it was, and at last
     send({ t: 'theme', key: 'text', value: '#aaa' });
     send({ t: 'create', id, gl: {}, text: {}, feed: {}, width: 800, height: 400, dpr: 2 } as unknown as ToWorker);
     const first = made[0]!;
-    first.says({ t: 'ready' });
+    first.says({ t: 'ready', lock: 'engine-1' });
     send({ t: 'resize', id, width: 900, height: 500, dpr: 1.25 });
     send({ t: 'market', id, market: 'index:A_NS', timeframe: '1d', force: true });
     send({ t: 'market', id, market: 'index:B_NS', timeframe: '1w', force: true });
@@ -64,14 +67,16 @@ Deno.test({ name: 'an engine that dies is replaced, told all it was, and at last
     first.says({ t: 'reply', req, value: 'here' });
     assertEquals(await answer as unknown, 'here');
 
-    // It says nothing any more: after some seconds of that another is started.
-    const lost = call('ping', { id }).catch((e: Error) => e.message);
+    // Busy for a minute with a long script, it answers nothing and lives.
     await import('./restart.ts');
     await time.tickAsync(3_000);
     await turn();
-    await time.tickAsync(19_000);
-    assertEquals(made.length, 1, 'not yet');
-    await time.tickAsync(11_000);
+    await time.tickAsync(60_000);
+    assertEquals([made.length, first.dead], [1, false], 'busy is not dead');
+    first.says({ t: 'cursor', id, value: 'default' });
+    // Killed by the browser, it lets go of its lock: another is started at once.
+    const lost = call('ping', { id }).catch((e: Error) => e.message);
+    free!();
     for (let i = 0; i < 20 && made.length < 2; i += 1) await turn();
     assertEquals([made.length, first.dead, engineRun(), failed], [2, true, 2, null]);
     assertEquals(await lost, 'the chart engine was started again');

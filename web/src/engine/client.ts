@@ -47,8 +47,9 @@ const journal = new Journal();
 const [run, setRun] = createSignal(1);
 /** Which engine this is, counted from 1: what is held by one alone (a heatmap's port, a footprint's cells) is made again as it changes. */
 export const engineRun = run;
-/** Whether this engine's WebAssembly is in. */
+/** Whether this engine's WebAssembly is in, and the lock it holds while it lives. */
 let ready = false;
+let lock: string | undefined;
 
 function fail(message: string): void {
   failure = message;
@@ -84,6 +85,7 @@ function dispatch(msg: FromWorker): void {
   switch (msg.t) {
     case 'ready':
       ready = true;
+      lock = msg.lock;
       return;
     case 'crashed':
       void restart(msg.message);
@@ -141,7 +143,7 @@ function engine(): Worker {
   worker.onerror = (e) => {
     if (!ready) void restart(e.message || 'it did not start');
   };
-  if (workersMade === 1) setTimeout(() => void loadKeeper().then((k) => k.watch(() => (ready && !failure ? worker : null), () => heardAt, restart), () => {}), 3_000);
+  if (workersMade === 1) setTimeout(() => void loadKeeper().then((k) => k.watch(() => (ready && !failure ? worker : null), () => lock, () => heardAt, restart), () => {}), 3_000);
   // Signing in or out loads the page again: the headers of this load serve the worker's life.
   worker.postMessage({ t: 'auth', headers: authHeaders() } satisfies ToWorker);
   return worker;

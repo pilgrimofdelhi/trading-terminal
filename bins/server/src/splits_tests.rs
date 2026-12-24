@@ -35,8 +35,8 @@ fn actions_are_named_as_a_trader_says_them() {
 #[test]
 fn a_ratio_s_second_side_scales_the_other_way() {
     let get = |s: &str| match s {
-        "A_NS" => Some(Actions { built: 10, done: vec![act(5, SPLIT)], ahead: vec![], last: 100.0 }),
-        "B_NS" => Some(Actions { built: 9, done: vec![act(4, "BONUS 1:1")], ahead: vec![], last: 50.0 }),
+        "A_NS" => Some(Actions { built: 10, done: vec![act(5, SPLIT)], last: 100.0, ..Actions::default() }),
+        "B_NS" => Some(Actions { built: 9, done: vec![act(4, "BONUS 1:1")], last: 50.0, ..Actions::default() }),
         _ => None,
     };
     let of = |m: &str| of_legs(m, get).map(|a| a.done.iter().map(|x| (x.day, x.factor)).collect::<Vec<_>>());
@@ -48,7 +48,7 @@ fn a_ratio_s_second_side_scales_the_other_way() {
 
 #[test]
 fn a_page_s_prices_are_caught_up_once_and_an_ex_date_s_read_by_where_they_stand() {
-    let a = Actions { built: 20, done: vec![act(18, SPLIT)], ahead: vec![act(21, "BONUS 1:1")], last: 270.0 };
+    let a = Actions { built: 20, done: vec![act(18, SPLIT)], ahead: vec![act(21, "BONUS 1:1")], last: 270.0, ..Actions::default() };
     let mut p = [1350.0, 1400.0];
     let mut style = json!({ "legs": "t,1500,50|c,1300.5,25", "color": "#fff" });
     caught_up(&a, Some(17), &mut p, Some(&mut style));
@@ -58,28 +58,103 @@ fn a_page_s_prices_are_caught_up_once_and_an_ex_date_s_read_by_where_they_stand(
     caught_up(&a, None, &mut p, None);
     assert_eq!(p, [270.0, 280.0]);
     // On the bonus's ex-date, before its bars are built: a line on the old bars, and one at the day's price.
-    assert_eq!((put_down(&a, &[272.0], 21), put_down(&a, &[136.0], 21), put_down(&a, &[136.0], 20)), (20, 21, 20));
+    assert_eq!((put_down(&a, &[272.0], 21).basis, put_down(&a, &[136.0], 21).basis, put_down(&a, &[136.0], 20).basis), (20, 21, 20));
 }
 
 #[test]
-fn the_first_prices_of_an_ex_date_say_whether_it_is_one() {
-    let (d, m) = (day(12, 21), "index:SEEN_NS");
-    let a = Actions { built: d - 3, done: vec![], ahead: vec![act(d, SPLIT)], last: 1350.0 };
-    let alert = |now: i64| for_alerts(&a, m, d - 10, IstDate::of_ms(now).0).len();
-    assert_eq!(alert(ist(d - 1, 23, 59)), 0, "the night before");
-    assert_eq!(alert(ist(d, 0, 1)), 1, "from the ex-date's first minute");
-    // Friday's last price, still told before the open, is no sign that the split did not happen.
-    assert!(!seen_today(m, &a, 1350.0, ist(d, 8, 0)));
-    assert_eq!(alert(ist(d, 8, 0)), 1);
-    assert!(seen_today(m, &a, 268.0, ist(d, 9, 15)));
-    // Moved to another day: the price goes on as it was, and the alerts with it.
-    assert!(!seen_today(m, &a, 1348.0, ist(d, 9, 20)));
-    assert_eq!(alert(ist(d, 9, 20)), 0);
-    // A stale first print corrected by the next.
-    assert!(seen_today(m, &a, 268.0, ist(d, 9, 21)));
-    assert_eq!(alert(ist(d, 9, 21)), 1);
-    assert_eq!(since(&a, 1350.0, 268.0, ist(d, 9, 16)), 270.0);
-    assert_eq!(since(&a, 266.0, 268.0, ist(d, 9, 16)), 266.0);
+fn the_day_s_own_trades_are_read_from_the_bars_kept_and_no_other_day_s() {
+    let dir = std::env::temp_dir().join(format!("stonky-splits-{}", std::process::id()));
+    let intraday = crate::intraday::Intraday::open(&dir);
+    let d = day(12, 21);
+    let bar = |day: i64, k: i64, open: f64, close: f64| tradoor_core::Candle { open_time: day * DAY + 13_500_000 + k * 300_000, open, high: open.max(close), low: open.min(close), close, volume: 10.0, quote_volume: None, taker_buy: None };
+    intraday.write_at("ACME_NS", Interval::M5, &[bar(d - 3, 74, 1349.0, 1350.0)], ist(d, 9, 30)).unwrap();
+    assert_eq!(kept_today(&intraday, "index:ACME_NS", IstDate(d)), None, "yesterday's are no word of today");
+    intraday.write_at("ACME_NS", Interval::M5, &[bar(d, 0, 268.0, 270.0), bar(d, 1, 270.0, 272.0)], ist(d, 9, 30)).unwrap();
+    assert_eq!(kept_today(&intraday, "index:ACME_NS", IstDate(d)), Some((268.0, 272.0)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A stock at 1,350 with a 1:5 split listed for `d`, not built yet.
+fn listed(d: i64) -> Actions {
+    Actions { built: d - 1, traded: d - 1, ahead: vec![act(d, SPLIT)], last: 1350.0, ..Actions::default() }
+}
+
+#[test]
+fn whether_a_split_is_in_is_read_from_the_server_s_own_trades() {
+    let d = day(12, 21);
+    let a = listed(d);
+    assert_eq!(seen(&a, None, d - 1), Seen::Nothing, "the day before");
+    assert_eq!(seen(&a, None, d), Seen::Waiting);
+    assert_eq!(seen(&a, Some((268.0, 285.0)), d), Seen::Yes);
+    assert_eq!(seen(&a, Some((1348.0, 1290.0)), d), Seen::No(1348.0), "put off");
+    // A first print of yesterday's price, then the day's: it is said, and taken as listed.
+    assert_eq!(seen(&a, Some((1350.0, 268.0)), d), Seen::Unclear(1350.0));
+    // A small bonus on a day of a fall: 1:10 is a twelfth, and so is the fall.
+    let small = Actions { ahead: vec![act(d, "BONUS 1:10")], ..listed(d) };
+    assert_eq!(seen(&small, Some((1290.0, 1290.0)), d), Seen::Unclear(1290.0));
+    assert_eq!(in_force(&a, Seen::Waiting, d).len(), 1);
+    assert_eq!(in_force(&a, Seen::No(1348.0), d).len(), 0);
+}
+
+#[test]
+fn a_page_s_price_fires_nothing_near_a_split_but_what_the_server_s_trades_bear_out() {
+    let d = day(12, 21);
+    let a = listed(d);
+    let own = Some((268.0, 270.0));
+    // Yesterday's 1,350 still on the page, before the open and after it.
+    assert!(!holds(&a, None, d, "greater", 280.0, None, 1350.0) && !holds(&a, own, d, "greater", 280.0, None, 1350.0));
+    // The day's first price, come to from yesterday's: no fall; and a true cross.
+    assert!(!holds(&a, own, d, "crossing_down", 260.0, Some(1350.0), 268.0));
+    assert!(holds(&a, own, d, "crossing_down", 260.0, Some(262.0), 259.0));
+    assert!(holds(&a, own, d, "greater", 280.0, Some(278.0), 285.0));
+    // A gap up over a level from yesterday's close.
+    assert!(holds(&a, own, d, "crossing_up", 280.0, Some(1350.0), 285.0));
+    // Put off: the level is as it was, and met as any.
+    assert!(holds(&a, Some((1348.0, 1340.0)), d, "less", 1345.0, None, 1340.0));
+    // Long after it, a page is taken at its word.
+    let done = Actions { built: d + 20, traded: d + 20, done: vec![act(d, SPLIT)], last: 280.0, ..Actions::default() };
+    assert!(holds(&done, None, d + 20, "greater", 290.0, Some(1.0), 291.0));
+}
+
+#[test]
+fn an_alert_is_set_in_the_terms_of_the_price_it_was_set_from() {
+    let d = day(12, 21);
+    let a = listed(d);
+    let put = |own: Own, price: f64, shown: Option<f64>| {
+        let p = set(&a, own, d, price, shown);
+        (p.basis, p.base.len(), p.doubt.map(|d| d["kind"].as_str().unwrap().to_string()))
+    };
+    // Before the open, the chart at 1,350: "less than 1,300" is of those shares.
+    assert_eq!(put(None, 1300.0, Some(1350.0)), (d - 1, 0, None));
+    // After it, at 268: of today's.
+    assert_eq!(put(Some((268.0, 268.0)), 260.0, Some(268.0)), (d, 1, None));
+    // A chart left open since yesterday, dragged on after the open.
+    assert_eq!(put(Some((268.0, 268.0)), 1300.0, Some(1350.0)), (d - 1, 0, None));
+    // He knew of the split and typed today's price under yesterday's chart: as typed, and he is told.
+    assert_eq!(put(None, 265.0, Some(1350.0)), (d, 1, Some("typed".into())));
+    // A page that does not say what it showed.
+    assert_eq!(put(None, 1300.0, None), (d, 1, Some("typed".into())));
+    assert_eq!(put(None, 262.0, None), (d, 1, None));
+    // Put off: nothing is in, nothing to ask.
+    assert_eq!(put(Some((1348.0, 1348.0)), 1300.0, Some(1348.0)), (d, 0, None));
+}
+
+#[test]
+fn an_old_line_is_carried_only_where_it_stood_on_the_bars_of_then() {
+    // A 1:1 bonus since; the bars of then, at 1,350, are at 675 now.
+    let of = |prices: &[f64]| terms_of(&prices.iter().map(|p| (*p, 675.0)).collect::<Vec<_>>(), 0.5);
+    assert_eq!(of(&[1340.0]), Terms::Old);
+    assert_eq!(of(&[675.0]), Terms::New, "or a support at half the price of then: left be, and unstamped");
+    assert_eq!(of(&[950.0]), Terms::Unclear);
+    assert_eq!(of(&[]), Terms::Unclear);
+    assert_eq!(terms_of(&[(1340.0, 0.0)], 0.5), Terms::Unclear);
+}
+
+#[test]
+fn a_plain_ratio_is_a_split_s_and_a_demerger_s_is_not() {
+    assert_eq!(plain_ratio(0.2).as_deref(), Some("1:5 split or bonus"));
+    assert_eq!(plain_ratio(0.5004).as_deref(), Some("1:2 split or bonus"));
+    assert_eq!((plain_ratio(0.83), plain_ratio(0.47)), (None, None));
 }
 
 /// Needs a Postgres at DATABASE_URL with the schema applied; run with
@@ -119,11 +194,13 @@ async fn rows_are_carried_over_a_split_once_and_back_when_it_is_taken_back() {
     let moved = line(268.0, day(11, 2), json!({}), None, day(11, 5)).await;
     let closes = || vec![(day(11, 2), 270.0), (day(11, 5), 272.0), (ex, 268.0)];
 
-    let none = Actions { built: day(11, 19), done: vec![], ahead: vec![split.clone()], last: 1350.0 };
+    let at = |built: i64, done: Vec<Action>, last: f64| Actions { built, traded: built, done, last, ..Actions::default() };
+    let none = Actions { ahead: vec![split.clone()], ..at(day(11, 19), vec![], 1350.0) };
+    let half = line(675.0, day(11, 2), json!({}), None, day(11, 5)).await;
     drawings(&client, OWNER, market, None, &none, closes).await.unwrap();
     assert_eq!(read(before).await.0, 1351.37, "its bars are not scaled yet, nor is it");
 
-    let done = Actions { built: day(11, 24), done: vec![split.clone()], ahead: vec![], last: 268.0 };
+    let done = at(day(11, 24), vec![split.clone()], 268.0);
     // Twice, as after a restart: once is all it does.
     for _ in 0..2 {
         drawings(&client, OWNER, market, None, &done, closes).await.unwrap();
@@ -132,58 +209,79 @@ async fn rows_are_carried_over_a_split_once_and_back_when_it_is_taken_back() {
         assert_eq!(read(on_rsi).await.0, 70.0, "an RSI's line is no price");
         assert_eq!(read(old).await.0, 268.0);
         assert_eq!(read(moved).await, (268.0, json!({}), false, false), "already on the bars as they are");
+        assert_eq!(read(half).await, (675.0, json!({}), false, false), "near neither: left be");
     }
+    let stamp = async |id: i64| -> Option<i64> { client.query_one("SELECT basis_day FROM drawing WHERE id = $1", &[&id]).await.unwrap().get(0) };
+    assert_eq!((stamp(moved).await, stamp(half).await), (None, None), "undecided, and looked at again");
     // A bonus later: worked out from what was drawn, not from what it was scaled to.
-    let two = Actions { built: day(12, 20), done: vec![split.clone(), act(day(12, 15), "BONUS 1:2")], ahead: vec![], last: 180.0 };
+    let bonus = act(day(12, 15), "BONUS 1:2");
+    let two = at(day(12, 20), vec![split.clone(), bonus.clone()], 180.0);
     drawings(&client, OWNER, market, None, &two, closes).await.unwrap();
     assert_eq!(read(before).await.0, 180.182667);
     // The exchange's file corrected: the bonus gone, then the split a day later, then neither.
     drawings(&client, OWNER, market, None, &done, closes).await.unwrap();
     assert_eq!(read(before).await.0, 270.274);
-    let later = Actions { done: vec![Action { day: ex + 1, ..split.clone() }], ..done.clone() };
-    drawings(&client, OWNER, market, None, &later, closes).await.unwrap();
+    drawings(&client, OWNER, market, None, &at(day(11, 24), vec![Action { day: ex + 1, ..split.clone() }], 268.0), closes).await.unwrap();
     assert_eq!(read(before).await.0, 270.274);
-    drawings(&client, OWNER, market, None, &Actions { done: vec![], ..done.clone() }, closes).await.unwrap();
-    assert_eq!(read(before).await, (1351.37, json!({ "legs": "t,1500,50" }), false, false), "as it was drawn, to the last figure");
+    // Moved by an older Stonky, which leaves the stamps: the next action goes by where it was put.
+    client.execute("UPDATE drawing SET points = $2 WHERE id = $1", &[&before, &json!([{ "time": day(11, 2) * DAY, "price": 271.5 }])]).await.unwrap();
+    drawings(&client, OWNER, market, None, &done, closes).await.unwrap();
+    assert_eq!((read(before).await.0, read(before).await.3), (271.5, false));
+    let kept: Value = client.query_one("SELECT history FROM drawing WHERE id = $1", &[&before]).await.unwrap().get(0);
+    assert_eq!(kept[0]["original"]["points"][0]["price"], 1351.37, "what was first drawn is not lost");
+    drawings(&client, OWNER, market, None, &two, || vec![(day(11, 2), 180.0)]).await.unwrap();
+    assert_eq!(read(before).await.0, 181.0, "scaled by the bonus alone");
+    drawings(&client, OWNER, market, None, &done, closes).await.unwrap();
+    // The split taken back: what was put down after it is carried back over it too, and stays so.
+    for built in [day(11, 24), day(11, 24) + 90] {
+        drawings(&client, OWNER, market, None, &at(built, vec![], 1350.0), closes).await.unwrap();
+        assert_eq!((read(before).await.0, read(old).await.0), (1357.5, 1340.0));
+    }
 
     // ---- alerts
-    let alert = async |condition: &str, price: f64, start: f64, repeat: bool, basis: Option<i64>| -> i64 {
+    let alert = async |condition: &str, price: f64, start: Option<f64>, basis: Option<i64>| -> i64 {
         client
-            .query_one("INSERT INTO alert (owner, market, condition, price, start_price, created_at, repeat, basis_day) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id", &[&OWNER, &market, &condition, &price, &start, &ist(day(11, 5), 12, 0), &repeat, &basis])
+            .query_one("INSERT INTO alert (owner, market, condition, price, start_price, created_at, basis_day) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id", &[&OWNER, &market, &condition, &price, &start, &ist(day(11, 5), 12, 0), &basis])
             .await
             .unwrap()
             .get(0)
     };
-    let level = async |id: i64| -> (f64, Option<f64>, Value) {
-        let r = client.query_one("SELECT price, start_price, splits FROM alert WHERE id = $1", &[&id]).await.unwrap();
-        (r.get(0), r.get(1), r.get::<_, Option<Value>>(2).unwrap_or_default())
-    };
-    let under = alert("crossing_down", 1300.0, 1350.0, false, Some(day(11, 5))).await;
-    let unstamped = alert("less", 1290.0, 1350.0, true, None).await;
-    let carry = async |a: &Actions, now: i64| {
+    let level = async |id: i64| -> f64 { client.query_one("SELECT price FROM alert WHERE id = $1", &[&id]).await.unwrap().get(0) };
+    let doubt = async |id: i64| -> String { client.query_one("SELECT COALESCE(doubt->>'kind', '') FROM alert WHERE id = $1", &[&id]).await.unwrap().get(0) };
+    let (known, unstamped) = (alert("greater", 1400.0, Some(1350.0), Some(day(11, 5))).await, alert("less", 1290.0, Some(1360.0), None).await);
+    let carry = async |a: &Actions, own: Own, now: i64| {
         let a = a.clone();
-        alerts(&client, OWNER, None, now, move |_| Some(a.clone()), |_| closes()).await.unwrap();
+        alerts(&client, OWNER, None, now, move |_| Some((a.clone(), own)), |_| closes()).await.unwrap();
     };
-    carry(&none, ist(ex - 1, 15, 0)).await;
-    assert_eq!(level(under).await.0, 1300.0, "the day before");
-    for now in [ist(ex, 8, 59), ist(ex, 9, 15), ist(ex, 15, 45)] {
-        carry(&none, now).await;
-        let (price, start, splits) = level(under).await;
-        assert_eq!((price, start), (260.0, Some(270.0)), "before the day's first price, and once");
-        assert_eq!(splits[0]["words"], "1:5 split");
-        assert_eq!(level(unstamped).await.0, 258.0);
-        // The day's price, 268, is over both levels: neither is met, though it is far under 1,300.
-        assert!(!crate::alert_watch::fires("crossing_down", price, Some(since(&none, 1350.0, 268.0, now)), 268.0));
-        assert!(!crate::alert_watch::fires("less", 258.0, None, 268.0));
-        // And it is met when the price does come to it.
-        assert!(crate::alert_watch::fires("crossing_down", price, Some(262.0), 259.0));
+    carry(&none, None, ist(ex - 1, 15, 0)).await;
+    assert_eq!(level(known).await, 1400.0, "the day before");
+    carry(&none, None, ist(ex, 0, 1)).await;
+    assert_eq!((level(known).await, level(unstamped).await), (280.0, 258.0), "before the day's first price");
+    // Put off: its first trade is as yesterday's, and every alert is back, on the next look; and in again should it trade so.
+    carry(&none, Some((1348.0, 1351.0)), ist(ex, 9, 20)).await;
+    assert_eq!((level(known).await, level(unstamped).await), (1400.0, 1290.0));
+    for now in [ist(ex, 9, 21), ist(ex, 9, 50)] {
+        carry(&none, Some((268.0, 285.0)), now).await;
+        assert_eq!(level(known).await, 280.0, "285 meets it, whatever a page holds");
     }
-    // The evening's build finds the same action done: nothing changes.
-    carry(&done, ist(day(11, 24), 20, 0)).await;
-    assert_eq!((level(under).await.0, level(unstamped).await.0), (260.0, 258.0));
-    // The build found no such split in the prices: the alert is back where it was set.
-    carry(&Actions { done: vec![], ..done.clone() }, ist(day(11, 24), 20, 0)).await;
-    assert_eq!(level(under).await, (1300.0, Some(1350.0), Value::Null));
+    // It did not trade that day at all: it waits for the day it does.
+    let untraded = Actions { built: ex, ..none.clone() };
+    carry(&untraded, None, ist(ex, 21, 0)).await;
+    assert_eq!(level(known).await, 280.0);
+    // Rows of before the stamps, met only now.
+    let (since, unsaid) = (alert("less", 250.0, Some(270.0), None).await, alert("less", 700.0, None, None).await);
+    // The build finds it done: nothing more. One set from 270 was of after it; one that says nothing is asked about, not decided.
+    carry(&done, None, ist(day(11, 24), 20, 0)).await;
+    assert_eq!((level(known).await, level(unstamped).await, level(since).await, level(unsaid).await), (280.0, 258.0, 250.0, 700.0));
+    assert_eq!((doubt(known).await, doubt(since).await, doubt(unsaid).await), (String::new(), String::new(), "old".into()));
+    // Edited by an older Stonky, then a bonus.
+    client.execute("UPDATE alert SET price = 300, start_price = 268 WHERE id = $1", &[&known]).await.unwrap();
+    carry(&done, None, ist(day(11, 25), 9, 0)).await;
+    carry(&at(day(12, 20), vec![split.clone(), act(day(12, 15), "BONUS 1:1")], 150.0), None, ist(day(12, 20), 20, 0)).await;
+    assert_eq!(level(known).await, 150.0);
+    // Both taken back: from 300 of after the split to 1,500 of before it.
+    carry(&at(day(12, 20), vec![], 1350.0), None, ist(day(12, 21), 9, 0)).await;
+    assert_eq!((level(known).await, level(unstamped).await), (1500.0, 1290.0));
     for t in ["drawing", "alert"] {
         client.execute(&format!("DELETE FROM {t} WHERE owner = $1"), &[&OWNER]).await.unwrap();
     }

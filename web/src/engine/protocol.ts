@@ -457,7 +457,8 @@ export type ToWorker =
   | { t: 'call'; req: number; name: CallName; args: unknown };
 
 export type FromWorker =
-  | { t: 'ready' }
+  /** `lock`: the web lock the worker holds for as long as it lives, where the browser has them. */
+  | { t: 'ready'; lock?: string }
   | { t: 'fatal'; message: string }
   /** The WebAssembly trapped: its memory is not to be trusted, and the page starts another engine. */
   | { t: 'crashed'; message: string }

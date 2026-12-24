@@ -5357,7 +5357,7 @@ async function splitAlerts(browser) {
   // The list this page holds is of before the split until it has asked: the worst case.
   const alerts = (carried = server.split) => [
     { ...base, id: 1, condition: 'crossing_down', ...(carried ? { price: 260, startPrice: 270, setAt: 1_300, ...over } : { price: 1_300, startPrice: 1_350 }) },
-    { ...base, id: 2, condition: 'less', ...(carried ? { price: 250, startPrice: 270, setAt: 1_250, ...over } : { price: 1_250, startPrice: 1_350 }) },
+    { ...base, id: 2, condition: 'less', ...(carried ? { price: 250, startPrice: 270, setAt: 1_250, ...over, note: { kind: 'unclear', words: '1:5 split', day: today, price: 268 } } : { price: 1_250, startPrice: 1_350 }) },
   ];
   const { context, page, errors } = await open(
     browser,
@@ -5396,6 +5396,8 @@ async function splitAlerts(browser) {
   // Its answer brought the levels carried over.
   const row = await page.locator('.al-row', { hasText: 'Crossing Down' }).innerText();
   check('split alerts: the alert says what it was set at and why', /260/.test(row) && /Adjusted for 1:5 split on \d+ \w+ \d{4}: set at 1,300\.00/.test(row), row.replaceAll('\n', ' '));
+  const asked = await page.locator('.al-row', { hasText: 'Less Than' }).innerText();
+  check('split alerts: a split that cannot be told is said in the alert', /the first trade, 268\.00, does not settle whether it happened\. Adjusted as listed: check the level/.test(asked), asked.replaceAll('\n', ' '));
   const before = server.hits.length;
   await next(264);
   check('split alerts: nothing fires over the new levels', server.hits.length === before && (await told()) === 0, JSON.stringify(server.hits.slice(before)));

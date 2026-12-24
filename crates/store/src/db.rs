@@ -36,7 +36,9 @@ impl Db {
     }
 
     pub async fn migrate(&mut self) -> Result<(), StoreError> {
-        let report = embedded::migrations::runner().run_async(&mut self.client).await?;
+        // A database a newer Stonky has been at is no reason not to start: its migrations only add, and the way back
+        // from an update is then the older image alone (docs/going-back.md).
+        let report = embedded::migrations::runner().set_abort_missing(false).run_async(&mut self.client).await?;
         for m in report.applied_migrations() {
             tracing::info!(migration = %m, "applied");
         }

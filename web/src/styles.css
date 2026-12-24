@@ -136,6 +136,7 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .badge.bear { border-color: color-mix(in oklab, var(--bear) 35%, transparent); color: var(--bear-ink); background: color-mix(in oklab, var(--bear) 8%, transparent); }
 .empty { padding: 24px 12px; text-align: center; color: var(--dim); font-size: .6875rem; line-height: 1.5; }
 .empty.warn { color: var(--warn); }
+.al-message.al-doubt { color: var(--warn-ink); }
 @keyframes pulse { 50% { opacity: 0.35; } }
 .pulse { animation: pulse 2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }

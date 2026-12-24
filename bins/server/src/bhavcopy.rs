@@ -1475,11 +1475,21 @@ impl Bhavcopy {
         };
         let purposes = match self.exch {
             Exch::Nse => self.actions_of(&ticker),
-            // BSE's by the same company's on NSE.
+            // BSE's by the same company's on NSE; of one BSE alone lists, no file names them.
             Exch::Bse => {
-                let nse = self.newer.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade)?;
-                let its = nse.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().find(|s| s.isin == isin).map(|s| s.ticker.clone())?;
-                nse.actions_of(&its)
+                let nse = self.newer.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+                let its = nse.and_then(|nse| {
+                    let ticker = nse.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().find(|s| s.isin == isin).map(|s| s.ticker.clone())?;
+                    Some(nse.actions_of(&ticker))
+                });
+                match its {
+                    Some(list) => list,
+                    // Its bars are scaled only where BSE's own previous close was: by a plain ratio of shares, that is a split or a bonus.
+                    None => {
+                        let done: Vec<crate::splits::Action> = events.iter().filter_map(|&(day, f)| crate::splits::plain_ratio(f).map(|words| crate::splits::Action { day, factor: f, words })).collect();
+                        return Some(crate::splits::Actions { built, traded: built, done, last, ..Default::default() });
+                    }
+                }
             }
             Exch::NseIndex => return None,
         };
@@ -1491,17 +1501,21 @@ impl Bhavcopy {
                 known.push(crate::splits::Action { day: *day, factor, words });
             }
         }
-        // As the bars are: an action applied on the first day traded from its ex-date, by its factor (a hair off where read from a close).
-        let done = events
+        known.sort_by_key(|k| k.day);
+        // As the bars are: an action applied on the first day traded from its ex-date, which may be long after it, by its
+        // factor (a hair off where read from a close): the newest listed by then that make it up.
+        let done: Vec<crate::splits::Action> = events
             .iter()
             .filter_map(|&(day, f)| {
-                let its: Vec<&crate::splits::Action> = known.iter().filter(|k| k.day <= day && k.day > day - 10).collect();
-                let all: f64 = its.iter().map(|k| k.factor).product();
-                (!its.is_empty() && (f / all - 1.0).abs() < 0.03).then(|| crate::splits::Action { day, factor: f, words: its.iter().map(|k| k.words.as_str()).collect::<Vec<_>>().join(" and ") })
+                let by: Vec<&crate::splits::Action> = known.iter().filter(|k| k.day <= day && k.day > day - 400).collect();
+                let its = (1..=by.len()).map(|n| &by[by.len() - n..]).find(|l| (f / l.iter().map(|k| k.factor).product::<f64>() - 1.0).abs() < 0.03)?;
+                Some(crate::splits::Action { day, factor: f, words: its.iter().map(|k| k.words.as_str()).collect::<Vec<_>>().join(" and ") })
             })
             .collect();
-        known.retain(|k| k.day > built);
-        Some(crate::splits::Actions { built, done, ahead: known, last })
+        let traded = self.bars(symbol, Interval::D1, None, None, 1).last().map_or(built, |c| c.open_time.div_euclid(DAY));
+        let missed = known.iter().filter(|k| k.day <= traded && k.day > traded - 10 && !done.iter().any(|d| d.day >= k.day && d.day < k.day + 10)).cloned().collect();
+        known.retain(|k| k.day > traded);
+        Some(crate::splits::Actions { built, traded, done, ahead: known, missed, last })
     }
 
     /// The listed stocks' tickers, the biggest first (NSE's shares × the last close; those with none last).

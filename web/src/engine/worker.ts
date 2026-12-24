@@ -2032,7 +2032,10 @@ scope.onmessage = (e) => {
 init({ module_or_path: wasmUrl })
   .then(() => {
     ready = true;
-    post({ t: 'ready' });
+    // Held until the worker is no more: let go, the page knows it died, however busy it may be alive.
+    const lock = `stonky-engine-${WORKER}`;
+    if (!navigator.locks) post({ t: 'ready' });
+    else navigator.locks.request(lock, () => (post({ t: 'ready', lock }), new Promise(() => {}))).catch(() => post({ t: 'ready' }));
     for (const msg of queued.splice(0)) handle(msg);
   })
   .catch((e: unknown) => post({ t: 'fatal', message: `the chart engine failed to load: ${errorText(e)}` }));

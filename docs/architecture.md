@@ -558,6 +558,16 @@ from the prices as put down each time, so it is done once and undone if the
 exchange takes the action back. Drawings go with the bars, once those are built
 with the action; alerts from the ex-date's first minute, by what NSE's files list
 ahead, and a page's trigger is weighed again by the server before anyone is told.
+Whether a listed action is in is read from the server's own first and last trade of
+the day, each time the alerts are looked at, never from a price a page sends. What
+cannot be told is said in the alert (`note`): waiting for the first trade, not seen in
+it, or a price that could be of either day's shares. A price changed by an image of
+before the stamps is found by not being what was made of it, and taken as set anew.
+A stock BSE alone lists is named in no file: carried only where BSE's own previous
+close scaled its bars by a plain ratio, and not ahead of the evening.
+
+Migrations only add, and a server starts on a database a newer one has been at
+(`docs/going-back.md`).
 
 Price alerts are rows per browser id, like drawings (`/api/alerts`); the
 browser watches the prices, each alert market's daily candle stream, and fires
@@ -687,7 +697,9 @@ line. `__tradoorSend({ t: 'loseGpu', id: 'chart-1', ms: 1500 })` in a
 development console loses one and gives it back.
 
 An engine that dies is started again (`engine/restart.ts`): the WebAssembly
-trapping (`crashed`), or some twenty seconds without an answer while the page is
+trapping (`crashed`), or the web lock the worker holds while it lives let go: a long
+script keeps it from answering and is no death. Where a browser has no locks, a
+minute and a half without an answer while the page is
 looked at — a worker the browser killed says nothing. The page keeps the last of
 each setting it sent (`engine/journal.ts`); the new worker is told them all on new
 canvases, at the view last scrolled to, and once the bars are in the presses of

@@ -78,14 +78,18 @@ export function drawn(j: Journal, msg: Extract<FromWorker, { t: 'status' }>, to:
   setTimeout(() => onceDrawn(j, msg.id).forEach((m) => to.postMessage(m)), 120);
 }
 
-/** How often the engine is asked whether it is there; with this many unanswered in a row it is not. */
+/** How often the engine is asked whether it is there, and how many in a row may go unanswered: a long script on a slow machine
+ *  keeps it from answering, and is no death. Where the browser has locks that is told at once by the engine's own, and only a
+ *  worker gone round in circles for minutes is given up on; where it has none, silence is all there is to go by. */
 const BEAT_MS = 5_000;
-const BEATS = 4;
+const HUNG = 36;
+const SILENT = 18;
 
-/** Asks it while the page is looked at: a worker the browser killed says nothing, not even that. */
-export function watch(engine: () => Worker | null, heardAt: () => number, dead: (why: string) => unknown): void {
+/** Watches the engine for as long as the page is open. */
+export function watch(engine: () => Worker | null, lock: () => string | undefined, heardAt: () => number, dead: (why: string) => unknown): void {
   let [unanswered, askedAt, beatAt] = [0, 0, Date.now()];
-  setInterval(() => {
+  let held: string | undefined;
+  const beat = () => {
     const now = Date.now();
     // The page slept, or is out of sight, where timers run late: nothing to hold against the engine.
     const awake = now - beatAt < 2 * BEAT_MS && document.visibilityState !== 'hidden';
@@ -93,12 +97,20 @@ export function watch(engine: () => Worker | null, heardAt: () => number, dead: 
     if (!awake || heardAt() >= askedAt) unanswered = 0;
     const worker = engine();
     if (!worker) return;
-    if (unanswered >= BEATS) {
+    const its = lock();
+    if (its && its !== held) {
+      held = its;
+      // Had only once the worker lets go of it, which it does by dying: by the browser's hand, or by ours for another.
+      navigator.locks.request(its, () => void (engine() === worker && lock() === its && dead('gone'))).catch(() => {});
+    }
+    if (unanswered >= (its ? HUNG : SILENT)) {
       unanswered = 0;
       return void dead('no answer');
     }
     unanswered += 1;
     askedAt = now;
     worker.postMessage({ t: 'call', req: 0, name: 'ping', args: { id: '' } } satisfies ToWorker);
-  }, BEAT_MS);
+  };
+  beat();
+  setInterval(beat, BEAT_MS);
 }

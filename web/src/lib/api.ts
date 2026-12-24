@@ -207,8 +207,8 @@ export interface Alert extends AlertRule {
   /** An Indian stock's: the splits, bonuses and consolidations its price was carried over since it was set, and what it was set at. */
   splits?: SplitAction[] | null;
   setAt?: number | null;
-  /** The day its price is in the terms of, days since the epoch: sent back with a new one. */
-  terms?: number;
+  /** What a split near it leaves to be said to its owner; how each is worded: panels/AlertsPanel. */
+  note?: { kind: 'waiting' | 'unseen' | 'unclear' | 'missed' | 'typed' | 'old'; words: string; day: number; price?: number | null } | null;
   /** How its line is drawn; what is left out is the chart's default. */
   style?: AlertStyle;
   /** An alert that keeps running after it fires: a rule one once per bar close, a price one every time. */
@@ -794,7 +794,7 @@ export const api = {
   alerts: () => json<{ alerts: Alert[]; log: AlertLog[]; account?: boolean }>('/api/alerts'),
   createAlert: (input: { market: string; condition: AlertCondition; price: number; message?: string | null; atPrice?: number; style?: AlertStyle; repeat?: boolean } | { market: string; rule: string; timeframe: string; repeat: boolean; message?: string | null; markets?: string[] | null } | { market: string; script: AlertScript; timeframe: string; repeat: boolean; message?: string | null; markets?: string[] | null }) =>
     json<{ alert: Alert }>('/api/alerts', { method: 'POST', body: input }),
-  updateAlert: (id: number, patch: { price?: number; terms?: number; condition?: AlertCondition; message?: string | null; active?: boolean; atPrice?: number; style?: AlertStyle; rule?: string; script?: AlertScript; timeframe?: string; repeat?: boolean; markets?: string[]; rearm?: boolean }) =>
+  updateAlert: (id: number, patch: { price?: number; condition?: AlertCondition; message?: string | null; active?: boolean; atPrice?: number; style?: AlertStyle; rule?: string; script?: AlertScript; timeframe?: string; repeat?: boolean; markets?: string[]; rearm?: boolean }) =>
     json<{ alert: Alert }>(`/api/alerts/${id}`, { method: 'PATCH', body: patch }),
   /** `bar`: a rule or script alert's, the open time of the bar it fired on; `market`: a watchlist alert's, the one it fired on; `text`: what a script's alerts said. */
   triggerAlert: (id: number, value: number, from?: number | null, bar?: number, market?: string, text?: string | null, level?: number) =>
