@@ -7,6 +7,7 @@
 //! passed in, which is what keeps every function testable.
 #![forbid(unsafe_code)]
 
+pub mod calendar;
 pub mod candle;
 pub mod chart;
 pub mod format;
@@ -19,6 +20,7 @@ pub mod studies;
 pub mod time;
 pub mod timeframe;
 
+pub use calendar::Calendar;
 pub use candle::Candle;
 pub use indicators::Series;
 pub use timeframe::{ChartTimeframe, Interval};

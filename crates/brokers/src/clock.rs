@@ -380,6 +380,14 @@ impl NseClock {
         }
     }
 
+    /// The calendar as a chart reads it: the holidays, and the days with hours
+    /// of their own (day, open, close: IST minutes), a weekend's day opened included.
+    pub fn calendar(&self) -> (Vec<i64>, Vec<(i64, u32, u32)>) {
+        let closed = self.holidays.keys().filter(|d| self.holiday(**d).is_some()).map(|d| d.0).collect();
+        let opened = self.open.iter().filter(|d| d.is_weekend() && !self.special.contains_key(d)).map(|d| (d.0, OPEN_MIN, CLOSE_MIN));
+        (closed, self.special.values().map(|s| (s.date.0, s.open.0, s.close.0)).chain(opened).collect())
+    }
+
     /// The IST date `ms` falls on.
     pub fn ist_date(ms: i64) -> IstDate {
         IstDate::of_ms(ms)
@@ -639,6 +647,15 @@ mod tests {
         assert_eq!(back[0], date("2026-11-13"));
         assert!(!back.contains(&date("2026-11-24")));
         assert!(back.iter().all(|d| !d.is_weekend()));
+    }
+
+    #[test]
+    fn a_chart_s_calendar_holds_the_holidays_and_the_special_days() {
+        let clock = NseClock::from_json(r#"{ "holidays": { "2027-02-17": "Mahashivratri" }, "open": ["2027-02-06", "2027-01-26"], "special": [{ "date": "2026-11-08", "label": "Muhurat trading", "open": "18:00", "close": "19:00" }] }"#).unwrap();
+        let (closed, special) = clock.calendar();
+        assert_eq!(closed.len(), NSE_HOLIDAYS.len(), "one more, and one opened");
+        assert!(closed.contains(&date("2027-02-17").0) && !closed.contains(&date("2027-01-26").0));
+        assert_eq!(special, [(date("2026-11-08").0, 18 * 60, 19 * 60), (date("2027-02-06").0, OPEN_MIN, CLOSE_MIN)]);
     }
 
     #[test]

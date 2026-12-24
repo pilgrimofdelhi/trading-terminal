@@ -226,6 +226,12 @@ impl ChartEngine {
         self.chart.set_session_len(length.filter(|l| l.is_finite()).map_or(0, |l| l as i64));
     }
 
+    /// The market's holidays, days since the epoch, and its days with hours of
+    /// their own, `[day, open, close, …]`, ms after UTC midnight.
+    pub fn set_holidays(&mut self, closed: &[f64], special: &[f64]) {
+        self.chart.set_holidays(closed, special);
+    }
+
     /// `1d`, `1w`, `1M`, `asia`, `london`, `ny`, `intraday` or `custom` draws
     /// TPO profiles of that period; empty, candles.
     pub fn set_tpo(&mut self, raw: &str) {

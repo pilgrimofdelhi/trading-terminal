@@ -324,6 +324,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/depth/recordings", get(crate::depth::recordings).put(crate::depth::set_recordings).delete(crate::depth::delete_recordings))
         .route("/rvol", get(crate::rvol::rows))
         .route("/nse/session", get(crate::brokers::nse_session))
+        .route("/nse/calendar", get(crate::brokers::nse_calendar))
         .route("/mtf", get(crate::mtf::current))
         .route("/mtf/upload", axum::routing::post(crate::mtf::upload).layer(axum::extract::DefaultBodyLimit::max(crate::mtf::MAX_UPLOAD)))
         .route("/relay/rest", get(relay::rest).post(relay::rest_post))

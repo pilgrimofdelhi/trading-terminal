@@ -14,7 +14,7 @@ use tradoor_core::indicators::profile::value_area;
 use tradoor_core::indicators::bar_delta;
 use tradoor_core::studies::{anchor_period, compute_study_with, idle_study, open_interest_live, parse_studies, ComputedStudy, Group, LineStyle, LineType, Pattern, StudyFill, StudyInputs, StudyKind, StudySpec, Tone, source_price, FROM_EDGE, RIGHT_EDGE};
 use tradoor_core::time::DAY;
-use tradoor_core::{Candle, ChartTimeframe, Interval};
+use tradoor_core::{Calendar, Candle, ChartTimeframe, Interval};
 use tradoor_core::timeframe::Source;
 
 use crate::color::Color;
@@ -30,6 +30,8 @@ use crate::ohlc_bars;
 use crate::volume_candles;
 use crate::theme::Theme;
 use crate::ticks;
+
+mod slots;
 
 const TIME_AXIS_HEIGHT: f32 = 22.0;
 const MIN_AXIS_WIDTH: f32 = 56.0;
@@ -800,6 +802,10 @@ pub struct Chart {
     /// Where the market's session opens, ms after UTC midnight: intraday bars
     /// count from it (`ChartTimeframe::align_at`). 0 for markets that never close.
     session_anchor: i64,
+    /// The market's hours, for the bars still to come (see `next_open`).
+    calendar: Calendar,
+    /// When the bars after the newest open, as far as any has been asked for.
+    ahead: RefCell<Vec<f64>>,
     /// How long the session runs from the anchor on a weekday, ms; 0 for a
     /// market that never closes. The countdown counts to the bell, not past it.
     session_len: i64,
@@ -958,6 +964,8 @@ impl Chart {
             liquidations: Vec::new(),
             utc_offset: 0,
             session_anchor: 0,
+            calendar: Calendar::default(),
+            ahead: RefCell::default(),
             session_len: 0,
             tpo: None,
             tpo_settings: tpo::Settings::default(),
@@ -1112,6 +1120,7 @@ impl Chart {
             self.view_ready = false;
             self.live = None;
             self.sync_bars();
+            self.ahead.get_mut().clear();
             self.live_stale = true;
             self.placed.clear();
             self.draft = None;
@@ -1129,6 +1138,8 @@ impl Chart {
         self.candles = candles;
         self.extent = None;
         self.times = self.candles.iter().map(|c| c.open_time as f64).collect();
+        self.ahead.get_mut().clear();
+        self.calendar.weekdays = self.shut_at_weekends();
         if let (Some(live), Some(last)) = (self.live, self.candles.last()) {
             if live.open_time <= last.open_time {
                 self.live = None;
@@ -1227,8 +1238,14 @@ impl Chart {
     /// The forming bar as a candle after the closed ones, or none.
     fn sync_bars(&mut self) {
         self.bars.truncate(self.candles.len());
+        let newest = self.times.last().copied();
+        self.times.truncate(self.candles.len());
         if let Some(l) = self.live {
+            self.times.push(l.open_time as f64);
             self.bars.push(Candle { open_time: l.open_time, open: l.open, high: l.high, low: l.low, close: l.close, volume: l.volume, quote_volume: None, taker_buy: None });
+        }
+        if self.times.last().copied() != newest {
+            self.ahead.get_mut().clear();
         }
     }
 
@@ -1585,6 +1602,8 @@ impl Chart {
     pub fn set_session_anchor(&mut self, anchor: i64) {
         if anchor != self.session_anchor {
             self.session_anchor = anchor;
+            self.calendar.anchor = anchor;
+            self.ahead.get_mut().clear();
             self.touch();
         }
     }
@@ -1595,6 +1614,8 @@ impl Chart {
         let len = len.clamp(0, DAY);
         if len != self.session_len {
             self.session_len = len;
+            self.calendar.len = len;
+            self.ahead.get_mut().clear();
             self.touch();
         }
     }
@@ -1605,21 +1626,7 @@ impl Chart {
     /// midnight. None while such a market is shut: nothing is counting down.
     fn countdown_end(&self, now: i64) -> Option<i64> {
         let end = self.timeframe.end_at(self.timeframe.align_at(now, self.session_anchor), self.session_anchor);
-        if self.session_len <= 0 || self.session_len >= DAY {
-            return Some(end);
-        }
-        let anchor = self.session_anchor.rem_euclid(DAY);
-        let open = (now - anchor).div_euclid(DAY) * DAY + anchor;
-        let weekend = |t: i64| matches!(tradoor_core::time::weekday(t), 0 | 6);
-        if weekend(open) || now < open || now >= open + self.session_len {
-            return None;
-        }
-        // The last weekday opening before the period ends, and its bell.
-        let mut last = (end - 1 - anchor).div_euclid(DAY) * DAY + anchor;
-        while weekend(last) && last > open {
-            last -= DAY;
-        }
-        Some(end.min(last + self.session_len))
+        self.calendar.stops(now, end)
     }
 
     /// `t` as the axis writes it.
@@ -1788,15 +1795,13 @@ impl Chart {
 
     /// The trades' marks on the bars held: worked out again only when the bars change.
     fn trades_on_bars(&self) -> Rc<Vec<TradeMark>> {
-        let live = self.live.map(|l| l.open_time);
-        let key = (self.total_bars(), self.times.first().map_or(0, |t| *t as i64), live.or(self.times.last().map(|t| *t as i64)).unwrap_or(0), self.timeframe, self.session_anchor);
+        let key = (self.total_bars(), self.times.first().map_or(0, |t| *t as i64), self.times.last().map_or(0, |t| *t as i64), self.timeframe, self.session_anchor);
         if let Some((k, marks)) = &*self.trade_marks.borrow()
             && *k == key
         {
             return marks.clone();
         }
-        let times: Vec<f64> = self.times.iter().copied().chain(live.map(|t| t as f64)).collect();
-        let marks = Rc::new(marks_of(&self.trades, &times, self.timeframe, self.session_anchor));
+        let marks = Rc::new(marks_of(&self.trades, &self.times, self.timeframe, self.session_anchor));
         self.trade_marks.replace(Some((key, marks.clone())));
         marks
     }
@@ -1928,12 +1933,15 @@ impl Chart {
             let at = e.at as f64;
             let after = self.times.partition_point(|t| *t <= at);
             let first_of_day = self.times.get(after).filter(|t| e.at.rem_euclid(DAY) == 0 && **t - at < DAY as f64).map(|_| after);
-            if first_of_day.is_none() && (after == 0 || (after == self.times.len() && self.times.last().is_none_or(|t| at - t > 31.0 * DAY as f64))) {
-                continue;
-            }
             let bar = match first_of_day {
                 // A bar opening at the mark's own instant (a daily bar) is the one.
                 Some(first) if after == 0 || self.times[after - 1] != at => first,
+                _ if after == 0 => continue,
+                // Of a day to come: on its slot in the space ahead, or the next where the market is shut.
+                _ if after == self.times.len() && e.at >= self.timeframe.end_at(self.newest_time(), self.session_anchor) => match self.slot_of_day(e.at) {
+                    Some(slot) if self.time.x(slot as f64) < f64::from(pane.plot.w) => slot,
+                    _ => continue,
+                },
                 _ => after - 1,
             };
             let n = stacked.iter().find(|(b, _)| *b == bar).map_or(0, |(_, n)| *n);
@@ -1984,7 +1992,7 @@ impl Chart {
         let price = pane.scale.price(f64::from(y));
         let newest = self.newest_time();
         for bar in self.footprint.iter().filter(|bar| bar.time <= newest) {
-            let Some(logical) = time_to_logical(&self.times, bar.time as f64) else { continue };
+            let Some(logical) = self.logical_of(bar.time as f64) else { continue };
             let s = footprint::slot(self.time.x(logical) as f32, self.time.bar_spacing as f32);
             if x < s.left || x > s.left + s.width {
                 continue;
@@ -2029,7 +2037,7 @@ impl Chart {
 
     /// Where a mark sits, or nothing when its minute is off the chart.
     fn flow_xy(&self, mark: &FlowMark, pane: &PaneView) -> Option<(f32, f32)> {
-        let logical = time_to_logical(&self.times, mark.at as f64)?;
+        let logical = self.logical_of(mark.at as f64)?;
         let x = self.time.x(logical) as f32;
         let y = pane.scale.y(mark.price) as f32;
         (x.is_finite() && y.is_finite()).then_some((x, y))
@@ -2485,7 +2493,7 @@ impl Chart {
     /// come. Put back at the next layout, by which a TPO chart's warp is settled too.
     pub fn pin_view(&mut self, time: i64) {
         if self.view_pin.is_none() {
-            self.view_pin = time_to_logical(&self.times, time as f64).map(|logical| (time, self.time.x(logical)));
+            self.view_pin = self.logical_of(time as f64).map(|logical| (time, self.time.x(logical)));
             self.touch();
         }
     }
@@ -2611,7 +2619,7 @@ impl Chart {
     }
 
     fn frame_span(&mut self, from: i64, to: i64) {
-        let (Some(a), Some(b)) = (time_to_logical(&self.times, from as f64), time_to_logical(&self.times, to as f64)) else { return };
+        let (Some(a), Some(b)) = (self.logical_of(from as f64), self.logical_of(to as f64)) else { return };
         // Asked for as the bars arrive, before a frame has counted them.
         self.settle_bars();
         self.time.show_between(a, b, 3.0);
@@ -2903,7 +2911,7 @@ impl Chart {
             self.time.clamp();
             // Bars and warp settled: the bar held goes back where it stood.
             if let Some((time, x)) = self.view_pin.take() {
-                if let Some(logical) = time_to_logical(&self.times, time as f64) {
+                if let Some(logical) = self.logical_of(time as f64) {
                     self.time.right_offset += (self.time.x(logical) - x) / self.time.bar_spacing;
                     self.time.clamp();
                 }
@@ -3794,7 +3802,7 @@ impl Chart {
             let (mut t, mut i) = (last.time, n);
             loop {
                 let x = self.time.x(i as f64) as f32;
-                let next = self.timeframe.end_at(t, self.session_anchor);
+                let next = self.next_open(t);
                 if x >= plot_w || next <= t {
                     break;
                 }
@@ -4063,7 +4071,7 @@ impl Chart {
             // server never recorded leaves a gap rather than shifting the rest.
             let newest = self.newest_time();
             let placed: Vec<(f64, &footprint::Bar)> =
-                self.footprint.iter().filter(|bar| bar.time <= newest).filter_map(|bar| time_to_logical(&self.times, bar.time as f64).map(|l| (l, bar))).collect();
+                self.footprint.iter().filter(|bar| bar.time <= newest).filter_map(|bar| self.logical_of(bar.time as f64).map(|l| (l, bar))).collect();
             footprint::paint(f, &view, &placed, self.footprint_options, self.footprint_step(&price));
             // Its top edge lights up when it is about to be taken, or is held.
             if let Some(top) = self.table_top().filter(|_| matches!(self.drag, Drag::Table { .. }) || self.crosshair.is_some_and(|(x, y)| x < price.plot.w && self.tool.is_none() && self.on_table_edge(y))) {
@@ -4167,14 +4175,14 @@ impl Chart {
                 }
             }
             self.paint_tags(f, &pane, tags);
-            let last = self.times.len().saturating_sub(1) as f64;
+            let last = self.candles.len().saturating_sub(1) as f64;
             let ahead = self.styles.number(&study.id, "ahead", LEVEL_AHEAD_BARS).within(0.0, 500.0).round();
             for seg in &study.segments {
                 let own = self.styles.of(&study.id, seg.key);
                 if own.off {
                     continue;
                 }
-                let (Some(l0), Some(l1)) = (time_to_logical(&self.times, seg.from as f64), time_to_logical(&self.times, seg.to as f64)) else { continue };
+                let (Some(l0), Some(l1)) = (self.logical_of(seg.from as f64), self.logical_of(seg.to as f64)) else { continue };
                 let (x0, mut x1) = (self.time.x(l0) as f32, self.time.x(l1) as f32);
                 // A level still in force runs on into the space ahead, as far as its label still fits.
                 if l1 >= last && ahead > 0.0 {
@@ -4751,7 +4759,7 @@ impl Chart {
     fn paint_boxes(&self, f: &mut Frame, pane: &PaneView, study: &ComputedStudy) {
         for b in &study.boxes {
             let own = self.styles.of(&study.id, b.key);
-            let (Some(l0), Some(l1)) = (time_to_logical(&self.times, b.from as f64), time_to_logical(&self.times, b.to as f64)) else { continue };
+            let (Some(l0), Some(l1)) = (self.logical_of(b.from as f64), self.logical_of(b.to as f64)) else { continue };
             let (x0, x1) = (self.time.edge_x(l0) as f32, self.time.edge_x(l1 + 1.0) as f32);
             if own.off || x1 < 0.0 || x0 > pane.plot.w {
                 continue;
@@ -5039,7 +5047,7 @@ impl Chart {
     /// newest, between bar positions, so a box drawn out into the future keeps
     /// its length.
     fn drawing_logical(&self, shape: &DrawingShape, time: f64) -> Option<f64> {
-        let logical = time_to_logical(&self.times, time)?;
+        let logical = self.logical_of(time)?;
         let longer = shape.timeframe.is_some_and(|tf| bar_span(tf) < bar_span(self.timeframe));
         let newest = self.bar(self.total_bars().checked_sub(1)?)?.time;
         let held = self.times.first().is_some_and(|first| time >= *first) && time < self.timeframe.end_at(newest, self.session_anchor) as f64;
@@ -5438,7 +5446,7 @@ impl Chart {
 
     fn anchor_in(&self, pane: usize, x: f32, y: f32) -> Option<Anchor> {
         let pane = self.panes.get(pane)?;
-        let time = logical_to_time(&self.times, self.time.logical(f64::from(x)))?;
+        let time = self.time_of(self.time.logical(f64::from(x)))?;
         let price = pane.scale.price(f64::from(y));
         (time.is_finite() && price.is_finite()).then_some(Anchor { time, price })
     }
@@ -5659,7 +5667,7 @@ impl Chart {
     /// nearest; or, `square`, as far up or down from it as along. It stays on its bar.
     fn true_to(&self, from: Anchor, a: Anchor, square: bool) -> Anchor {
         let Some(scale) = self.panes.get(self.draw_pane).map(|p| p.scale) else { return a };
-        let x = |t: f64| time_to_logical(&self.times, t).map(|l| self.time.x(l));
+        let x = |t: f64| self.logical_of(t).map(|l| self.time.x(l));
         let (Some(x0), Some(x1)) = (x(from.time), x(a.time)) else { return a };
         let (y0, y1) = (scale.y(from.price), scale.y(a.price));
         let (dx, dy) = (x1 - x0, y1 - y0);
@@ -5708,7 +5716,7 @@ impl Chart {
                     return *p;
                 }
                 Anchor {
-                    time: time_to_logical(&self.times, p.time).and_then(|l| logical_to_time(&self.times, l + bars)).unwrap_or(p.time),
+                    time: self.logical_of(p.time).and_then(|l| self.time_of(l + bars)).unwrap_or(p.time),
                     price: scale.untransform(scale.transform(p.price) + rise),
                 }
             })
@@ -6195,7 +6203,7 @@ impl Chart {
     /// The slot holding the linked crosshair's time — the bar it falls in at
     /// this chart's timeframe — when it is on screen.
     fn linked_slot(&self) -> Option<i64> {
-        let slot = time_to_logical(&self.times, self.linked_cross? as f64)?.floor() as i64;
+        let slot = self.logical_of(self.linked_cross? as f64)?.floor() as i64;
         let x = self.time.x(slot as f64);
         (x >= 0.0 && x < f64::from(self.plot_width())).then_some(slot)
     }
@@ -6203,13 +6211,13 @@ impl Chart {
     /// The time at the plot's right edge, for a layout that keeps the charts'
     /// time in step.
     pub fn edge_time(&self) -> Option<i64> {
-        Some(logical_to_time(&self.times, self.time.visible().1)?.round() as i64)
+        Some(self.time_of(self.time.visible().1)?.round() as i64)
     }
 
     /// Scrolls so the plot's right edge is at `time`, as another chart of the
     /// layout is, each chart keeping its own zoom.
     pub fn set_edge_time(&mut self, time: i64) {
-        let Some(right) = time_to_logical(&self.times, time as f64) else { return };
+        let Some(right) = self.logical_of(time as f64) else { return };
         self.time.end_at(right);
         self.time.clamp();
         self.view_ready = true;
@@ -6543,11 +6551,7 @@ impl Chart {
             return self.bar(slot as usize).map(|b| b.time);
         }
         if slot >= n {
-            let mut t = self.bar((n - 1) as usize)?.time;
-            for _ in 0..(slot - n + 1).min(100_000) {
-                t = self.timeframe.end_at(t, self.session_anchor);
-            }
-            return Some(t);
+            return self.time_of(slot as f64).map(|t| t.round() as i64);
         }
         let first = self.bar(0)?.time;
         let step = self.bar(1).map_or(self.timeframe.end_at(first, self.session_anchor) - first, |b| b.time - first);
@@ -10624,15 +10628,17 @@ mod tests {
         }
         let mut c = Chart::new(ChartTimeframe::parse("15m").unwrap());
         c.resize(1000.0, 600.0, 1.0);
+        c.set_session_anchor(13_500_000);
+        c.set_session_len(22_500_000);
         c.set_candles(bars.clone());
         c.render(day0 + 3 * DAY);
-        // Results on Tuesday, and a holiday's (Saturday 19th) mark past the bars.
-        c.set_events(vec![EventMark { at: day0 + DAY, kind: 2 }, EventMark { at: day0 + 5 * DAY, kind: 3 }]);
+        // Results on Tuesday, Thursday's meeting to come, and the 19th's, two sessions past the room ahead.
+        c.set_events(vec![EventMark { at: day0 + DAY, kind: 2 }, EventMark { at: day0 + 3 * DAY, kind: 3 }, EventMark { at: day0 + 5 * DAY, kind: 3 }]);
         c.render(day0 + 3 * DAY);
         let places = c.event_places(&c.panes[0]);
         let x_of = |i: usize| c.time.x(i as f64) as f32;
         assert_eq!(places[0].1, x_of(25), "Tuesday's 09:15 bar, not Monday's 15:15");
-        assert_eq!(places[1].1, x_of(74), "a day with no bars after it: the last bar before");
+        assert_eq!((places.len(), places[1].1), (2, x_of(75)), "a day to come on its first slot, never on the newest bar");
         // On daily bars, the day's own bar.
         let mut d = Chart::new(ChartTimeframe::parse("1d").unwrap());
         d.resize(1000.0, 600.0, 1.0);

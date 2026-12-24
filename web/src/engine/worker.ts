@@ -25,6 +25,7 @@ import { serverTicker } from '../lib/liquidation-venues';
 import { coinOf, oiVenues, OpenInterestFeed } from './open-interest';
 import { liqQuery } from './liq-levels';
 import { setIndexAuth } from './index-auth';
+import { askHolidays, holidays } from './holidays';
 import { StreamHub, type KlineMsg, type SocketState, type StreamListener, type StreamMsg } from './streams';
 import { loadFace } from './face';
 import { onWake } from './reach';
@@ -841,6 +842,16 @@ class Slot {
     this.series = null;
   }
 
+  /** An Indian market's holidays, for the bars to come: as known, and again once the server's are in. */
+  setHolidays(): void {
+    if (this.anchor !== NSE_SESSION_ANCHOR) return;
+    const { closed, special } = holidays();
+    this.engine.set_holidays(closed, special);
+    askHolidays(() => {
+      for (const slot of slots.values()) slot.setHolidays();
+    });
+  }
+
   async load(market: string, timeframe: string, bars = CHART_BARS, force = false): Promise<void> {
     if (!force && market === this.market && timeframe === this.timeframe && bars === this.bars && !this.status.error) return;
     this.detach();
@@ -850,6 +861,7 @@ class Slot {
     this.timeframe = timeframe;
     this.anchor = sessionAnchor(market);
     this.engine.set_session_anchor(this.anchor, this.anchor === NSE_SESSION_ANCHOR ? NSE_SESSION_LENGTH : 0);
+    this.setHolidays();
     this.bars = bars;
     this.depth = 0;
     this.closed = emptyCols();
