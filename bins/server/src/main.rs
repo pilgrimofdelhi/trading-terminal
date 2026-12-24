@@ -83,6 +83,7 @@ mod trade;
 mod research;
 mod session;
 mod signals;
+mod splits;
 mod telegram;
 mod trades;
 mod tradebook;

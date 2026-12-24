@@ -126,6 +126,9 @@ export interface Drawing {
   style: Style;
   label: string | null;
   createdAt: number;
+  /** An Indian stock's: the newest day of the bars its prices are on, sent back with a change; and the splits they were carried over. */
+  terms?: number | null;
+  splits?: SplitAction[] | null;
 }
 
 /** A market's candle chart and its TPO chart keep separate drawings, and the training chart its own. */
@@ -182,6 +185,13 @@ export interface AlertRule {
   timeframe?: string | null;
 }
 
+/** A split, bonus or consolidation: its ex-date (days since the epoch), what older prices are scaled by, and its name (`1:5 split`). */
+export interface SplitAction {
+  day: number;
+  factor: number;
+  words: string;
+}
+
 export interface Alert extends AlertRule {
   id: number;
   market: string;
@@ -194,6 +204,11 @@ export interface Alert extends AlertRule {
   triggerPrice: number | null;
   /** What the market cost when the level was set: which way it is reached. */
   startPrice: number | null;
+  /** An Indian stock's: the splits, bonuses and consolidations its price was carried over since it was set, and what it was set at. */
+  splits?: SplitAction[] | null;
+  setAt?: number | null;
+  /** The day its price is in the terms of, days since the epoch: sent back with a new one. */
+  terms?: number;
   /** How its line is drawn; what is left out is the chart's default. */
   style?: AlertStyle;
   /** An alert that keeps running after it fires: a rule one once per bar close, a price one every time. */
@@ -770,20 +785,20 @@ export const api = {
   },
   /** `fresh`: today read again from Nasdaq, which the server allows once a minute whoever asks. */
   econ: (fresh = false) => json<{ events: EconEvent[]; pending: number }>(fresh ? '/api/econ?fresh=1' : '/api/econ'),
-  drawings: (market: string, timeframe: string, chart: ChartKind) => json<{ count: number; drawings: Drawing[] }>(`/api/drawings?${scope(market, timeframe, chart)}`),
-  createDrawing: (market: string, timeframe: string, chart: ChartKind, input: { kind: string; points: DrawingPoint[]; label?: string; style?: Style }) =>
+  drawings: (market: string, timeframe: string, chart: ChartKind) => json<{ count: number; drawings: Drawing[]; terms?: number | null }>(`/api/drawings?${scope(market, timeframe, chart)}`),
+  createDrawing: (market: string, timeframe: string, chart: ChartKind, input: { kind: string; points: DrawingPoint[]; label?: string; style?: Style; terms?: number | null }) =>
     json<{ drawing: Drawing }>(`/api/drawings?${scope(market, timeframe, chart)}`, { method: 'POST', body: input }),
-  updateDrawing: (id: number, patch: { points?: DrawingPoint[]; label?: string | null; style?: Style }) => json<{ drawing: Drawing }>(`/api/drawings/${id}`, { method: 'PATCH', body: patch }),
+  updateDrawing: (id: number, patch: { points?: DrawingPoint[]; label?: string | null; style?: Style; terms?: number | null }) => json<{ drawing: Drawing }>(`/api/drawings/${id}`, { method: 'PATCH', body: patch }),
   deleteDrawing: (id: number) => json<{ id: number }>(`/api/drawings/${id}`, { method: 'DELETE' }),
   clearDrawings: (market: string, timeframe: string, chart: ChartKind) => json<{ deleted: number }>(`/api/drawings?${scope(market, timeframe, chart)}`, { method: 'DELETE' }),
   alerts: () => json<{ alerts: Alert[]; log: AlertLog[]; account?: boolean }>('/api/alerts'),
   createAlert: (input: { market: string; condition: AlertCondition; price: number; message?: string | null; atPrice?: number; style?: AlertStyle; repeat?: boolean } | { market: string; rule: string; timeframe: string; repeat: boolean; message?: string | null; markets?: string[] | null } | { market: string; script: AlertScript; timeframe: string; repeat: boolean; message?: string | null; markets?: string[] | null }) =>
     json<{ alert: Alert }>('/api/alerts', { method: 'POST', body: input }),
-  updateAlert: (id: number, patch: { price?: number; condition?: AlertCondition; message?: string | null; active?: boolean; atPrice?: number; style?: AlertStyle; rule?: string; script?: AlertScript; timeframe?: string; repeat?: boolean; markets?: string[]; rearm?: boolean }) =>
+  updateAlert: (id: number, patch: { price?: number; terms?: number; condition?: AlertCondition; message?: string | null; active?: boolean; atPrice?: number; style?: AlertStyle; rule?: string; script?: AlertScript; timeframe?: string; repeat?: boolean; markets?: string[]; rearm?: boolean }) =>
     json<{ alert: Alert }>(`/api/alerts/${id}`, { method: 'PATCH', body: patch }),
   /** `bar`: a rule or script alert's, the open time of the bar it fired on; `market`: a watchlist alert's, the one it fired on; `text`: what a script's alerts said. */
-  triggerAlert: (id: number, value: number, from?: number | null, bar?: number, market?: string, text?: string | null) =>
-    json<{ alert: Alert; log: AlertLog | null }>(`/api/alerts/${id}`, { method: 'PATCH', body: { triggered: { value, from, bar, market, text } } }),
+  triggerAlert: (id: number, value: number, from?: number | null, bar?: number, market?: string, text?: string | null, level?: number) =>
+    json<{ alert: Alert; log: AlertLog | null }>(`/api/alerts/${id}`, { method: 'PATCH', body: { triggered: { value, from, bar, market, text, level } } }),
   deleteAlert: (id: number) => send(`/api/alerts/${id}`, { method: 'DELETE' }),
   clearAlerts: (which: 'stopped' | 'active' | 'all') => json<{ deleted: number }>(`/api/alerts?which=${which}`, { method: 'DELETE' }),
   restartAlerts: () => json<{ restarted: number }>('/api/alerts/restart', { method: 'POST' }),

@@ -501,6 +501,9 @@ export function answer(path, q) {
       return { asOf: '2026-12-15', source: 'dhan', stocks: Object.fromEntries(STOCKS.slice(0, 6).map(([s], i) => [s, { leverage: i % 2 ? 4.5 : 5 }])) };
     case '/api/broker/status':
       return { brokers: [{ id: 'dhan', name: 'Dhan', configured: true, owner: true, token: { valid: true, expiresAt: NOW + 20 * 3_600_000 }, tokenSource: 'saved', live: true, subscribed: 187, wanted: 212, max: 1_000 }] };
+    case '/api/nse/calendar':
+      // Christmas 2026 and Republic Day 2027; Muhurat trading, a Sunday evening's hour.
+      return { closed: [20_812, 20_844], special: [[20_765, 1_080, 1_140]] };
     case '/api/nse/session':
       return { state: 'open', phase: 'Normal market', date: '2026-12-15', ist: '11:30', tradingDay: true };
     case '/api/broker/account':

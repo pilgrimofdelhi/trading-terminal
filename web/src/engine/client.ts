@@ -2,9 +2,11 @@
  * The page's side of the engine worker. One worker serves every chart, so they
  * share WASM memory, loaded history and exchange sockets.
  */
+import { createSignal } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { nextPrice, type LastPrice } from '../lib/last-price';
 import { authHeaders } from '../lib/owner';
+import { Journal } from './journal';
 import type { CallName, ChartBars, Calls, ChartEvent, ChartStatus, FromWorker, Legend, ReplayState, StudyDefinition, StudyMeta, ToWorker } from './protocol';
 
 export interface SlotHandlers {
@@ -40,6 +42,13 @@ export const lastPrice = (panelId: string): LastPrice | undefined => prices[pane
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 let nextRequest = 1;
 let nextSlot = 1;
+/** What this engine has been told, for one started in its place. */
+const journal = new Journal();
+const [run, setRun] = createSignal(1);
+/** Which engine this is, counted from 1: what is held by one alone (a heatmap's port, a footprint's cells) is made again as it changes. */
+export const engineRun = run;
+/** Whether this engine's WebAssembly is in. */
+let ready = false;
 
 function fail(message: string): void {
   failure = message;
@@ -48,9 +57,36 @@ function fail(message: string): void {
   for (const listener of failureListeners) listener(message);
 }
 
+/** What watches the engine and starts another in its place, loaded once the page has settled: the network may be what is gone by then. */
+let keeper: typeof import('./restart') | undefined;
+const loadKeeper = () => import('./restart').then((m) => (keeper ??= m));
+
+/** An engine that died, or stopped answering, replaced by another told all it was (restart.ts). */
+async function restart(why: string): Promise<void> {
+  const old = worker;
+  if (!old || failure) return;
+  old.onmessage = old.onerror = null;
+  old.terminate();
+  ready = false;
+  console.warn('chart engine started again:', why);
+  await loadKeeper().catch(() => {});
+  const message = 'the chart engine was started again';
+  for (const p of pending.values()) p.reject(new Error(message));
+  pending.clear();
+  if (!keeper?.again()) return fail('the chart engine stopped several times; reload the page (what is saved is safe)');
+  worker = null;
+  keeper.retell(journal, charts.values(), engine());
+  setRun((n) => n + 1);
+}
+
 function dispatch(msg: FromWorker): void {
+  journal.heard(msg);
   switch (msg.t) {
     case 'ready':
+      ready = true;
+      return;
+    case 'crashed':
+      void restart(msg.message);
       return;
     case 'fatal':
       fail(msg.message);
@@ -85,7 +121,10 @@ function dispatch(msg: FromWorker): void {
       else if (msg.t === 'event') h.event(msg.event);
       else if (msg.t === 'replay') h.replay(msg.value);
       else if (msg.t === 'bars') h.bars?.(msg.value);
-      else h.status(msg.value);
+      else {
+        h.status(msg.value);
+        keeper?.drawn(journal, msg, worker!);
+      }
     }
   }
 }
@@ -98,7 +137,11 @@ function engine(): Worker {
     heardAt = Date.now();
     dispatch(e.data);
   };
-  worker.onerror = (e) => fail(e.message || 'the chart engine stopped');
+  // An error the engine did not catch is said (App hears it) and no more: it draws on. One that never started is started again.
+  worker.onerror = (e) => {
+    if (!ready) void restart(e.message || 'it did not start');
+  };
+  if (workersMade === 1) setTimeout(() => void loadKeeper().then((k) => k.watch(() => (ready && !failure ? worker : null), () => heardAt, restart), () => {}), 3_000);
   // Signing in or out loads the page again: the headers of this load serve the worker's life.
   worker.postMessage({ t: 'auth', headers: authHeaders() } satisfies ToWorker);
   return worker;
@@ -109,11 +152,9 @@ function engine(): Worker {
 export const warmEngine = (): void => void engine();
 
 export function send(msg: ToWorker, transfer: Transferable[] = []): void {
+  journal.sent(msg);
   engine().postMessage(msg, transfer);
 }
-
-// Development only: `__tradoorSend({ t: 'loseGpu', id: 'chart-0', ms: 1500 })` in the console.
-if (import.meta.env.DEV) (globalThis as { __tradoorSend?: typeof send }).__tradoorSend = send;
 
 export function call<K extends CallName>(name: K, args: Calls[K]['args']): Promise<Calls[K]['result']> {
   if (failure) return Promise.reject(new Error(failure));
@@ -127,6 +168,7 @@ export function call<K extends CallName>(name: K, args: Calls[K]['args']): Promi
 export interface HeldChart {
   /** The engine slot's id. */
   readonly id: string;
+  /** Another once the engine was started again (`engineRun`), as the two after it. */
   readonly gl: HTMLCanvasElement;
   readonly text: HTMLCanvasElement;
   /** The liquidation feed, over the other two: a hit moving redraws it alone. */

@@ -459,6 +459,8 @@ export type ToWorker =
 export type FromWorker =
   | { t: 'ready' }
   | { t: 'fatal'; message: string }
+  /** The WebAssembly trapped: its memory is not to be trusted, and the page starts another engine. */
+  | { t: 'crashed'; message: string }
   | { t: 'cursor'; id: string; value: string }
   | { t: 'legend'; id: string; value: Legend }
   | { t: 'studies'; id: string; value: StudyMeta[] }

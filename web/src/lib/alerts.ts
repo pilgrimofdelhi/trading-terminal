@@ -18,6 +18,7 @@ import { api, catalog, errorText, type Alert, type AlertCondition, type AlertKin
 import { alertTitle, EVERY_TIME_GAP_MS, fires, onClose, rearms, rose } from './alert-rules';
 import { watchDay } from './day-feed';
 import { formatPrice, priceDecimals } from './format';
+import { stockExchange } from './markets';
 import { readJson, readPref, writePref } from './prefs';
 import { toast } from './toasts';
 import { activate, addPanel, newPanel, tabsOf } from '../workspace/model';
@@ -75,10 +76,14 @@ const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('t
 /** Tells the other tabs the list changed. */
 const changed = () => channel?.postMessage('changed');
 
+/** When the list was last read. */
+export let listedAt = 0;
+
 export async function loadAlerts(): Promise<void> {
   try {
     const { alerts, log, account } = await api.alerts();
     setState({ alerts, log, loaded: true, error: null, account: account !== false });
+    listedAt = Date.now();
   } catch (e) {
     setState({ loaded: true, error: errorText(e) });
   }
@@ -142,7 +147,7 @@ export async function editRuleAlert(id: number, patch: { rule?: string; script?:
 }
 
 export async function editAlert(id: number, patch: { price?: number; condition?: AlertCondition; message?: string | null; atPrice?: number; repeat?: boolean }): Promise<void> {
-  const { alert } = await api.updateAlert(id, patch);
+  const { alert } = await api.updateAlert(id, patch.price === undefined ? patch : { ...patch, terms: state.alerts.find((a) => a.id === id)?.terms });
   upsert(alert);
   changed();
 }
@@ -288,7 +293,7 @@ function watch(): void {
           last.delete(m);
         }
       }
-      for (const m of want) if (!subs.has(m)) subs.set(m, watchDay(m, (day) => onPrice(m, day.close)));
+      for (const m of want) if (!subs.has(m)) subs.set(m, watchDay(m, stockExchange(m) ? (day) => void import('./stock-alerts').then((k) => k.onStockPrice(m, day.close)) : (day) => onPrice(m, day.close)));
     });
   });
 }

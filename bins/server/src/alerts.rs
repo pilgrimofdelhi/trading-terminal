@@ -29,7 +29,10 @@ use tradoor_core::ChartTimeframe;
 use tradoor_store::now_ms;
 use tradoor_venues::MarketRef;
 
+use tradoor_brokers::clock::IstDate;
+
 use crate::api::{owner, ApiError, ApiResult, AppState};
+use crate::splits;
 
 pub const CONDITIONS: [&str; 5] = ["crossing", "crossing_up", "crossing_down", "greater", "less"];
 /// Alerts one account keeps: indicator and script alerts, and price alerts.
@@ -41,7 +44,7 @@ const MAX_MESSAGE: usize = 280;
 /// Markets one watchlist alert may name.
 pub const MAX_MARKETS: usize = 50;
 
-const COLUMNS: &str = "id, market, condition, price, message, active, created_at, triggered_at, trigger_price, start_price, style, rule, timeframe, repeat, last_bar, markets, script_name, source, inputs, error, armed";
+const COLUMNS: &str = "id, market, condition, price, message, active, created_at, triggered_at, trigger_price, start_price, style, rule, timeframe, repeat, last_bar, markets, script_name, source, inputs, error, armed, splits, original->>'price'";
 /// A price alert firing every time fires again no sooner than this.
 pub const EVERY_TIME_GAP_MS: i64 = 60_000;
 const LOG_COLUMNS: &str = "id, alert_id, market, condition, price, message, time, value, start_price, rule, timeframe, text";
@@ -63,6 +66,16 @@ pub fn title_of(r: &tokio_postgres::Row) -> Option<String> {
     rule_title(r.get::<_, Option<String>>(11).as_deref()).or_else(|| r.get(16))
 }
 
+/// Mumbai's day, days since the epoch: a price alert's price is always in its terms.
+fn today() -> i64 {
+    IstDate::of_ms(now_ms()).0
+}
+
+/// An owner's price alerts on Indian stocks, or one of them, carried over the splits gone ex by now.
+async fn carried(state: &AppState, client: &tokio_postgres::Client, owner: &str, only: Option<i64>) -> Result<(), tokio_postgres::Error> {
+    splits::alerts(client, owner, only, now_ms(), |m| splits::of_market(state, m), |m| state.indices.closes_of(m)).await
+}
+
 fn row_json(r: &tokio_postgres::Row) -> Value {
     json!({
         "id": r.get::<_, i64>(0), "market": r.get::<_, String>(1), "condition": r.get::<_, String>(2), "price": r.get::<_, f64>(3),
@@ -74,6 +87,9 @@ fn row_json(r: &tokio_postgres::Row) -> Value {
         "script": r.get::<_, Option<String>>(17).map(|source| json!({ "name": r.get::<_, Option<String>>(16), "source": source, "inputs": r.get::<_, Option<Vec<f64>>>(18).unwrap_or_default() })),
         "error": r.get::<_, Option<String>>(19),
         "armed": r.get::<_, bool>(20),
+        // The splits its price was carried over (splits.rs), and the price it was set at.
+        "splits": r.get::<_, Option<Value>>(21), "setAt": r.get::<_, Option<String>>(22).and_then(|p| p.parse::<f64>().ok()),
+        "terms": today(),
     })
 }
 
@@ -247,6 +263,7 @@ pub fn parse_body(body: &Value) -> Result<AlertInput, String> {
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let client = state.pool.get().await?;
+    carried(&state, &client, &owner, None).await?;
     let alerts = client.query(&format!("SELECT {COLUMNS} FROM alert WHERE owner = $1 ORDER BY id DESC"), &[&owner]).await?;
     let log = client
         .query(&format!("SELECT {LOG_COLUMNS} FROM alert_log WHERE owner = $1 ORDER BY time DESC, id DESC LIMIT $2"), &[&owner, &LOG_KEPT])
@@ -353,7 +370,7 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(body
     }
     let row = client
         .query_one(
-            &format!("INSERT INTO alert (owner, market, condition, price, message, created_at, start_price, style, rule, timeframe, repeat, markets, script_name, source, inputs) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING {COLUMNS}"),
+            &format!("INSERT INTO alert (owner, market, condition, price, message, created_at, start_price, style, rule, timeframe, repeat, markets, script_name, source, inputs, basis_day) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING {COLUMNS}"),
             &[
                 &owner,
                 &input.market,
@@ -370,6 +387,7 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Json(body
                 &input.script.as_ref().map(|s| &s.name),
                 &input.script.as_ref().map(|s| &s.source),
                 &input.script.as_ref().map(|s| &s.inputs),
+                &today(),
             ],
         )
         .await?;
@@ -499,6 +517,17 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
     let owner = owner(&headers)?;
     let b = body.as_object().ok_or_else(|| ApiError::bad_request("body must be a JSON object"))?;
     let client = state.pool.get().await?;
+    // The price that met it says whether a split listed for today is in: before anything is compared.
+    let hit = b.get("triggered").and_then(|t| t.get("value")).and_then(Value::as_f64);
+    let mut shown = true;
+    let market: Option<String> = client.query_opt("SELECT market FROM alert WHERE id = $1 AND owner = $2 AND condition NOT IN ('rule', 'script')", &[&id, &owner]).await?.map(|r| r.get(0));
+    let actions = market.as_deref().and_then(|m| splits::of_market(&state, m));
+    if let (Some(a), Some(m)) = (&actions, &market) {
+        if let Some(value) = hit {
+            shown = splits::seen_today(m, a, value, now_ms());
+        }
+        carried(&state, &client, &owner, Some(id)).await?;
+    }
     let row = client.query_opt(&format!("SELECT {COLUMNS} FROM alert WHERE id = $1 AND owner = $2"), &[&id, &owner]).await?;
     let row = row.ok_or_else(|| ApiError::not_found(format!("alert {id} not found")))?;
 
@@ -515,6 +544,16 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         } else {
             None
         };
+        // A page's word is taken for a trade, but of an Indian stock it is weighed again here: its alert
+        // may be of before a split, and the price before the one that met it of yesterday's shares.
+        let approach = approach.map(|p| actions.as_ref().map_or(p, |a| splits::since(a, p, value, now)));
+        if actions.as_ref().is_some_and(|a| a.done.iter().chain(&a.ahead).any(|x| x.day <= today() && x.day > today() - 7)) {
+            let level: f64 = row.get(3);
+            let stale = t.get("level").and_then(Value::as_f64).is_some_and(|l| (l / level - 1.0).abs() > 1e-6);
+            if !shown || stale || !crate::alert_watch::fires(row.get(2), level, approach, value) {
+                return Ok(Json(json!({ "alert": answered(&client, &owner, &row).await?, "log": null })));
+            }
+        }
         let recorded = if is_rule {
             let bar = t.get("bar").and_then(Value::as_i64).ok_or_else(|| ApiError::bad_request("triggered.bar must be the open time of the bar it fired on"))?;
             record_rule_trigger(&client, &owner, id, market, value, bar, now, text.as_deref()).await?
@@ -540,7 +579,8 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         return update_rule(&client, &owner, id, &row, b).await;
     }
     let new_price = match b.get("price") {
-        Some(v) => price(Some(v)).map_err(ApiError::bad_request)?,
+        // Moved on a page that has not heard of a split since: in the terms of the day it says.
+        Some(v) => splits::moved(actions.as_ref(), row.get(1), price(Some(v)).map_err(ApiError::bad_request)?, b.get("terms").and_then(Value::as_i64), today()),
         None => row.get(3),
     };
     let new_condition = match b.get("condition") {
@@ -569,12 +609,13 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         .query_one(
             &format!(
                 "UPDATE alert SET price = $3, condition = $4, message = $5, active = $6, start_price = $8, style = $9, repeat = $10,
+                        basis_day = COALESCE($11, basis_day), splits = CASE WHEN $11 IS NULL THEN splits END, original = CASE WHEN $11 IS NULL THEN original END,
                         armed = CASE WHEN $7 THEN TRUE ELSE armed END,
                         triggered_at = CASE WHEN $7 THEN NULL ELSE triggered_at END,
                         trigger_price = CASE WHEN $7 THEN NULL ELSE trigger_price END
                  WHERE id = $1 AND owner = $2 RETURNING {COLUMNS}"
             ),
-            &[&id, &owner, &new_price, &new_condition, &new_message, &active, &restart, &start, &new_style, &new_repeat],
+            &[&id, &owner, &new_price, &new_condition, &new_message, &active, &restart, &start, &new_style, &new_repeat, &b.contains_key("price").then(today)],
         )
         .await?;
     Ok(Json(json!({ "alert": row_json(&updated) })))

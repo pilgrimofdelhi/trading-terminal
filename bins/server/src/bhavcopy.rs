@@ -1465,6 +1465,45 @@ impl Bhavcopy {
         Some(StockRef { ticker: s.ticker.clone(), name: s.name.clone(), isin: s.isin.clone(), code: s.code.clone(), actions: s.actions.clone() })
     }
 
+    /// What a listed stock's drawings and alerts are scaled by (splits.rs): of what its bars are,
+    /// the splits, bonuses and consolidations NSE's files name; and those listed to go ex.
+    pub fn splits_of(&self, symbol: &str) -> Option<crate::splits::Actions> {
+        let (ticker, isin, last, events, built) = {
+            let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+            let s = &listing.stocks[listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).ok()?];
+            (s.ticker.clone(), s.isin.clone(), s.last, s.actions.clone(), listing.newest)
+        };
+        let purposes = match self.exch {
+            Exch::Nse => self.actions_of(&ticker),
+            // BSE's by the same company's on NSE.
+            Exch::Bse => {
+                let nse = self.newer.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade)?;
+                let its = nse.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().find(|s| s.isin == isin).map(|s| s.ticker.clone())?;
+                nse.actions_of(&its)
+            }
+            Exch::NseIndex => return None,
+        };
+        let mut known: Vec<crate::splits::Action> = Vec::new();
+        for (day, purpose) in &purposes {
+            let Some((factor, words)) = crate::splits::named(purpose) else { continue };
+            // One action written two ways over the days is one.
+            if !known.iter().any(|k| k.day == *day && (k.factor - factor).abs() < 1e-9) {
+                known.push(crate::splits::Action { day: *day, factor, words });
+            }
+        }
+        // As the bars are: an action applied on the first day traded from its ex-date, by its factor (a hair off where read from a close).
+        let done = events
+            .iter()
+            .filter_map(|&(day, f)| {
+                let its: Vec<&crate::splits::Action> = known.iter().filter(|k| k.day <= day && k.day > day - 10).collect();
+                let all: f64 = its.iter().map(|k| k.factor).product();
+                (!its.is_empty() && (f / all - 1.0).abs() < 0.03).then(|| crate::splits::Action { day, factor: f, words: its.iter().map(|k| k.words.as_str()).collect::<Vec<_>>().join(" and ") })
+            })
+            .collect();
+        known.retain(|k| k.day > built);
+        Some(crate::splits::Actions { built, done, ahead: known, last })
+    }
+
     /// The listed stocks' tickers, the biggest first (NSE's shares × the last close; those with none last).
     pub fn tickers_by_size(&self) -> Vec<String> {
         let shares = self.shares();
@@ -3404,6 +3443,11 @@ pub(crate) mod tests {
         let closes: Vec<f64> = bars.iter().map(|c| c.close).collect();
         assert_eq!(closes, [1500.0, 1327.85, 1334.35, 1350.0, 1296.0], "before the ex-date halved");
         assert_eq!(bars[1].volume, 18_597_496.0, "and its volume doubled");
+        // What its drawings and alerts are carried by: the same, named; nothing ahead of the newest day.
+        let splits = b.splits_of("RELIANCE_NS").unwrap();
+        assert_eq!(splits.done.iter().map(|x| (x.day, x.factor, x.words.as_str())).collect::<Vec<_>>(), [(days_from_civil(2024, 10, 28), 0.5, "1:1 bonus")]);
+        assert_eq!((splits.built, splits.ahead.len(), splits.last), (days_from_civil(2024, 11, 29), 0, 1296.0));
+        assert!(b.splits_of("NOSUCH_NS").is_none());
         // The paging the Seasonality panel does: the page before the ex-date is adjusted too.
         let older = b.bars("RELIANCE_NS", Interval::D1, None, Some(days_from_civil(2024, 10, 28) * DAY - 1), 2);
         assert_eq!(older.iter().map(|c| c.close).collect::<Vec<_>>(), [1500.0, 1327.85]);

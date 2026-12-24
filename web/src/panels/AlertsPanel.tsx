@@ -88,6 +88,8 @@ function MarketTag(props: { market: string }) {
   );
 }
 
+const exDate = (day: number): string => new Date(day * 86_400_000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
 /** Which way the price came to the level: green up, red down, nothing unknown. */
 function Way(props: { condition: AlertKind; level: number; startPrice: number | null }) {
   const way = () => rose(props.condition, props.level, props.startPrice);
@@ -442,6 +444,11 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
                 </Show>
                 <Show when={!a.active && a.error}>
                   <div class="al-message rl-error">▲ {a.error}</div>
+                </Show>
+                <Show when={a.splits?.length && a.setAt}>
+                  <div class="al-message dim">
+                    {tlf('Adjusted for {0}: set at {1}', a.splits!.map((s) => tlf('{0} on {1}', s.words, exDate(s.day))).join(', '), formatPrice(a.setAt!, 2))}
+                  </div>
                 </Show>
                 <div class="al-sub">
                   <MarketTag market={a.market} />

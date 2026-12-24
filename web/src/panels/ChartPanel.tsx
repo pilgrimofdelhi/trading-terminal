@@ -8,7 +8,9 @@ import { lazy } from '../lib/lazy';
 import { isTypingTarget, MAC, pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
 import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRail';
-import { call, debugClient, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
+import { call, debugClient, engineRun, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
+import { onWake } from '../engine/reach';
+import { watchSize } from '../engine/size';
 import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, NoteSpot, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
 import type { BacktestState } from '../lib/backtest-state';
 import { api, catalog, errorText, type AlertStyle, type ChartKind, type Drawing, type Product } from '../lib/api';
@@ -639,6 +641,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const fpKept = (chart.footprint ??= { drawn: '', bars: [], since: null });
   /** The bars and settings the footprint on the chart is of. */
   let fpDrawn = fpKept.drawn;
+  let fpRun = engineRun();
   /** The footprint's bars on the chart now, oldest first: a right-click looks its bar up in them. */
   let fpBars = fpKept.bars as readonly Levels[];
   /** The footprint feed's loader of bars before the oldest held, while one is running that can. */
@@ -652,6 +655,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     return hand()?.offers(market(), at.time, fpBars) ? at.time : undefined;
   };
   createEffect(() => {
+    // Another engine has none of the cells: fed again.
+    if (fpRun !== (fpRun = engineRun())) fpDrawn = fpKept.drawn = '';
     const flow = tpoFlow();
     if (!footprintOn() && !flow) {
       send({ t: 'footprint', id: sid, flat: new Float64Array(), grid: 0, fitted: true });
@@ -908,6 +913,20 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   });
   // Under the journal or training, or behind a maximized chart, a workspace chart keeps its market live and draws nothing until it is seen again.
   const paused = createMemo(() => !props.training && (covered() || behindMaximized(id)));
+  // The canvas on top speaks for the picture: what it is of and the bar shown, read when a key reaches it; the arrows then move it.
+  createEffect(() => {
+    engineRun();
+    const canvas = chart.feed;
+    const name = tlf('{0}, {1} chart', symbolOf(market()), tfName(timeframe()));
+    canvas.role = 'img';
+    canvas.tabIndex = 0;
+    canvas.ariaLabel = name;
+    canvas.onfocus = () => {
+      const l = untrack(legend);
+      if (l) canvas.ariaLabel = `${name}. ${l.ohlc} ${l.change}`;
+      if (canvas.matches(':focus-visible')) focusPanel(id);
+    };
+  });
   createEffect(on(paused, (p) => chart.created && send({ t: 'visible', id: sid, value: !p }), { defer: true }));
   onMount(() => {
     box.prepend(chart.gl, chart.text, chart.feed);
@@ -929,11 +948,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         setStatus((s) => ({ ...s, loading: false, error: tlf('this browser cannot draw off the main thread ({0})', errorText(e)) }));
       }
     }
-    const observer = new ResizeObserver(() => {
-      const r = box.getBoundingClientRect();
-      send({ t: 'resize', id: sid, width: r.width, height: r.height, dpr: devicePixelRatio });
-    });
-    observer.observe(box);
+    const unwatchSize = watchSize(box, (width, height, dpr) => send({ t: 'resize', id: sid, width, height, dpr }));
     /**
      * With Smooth zoom (Settings, General), a mouse wheel's notch is glided out over
      * a few frames: each takes a share of what is left, so it eases out and adds up
@@ -1057,7 +1072,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     });
     setControllersChanged((n) => n + 1);
     onCleanup(() => {
-      observer.disconnect();
+      unwatchSize();
       box.removeEventListener('wheel', onWheel);
       cancelAnimationFrame(glide.frame);
       chartControllers.delete(id);
@@ -1342,11 +1357,23 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   // ---------------------------------------------------------------- drawings
 
   let drawingsRequest = 0;
+  /** The newest day of the bars an Indian stock's drawings are on, and when they were read. */
+  let drawnTerms: number | null | undefined;
+  let drawnAt = 0;
+  // A page left open overnight is looked at again: a stock may have been split since.
+  onCleanup(onWake(() => stockExchange(market()) && Date.now() - drawnAt > 30 * 60_000 && void loadDrawings()));
   async function loadDrawings(): Promise<void> {
     const req = ++drawingsRequest;
     try {
       const res = await api.drawings(market(), timeframe(), chartKind());
       if (req !== drawingsRequest) return;
+      // A split applied since they were read: the bars are read again with them, and the steps back are of the old prices.
+      const was = new Map(drawings().map((d) => [d.id, JSON.stringify(d.splits ?? null)]));
+      if (res.drawings.some((d) => was.has(d.id) && was.get(d.id) !== JSON.stringify(d.splits ?? null))) {
+        history.reset();
+        sendMarket(true);
+      }
+      [drawnTerms, drawnAt] = [res.terms, Date.now()];
       batch(() => {
         // One still on its way to the server stays: read as gone, its answer would delete it.
         setDrawings((list) => [...res.drawings, ...list.filter((d) => d.id < 0)]);
@@ -1436,7 +1463,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const m = market();
     const kind = chartKind();
     const tf = input.timeframe ?? timeframe();
-    const temporary: Drawing = { id: --pending, market: m, timeframe: tf, kind: input.kind, points: input.points, style: input.style, label: input.label ?? null, createdAt: Date.now() };
+    const temporary: Drawing = { id: --pending, market: m, timeframe: tf, kind: input.kind, points: input.points, style: input.style, label: input.label ?? null, createdAt: Date.now(), terms: drawnTerms };
     const r = ref ?? history.ref(temporary.id);
     history.rekey(r, temporary.id);
     if (!ref) history.record({ kind: 'create', ref: r, drawing: temporary });
@@ -1444,7 +1471,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     // A note just written is picked: its frame shows, to be dragged as wide as it should be.
     if (!ref && NOTE_KINDS.has(input.kind)) setSelected(temporary.id);
     try {
-      const { drawing } = await api.createDrawing(m, tf, kind, { kind: input.kind, points: input.points, label: input.label ?? undefined, style: input.style });
+      const { drawing } = await api.createDrawing(m, tf, kind, { kind: input.kind, points: input.points, label: input.label ?? undefined, style: input.style, terms: temporary.terms });
       setDrawError(null);
       if (dropped.delete(temporary.id)) {
         // Undone or deleted before the server answered.
@@ -1455,7 +1482,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         // The chart moved on meanwhile: the drawing stays with the market it was made on.
         const words = rewritten.get(temporary.id);
         rewritten.delete(temporary.id);
-        landed(m, kind, words ? (await api.updateDrawing(drawing.id, words)).drawing : drawing);
+        landed(m, kind, words ? (await api.updateDrawing(drawing.id, { ...words, terms: drawing.terms })).drawing : drawing);
         return true;
       }
       history.rekey(r, drawing.id);
@@ -1499,12 +1526,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const turn = (changeTurn.get(drawingId) ?? 0) + 1;
     changeTurn.set(drawingId, turn);
     try {
-      const { drawing } = await api.updateDrawing(drawingId, patch);
+      const { drawing } = await api.updateDrawing(drawingId, { ...patch, terms: current.terms });
       setDrawError(null);
       // Changed again since (dragged twice, quickly): this answer is of before that, and would put it back.
       if (changeTurn.get(drawingId) !== turn) return;
       if (onSameChart(m, kind)) setDrawings((list) => list.map((d) => (d.id === drawingId ? drawing : d)));
       tellCharts(m, kind, { saved: drawing });
+      if (current.terms && drawing.terms !== current.terms) void loadDrawings();
     } catch (e) {
       setDrawError(errorText(e));
       if (onSameChart(m, kind)) void loadDrawings();
@@ -1702,7 +1730,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const words = { label: d.label, style: d.style };
     if (!isNew && d.id < 0) return void rewritten.set(d.id, words);
     try {
-      const { drawing } = await (isNew ? api.createDrawing(d.market, d.timeframe, kind, { kind: d.kind, points: d.points, label: d.label ?? undefined, style: d.style }) : api.updateDrawing(d.id, words));
+      const { drawing } = await (isNew ? api.createDrawing(d.market, d.timeframe, kind, { kind: d.kind, points: d.points, label: d.label ?? undefined, style: d.style, terms: d.terms }) : api.updateDrawing(d.id, { ...words, terms: d.terms }));
       landed(d.market, kind, drawing);
     } catch (e) {
       setDrawError(errorText(e));
@@ -2803,7 +2831,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               </button>
             )}
           </Show>
-          <Show when={heatOn()}>
+          <Show when={heatOn() && engineRun()} keyed>
             <Heatmap sid={sid} panel={props.panel} gl={chart.gl} box={box} menu={heatMenu()} onMenu={setHeatMenu} finger={fingerCursor()} />
           </Show>
           <Show when={hoveredCell()}>

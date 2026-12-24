@@ -1,11 +1,14 @@
 import { render } from 'solid-js/web';
 import { App } from './app/App';
-import { warmEngine } from './engine/client';
+import { send, warmEngine } from './engine/client';
 import { loadOtherStreams } from './engine/streams';
 import './styles.css';
 import { installTooltips } from './lib/tooltip';
 import { startLang } from './lib/i18n';
 import { collectDiscord, LOCAL_SIGN_IN } from './lib/owner';
+
+// Development only: `__tradoorSend({ t: 'loseGpu', id: 'chart-0', ms: 1500 })` in the console.
+if (import.meta.env.DEV) (globalThis as { __tradoorSend?: typeof send }).__tradoorSend = send;
 
 start();
 
