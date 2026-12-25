@@ -63,8 +63,8 @@ Deno.test('my position: a stop above the average locks a gain in', () => {
 
 Deno.test('my position: amounts hidden, no rupees and no shares are written', () => {
   const p = positionOf(open([t('2026-10-20', true, 50, 130)]), null).position!;
-  assertEquals(averageLabel(p, 143), 'Avg · +10.0%');
-  const said = [averageLabel(p, 143), stopLabel(p, 117, 143, true), stopLabel(p, 140, 143, true), ...mineShapes(p, 117, 143, { mineHide: '1', mineBuys: '1' }, INKS).map((s) => s.label ?? '')];
+  assertEquals(averageLabel(p, 143, false), 'Avg · ₹6,500 · +10.0%');
+  const said = [averageLabel(p, 143, true), stopLabel(p, 117, 143, true), stopLabel(p, 140, 143, true), ...mineShapes(p, 117, 143, { mineHide: '1', mineBuys: '1' }, INKS).map((s) => s.label ?? '')];
   for (const s of said) assert(!/₹|\b50\b/.test(s), s);
 });
 

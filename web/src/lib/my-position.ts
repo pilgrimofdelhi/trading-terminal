@@ -120,9 +120,10 @@ export const pc = (v: number): string => `${v <= -0.05 ? '−' : v >= 0.05 ? '+'
 export const dayWords = (d: string): string => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit', timeZone: 'UTC' });
 
 /** Said short on the chart, by its axis: the whole of it is in the strip and the stop's box. */
-export function averageLabel(p: MyPosition, last: number | null): string {
+export function averageLabel(p: MyPosition, last: number | null, hide: boolean): string {
   const g = last === null ? null : gainOf(p, last);
-  return ['Avg', ...(g ? [pc(g.pct)] : [])].join(' · ');
+  // The size of it: what was paid for the shares held.
+  return ['Avg', ...(hide ? [] : [`₹${inr.format(p.cost)}`]), ...(g ? [pc(g.pct)] : [])].join(' · ');
 }
 
 export function stopLabel(p: MyPosition, stop: number, last: number | null, hide: boolean): string {
@@ -159,7 +160,7 @@ export function mineShapes(p: MyPosition | null, stop: number | null, last: numb
   const hide = mineOn(look, MINE.hide);
   const out: Shape[] = [];
   if (mineOn(look, MINE.buys)) for (const l of p.lots) out.push(line(l.price, `Bought ${hide ? '' : `${shareCount(l.qty)} · `}${dayWords(l.date)}`, inks.buy, 'dotted', 1, inks.back));
-  if (mineOn(look, MINE.avg)) out.push(line(p.avg, averageLabel(p, last), inks.avg, 'solid', 1.5, inks.back, { live: 'mine', mine: 'avg' }));
+  if (mineOn(look, MINE.avg)) out.push(line(p.avg, averageLabel(p, last, hide), inks.avg, 'solid', 1.5, inks.back, { live: 'mine', mine: 'avg' }));
   if (stop !== null && mineOn(look, MINE.stop)) out.push(line(stop, stopLabel(p, stop, last, hide), inks.stop, 'dashed', 1.5, inks.back, { live: 'mine', mine: 'stop', grab: '1' }));
   return out;
 }

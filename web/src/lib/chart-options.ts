@@ -86,7 +86,7 @@ export const FINDS: readonly { label: string; tab: Tab; words?: string }[] = [
   { label: 'Margins', tab: 'scales', words: 'top bottom right room empty bars offset' },
   { label: 'Buy and sell labels', tab: 'trades', words: 'my trades marks real paper tradebook arrows' },
   { label: 'Show on', tab: 'trades', words: 'only this chart all charts multi layout hide trades position' },
-  { label: 'Beside the tag', tab: 'trades', words: 'price quantity shares' },
+  { label: 'Beside the tag', tab: 'trades', words: 'price quantity shares amount rupees value size' },
   { label: 'My position', tab: 'trades', words: 'average cost stop holding lots add' },
   { label: 'Amounts', tab: 'trades', words: 'hide rupees private percent only' },
   { label: 'In pictures', tab: 'trades', words: 'screenshot save copy private' },

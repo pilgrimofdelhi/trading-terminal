@@ -761,7 +761,7 @@ impl ChartEngine {
     }
 
     /// The reader's own trades on this market: `[time, dated, buy, paper, qty, price, order, …]`,
-    /// and how they are drawn: `[arrows, price, quantity, buy colour, sell colour]`, a colour
+    /// and how they are drawn: `[arrows, price, quantity, buy colour, sell colour, amount]`, a colour
     /// `0xRRGGBBAA`, 0 for the theme's.
     pub fn set_trades(&mut self, flat: &[f64], style: &[f64]) {
         let fills = flat
@@ -775,7 +775,7 @@ impl ChartEngine {
             let [r, g, b, a] = v.to_be_bytes();
             (v != 0).then_some(tradoor_render::Color { r, g, b, a })
         };
-        self.chart.set_trades(fills, tradoor_render::trades::TradeStyle { arrows: on(0), price: on(1), qty: on(2), buy: ink(3), sell: ink(4) });
+        self.chart.set_trades(fills, tradoor_render::trades::TradeStyle { arrows: on(0), price: on(1), qty: on(2), buy: ink(3), sell: ink(4), amount: on(5) });
     }
 
     /// Minutes whose taker flow ran hard, as `[at, price, usd, …]`, oldest first.

@@ -42,6 +42,8 @@ pub struct TradeStyle {
     pub arrows: bool,
     pub price: bool,
     pub qty: bool,
+    /// What it came to in rupees: quantity by price.
+    pub amount: bool,
     /// The reader's own colours; the theme's candles' where none.
     pub buy: Option<Color>,
     pub sell: Option<Color>,
@@ -140,12 +142,21 @@ impl TradeMark {
     /// The figures asked for, written by the tag; empty where none are.
     pub fn figures(&self, s: &TradeStyle) -> String {
         let price = format_price(self.price, Some(2));
-        match (s.qty, s.price) {
+        let traded = match (s.qty, s.price) {
             (false, false) => String::new(),
             (true, false) => grouped(self.qty),
             (false, true) => price,
             (true, true) => format!("{} @ {price}", grouped(self.qty)),
+        };
+        match (s.amount, traded.is_empty()) {
+            (false, _) => traded,
+            (true, true) => self.rupees(),
+            (true, false) => format!("{traded} · {}", self.rupees()),
         }
+    }
+
+    fn rupees(&self) -> String {
+        format!("₹{}", grouped(self.qty * self.price))
     }
 
     /// The words beside a mark under the pointer: what, when, the price paid;
@@ -164,6 +175,9 @@ impl TradeMark {
             if several {
                 out += &format!(" in {} orders", self.orders);
             }
+        }
+        if s.amount {
+            out += &format!("\nAmount {}", self.rupees());
         }
         out
     }
@@ -317,6 +331,9 @@ mod tests {
         let (bare, full) = (TradeStyle::default(), TradeStyle { price: true, qty: true, ..TradeStyle::default() });
         assert_eq!((got[0].letter(), got[1].letter(), got[0].figures(&bare)), ("B", "S", String::new()));
         assert_eq!(got[0].figures(&full), "100 @ 101.60");
+        let amount = TradeStyle { amount: true, ..TradeStyle::default() };
+        assert_eq!([got[0].figures(&amount), got[0].figures(&TradeStyle { amount: true, ..full })], ["₹10,160", "100 @ 101.60 · ₹10,160"]);
+        assert!(got[0].detail(&amount).ends_with("\nAmount ₹10,160") && !got[0].detail(&amount).contains("Quantity"));
         assert_eq!(got[0].detail(&bare), "Buy\n14 Dec 2026, 09:20–09:58 IST\nAverage price 101.60", "no quantity unless asked for");
         assert_eq!(got[0].detail(&full), "Buy\n14 Dec 2026, 09:20–09:58 IST\nAverage price 101.60\nQuantity 100 in 2 orders");
         assert!(got[2].detail(&bare).starts_with("Paper buy (not real)\n14 Dec 2026, 09:50 IST"));

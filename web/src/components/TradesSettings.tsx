@@ -110,9 +110,10 @@ export default function TradesSettings(props: TradesSettingsProps) {
           </For>
         </div>
       </Row>
-      <Row label="Beside the tag" tip="Left out where the next trade’s would touch it. The price you paid or got, and how many shares: anyone you show the chart to sees them. With quantity off, it is not shown on hover either">
-        <Tick k={TRADES.price} label="Show price" />
+      <Row label="Beside the tag" tip="Left out where the next trade’s would touch it. What it came to in rupees, how many shares, and the price of each: anyone you show the chart to sees them. With amount or quantity off, it is not shown on hover either">
+        <Tick k={TRADES.amount} label="Show amount in ₹" />
         <Tick k={TRADES.qty} label="Show quantity" />
+        <Tick k={TRADES.price} label="Show price" />
       </Row>
       <Row label="Colours" tip="The candles’ colours until you pick your own">
         <Colour k={TRADES.buy} from="bull" label="Buy" />

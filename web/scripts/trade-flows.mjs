@@ -4933,6 +4933,13 @@ async function tradeMarks(browser) {
   check('trade marks: Show price writes it by the tags', priced[0] >= on[0] && wrote >= 3 && wrote <= 8, `${on[0]} → ${priced[0]}, written in ${wrote} places`);
   await settings();
   await tick('Show price').click();
+  // Rupees in its place: the same marks, more written by them.
+  await tick('Show amount in ₹').click();
+  await page.waitForTimeout(700);
+  if (dir) await page.screenshot({ path: `${dir}/trades-amount.png` });
+  check('trade marks: Show amount is kept with the chart', /"tradesAmount":"1"/.test(await page.evaluate(() => localStorage.getItem('tradoor:workspace'))));
+  await tick('Show amount in ₹').click();
+  await page.waitForTimeout(700);
   await page.locator('.cs-dialog .cs-group-head', { hasText: 'Buy and sell labels' }).locator('input').click();
   check('trade marks: with the marks off, the rest is greyed', await tick('Real trades').isDisabled());
   await close();
