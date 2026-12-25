@@ -1,16 +1,12 @@
-The fonts Markup's text can be in (web/src/markup/faces.ts), each under the SIL Open Font License 1.1, whole below.
-Weight 600 of npm @fontsource/<name> 5.3.1, the files as they come, unchanged.
+The fonts words on a chart and in Markup can be in (web/src/lib/word-fonts.ts), each under the SIL Open Font License 1.1, whole below.
+The files of npm @fontsource-variable/<name> 5.3.1 (architects-daughter: @fontsource/architects-daughter 5.3.1), as they come, unchanged.
 
 jost
     Copyright 2020 The Jost Project Authors (https://github.com/indestructible-type/Jost) Jost-Italic[wght].ttf: Copyright 2020 The Jost Project Authors (https://github.com/indestructible-type/Jost)
-montserrat
-    Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat) Montserrat-Italic[wght].ttf: Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
 oswald
     Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
-playfair-display
-    Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display), with Reserved Font Name "Playfair Display". PlayfairDisplay-Italic[wght].ttf: Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display), with Reserved Font Name "Playfair Display".
-dancing-script
-    Copyright 2016 The Dancing Script Project Authors (https://github.com/googlefonts/DancingScript), with Reserved Font Name 'Dancing Script'.
+architects-daughter
+    Copyright (c) 2010, Kimberly Geswein (kimberlygeswein.com)
 caveat
     Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
 

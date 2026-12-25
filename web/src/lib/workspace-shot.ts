@@ -108,6 +108,7 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
   for (const [slot, p] of charts) pictures.set(slot, await p);
 
   const { domToCanvas } = await import('modern-screenshot');
+  const lines = oneLiners(root);
   return await domToCanvas(root, {
     scale,
     backgroundColor: backgroundOf(root),
@@ -121,6 +122,8 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
       if (node instanceof HTMLInputElement && (node.type === 'checkbox' || node.type === 'radio')) node.toggleAttribute('checked', node.checked);
       // No scrollbars: a box a pixel short in the copy would show some it does not have on the page.
       if (/auto|scroll/.test(`${node.style.overflow} ${node.style.overflowX} ${node.style.overflowY}`)) node.style.setProperty('scrollbar-width', 'none');
+      if (node.dataset.oneline === 'flex') node.style.setProperty('flex-wrap', 'nowrap');
+      if (node.dataset.oneline === 'text') node.style.setProperty('white-space', 'nowrap');
       if (node.dataset.slot === undefined) return;
       const urls = pictures.get(node.dataset.slot);
       if (!urls) return;
@@ -131,7 +134,37 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
         return img;
       }));
     },
+  }).finally(() => {
+    for (const el of lines) delete el.dataset.oneline;
   });
+}
+
+/**
+ * What stands on one line on the page, marked to stay on it in the copy: letters drawn larger are a hair wider
+ * or narrower, and a figure that just fitted would go on to a second line, over the row under it.
+ */
+function oneLiners(root: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const level = (rects: DOMRect[]) => rects.length > 0 && Math.max(...rects.map((r) => r.top)) < Math.min(...rects.map((r) => r.bottom));
+  const range = document.createRange();
+  for (const el of root.querySelectorAll<HTMLElement>('*')) {
+    if (!(el instanceof HTMLElement)) continue;
+    const words = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim() !== '');
+    if (!words && el.childElementCount < 2) continue;
+    const cs = getComputedStyle(el);
+    const flex = cs.display.endsWith('flex') && cs.flexWrap === 'wrap';
+    if (!flex && !(words && cs.whiteSpace === 'normal')) continue;
+    let rects: DOMRect[];
+    if (flex) rects = [...el.children].map((c) => c.getBoundingClientRect());
+    else {
+      range.selectNodeContents(el);
+      rects = [...range.getClientRects()];
+    }
+    if (!level(rects.filter((r) => r.width > 0 && r.height > 0))) continue;
+    el.dataset.oneline = flex ? 'flex' : 'text';
+    out.push(el);
+  }
+  return out;
 }
 
 /** The first colour behind `el`, so the picture has no see-through corners. */

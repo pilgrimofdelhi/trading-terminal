@@ -50,7 +50,7 @@ export default function MyPosition(props: MyPositionProps) {
   const flip = (what: 'stop' | 'add') => setOpen((o) => (o === what ? null : what));
   return (
     <Show when={mine().settled && (mine().position || mine().why || mine().stop)}>
-      <div class="mypos" data-noshot={mineOn(props.look, MINE.pics) ? undefined : ''} onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
+      <div class="mypos" data-noshot="" onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
         <Show
           when={mine().position}
           fallback={

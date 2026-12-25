@@ -80,6 +80,13 @@
 @font-face { font-family: StonkyRoboto; src: url(/fonts/ui/Roboto.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: StonkyPlex; src: url(/fonts/ui/IBMPlexSans.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: StonkyJetBrains; src: url(/fonts/ui/JetBrainsMono.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+/* The fonts words can be in (lib/word-fonts), on the chart and in Markup; the rupee sign from a file of its own where there is one. */
+@font-face { font-family: WordsJost; src: url(/fonts/words/jost-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: WordsOswald; src: url(/fonts/words/oswald-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: WordsOswald; src: url(/fonts/words/oswald-latin-ext-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+20B9; }
+@font-face { font-family: WordsArchitects; src: url(/fonts/words/architects-daughter-latin-400-normal.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: WordsCaveat; src: url(/fonts/words/caveat-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: WordsCaveat; src: url(/fonts/words/caveat-latin-ext-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+20B9; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -1644,6 +1651,7 @@ table.venues tr.off td { color: var(--dim); }
 .dvis-quick { display: flex; gap: 8px; margin-top: 8px; }
 .dinput { height: 26px; min-width: 0; width: 120px; padding: 0 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: .75rem; }
 .dinput.narrow { width: 74px; }
+.dinput.dfont { width: 150px; }
 .dinput.narrow.place { width: 92px; }
 .dinput.when { width: 172px; }
 .dinput:focus { border-color: var(--primary); outline: 0; }

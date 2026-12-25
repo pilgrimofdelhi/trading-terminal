@@ -5,7 +5,7 @@
  * `fit` carries them to an area of another size.
  */
 import { HEX, readRuns, type Run } from '../lib/text-runs.ts';
-import { FACES } from './faces.ts';
+import { FIRST_FONT, WORD_FONTS } from '../lib/word-fonts.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
 
 export type Kind = 'pen' | 'hl' | 'line' | 'arrow' | 'rect' | 'round' | 'ellipse' | 'spot' | 'text';
@@ -34,7 +34,7 @@ export interface Mark {
   bg?: boolean;
   /** Left where there is none. */
   align?: Align;
-  /** Its font (faces.ts); the page's where there is none. */
+  /** Its font (lib/word-fonts); the page's where there is none. */
   font?: string;
   /** Words in colours of their own, in order and apart; the rest is in the text's. */
   runs?: Run[];
@@ -427,7 +427,8 @@ function readMark(v: unknown, id: number): Mark | null {
   if (typeof m.text !== 'string' || !m.text.trim()) return null;
   const text = m.text.slice(0, 5000);
   const runs = readRuns(m.runs, text.length);
-  const font = FACES.find((f) => f.id === m.font)?.id;
+  // One no longer offered is in the usual one for a text.
+  const font = typeof m.font === 'string' ? (WORD_FONTS.find((f) => f.id === m.font)?.id ?? FIRST_FONT) : undefined;
   const align = ALIGNS.find((a) => a === m.align && a !== 'left');
   return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(align && { align }), ...(font && { font }), ...(runs && { runs }) };
 }

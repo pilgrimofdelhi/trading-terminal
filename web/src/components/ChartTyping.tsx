@@ -13,11 +13,12 @@ import type { NoteSpot } from '../engine/protocol';
 import { wordsLook } from '../lib/drawing-options';
 import type { Style } from '../lib/drawing-style';
 import { luminance, parseColour, readable } from '../lib/contrast';
-import { fontLoads, fontOf } from '../lib/fonts';
+import { fontLoads, fontOf, setFontLoads } from '../lib/fonts';
 import { tl } from '../lib/i18n';
 import { LINE_GAP, lineWidth, MONO, WRAP_PX } from '../lib/note-lines';
 import { colorIn, painted, type Run } from '../lib/text-runs';
 import { CHART_THEME } from '../lib/theme';
+import { wordFont } from '../lib/word-fonts';
 import { ColorField } from './ColorField';
 import { ColouredText, type Part, Swatches, themeInks } from './ColouredText';
 import './chart-typing.css';
@@ -82,7 +83,11 @@ export default function ChartTyping(props: {
   const line = () => (props.spot.size + LINE_GAP) / scale();
   const font = createMemo(() => {
     const bold = props.style.bold === true || props.theme.fontBold === '1';
-    return `${props.style.italic === true ? 'italic ' : ''}${bold ? 'bold ' : ''}${px()}px ${fontOf(props.theme).stack || MONO}`;
+    return `${props.style.italic === true ? 'italic ' : ''}${bold ? 'bold ' : ''}${px()}px ${wordFont(props.style.textFont).stack || fontOf(props.theme).stack || MONO}`;
+  });
+  // Its file asked for, and what was measured before it came measured again.
+  createEffect(() => {
+    if (wordFont(props.style.textFont).stack) document.fonts.load(font(), 'a₹').then(() => setFontLoads((n) => n + 1), () => {});
   });
   const wide = (text: string) => ((pen.font = font()), pen.measureText(text).width);
   // Again once the font's own file has come.

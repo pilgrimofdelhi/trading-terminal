@@ -28,6 +28,7 @@ import { setIndexAuth } from './index-auth';
 import { holidays } from './holidays';
 import { StreamHub, type KlineMsg, type SocketState, type StreamListener, type StreamMsg } from './streams';
 import { loadFace } from './face';
+import { WORD_FONTS } from '../lib/word-fonts';
 import { onWake } from './reach';
 import { LevelFeed } from './vwap-levels';
 import { describeFormula, formulaModule, formulaReady, runFormula, type FormulaBars } from './formula';
@@ -1775,6 +1776,30 @@ function keepInStep(from: Slot): void {
   schedule();
 }
 
+/** The fonts of words asked for in this worker so far, and the files of theirs. */
+const worded = new Set<string>();
+const wordFiles = new Map<string, Promise<unknown>>();
+/**
+ * A font a drawing's words are in, brought here the first time one is. The charts have its name only once its
+ * files are in, and write in their own font until then: a canvas goes on without one it was asked for too early.
+ */
+function wordsIn(ids: readonly unknown[]): void {
+  for (const f of WORD_FONTS) {
+    if (!f.stack || worded.has(f.id) || !ids.includes(f.id)) continue;
+    worded.add(f.id);
+    const files = f.files.map(({ name, url, weight, range }) => {
+      if (!wordFiles.has(url)) wordFiles.set(url, new Promise<void>((ok) => loadFace(name, url, ok, weight, range, ok)));
+      return wordFiles.get(url)!;
+    });
+    void Promise.all(files).then(() => {
+      for (const s of slots.values()) {
+        s.engine.set_word_font(f.id, f.stack);
+        s.markMeta();
+      }
+    });
+  }
+}
+
 function handle(msg: ToWorker): void {
   if (msg.t === 'sync') {
     syncCrosshair = msg.crosshair;
@@ -1934,12 +1959,14 @@ function handle(msg: ToWorker): void {
       slot.setPctApart(msg.value);
       break;
     case 'tool':
+      wordsIn([msg.style.textFont]);
       slot.engine.set_tool(msg.value, msg.style);
       break;
     case 'magnet':
       slot.engine.set_magnet(msg.value);
       break;
     case 'drawings':
+      wordsIn(msg.list.map((d) => d.style?.textFont));
       slot.engine.set_drawings(msg.list);
       break;
     case 'typing':

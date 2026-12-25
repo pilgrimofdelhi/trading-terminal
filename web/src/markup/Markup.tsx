@@ -24,9 +24,9 @@ import { symbolOf } from '../lib/markets';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { colorIn, painted, pieces, retyped } from '../lib/text-runs';
 import { toast } from '../lib/toasts';
+import { FIRST_FONT, WORD_FONTS, wordFont } from '../lib/word-fonts';
 import { copyWorkspace, frameWorkspace, shootWorkspace } from '../lib/workspace-shot';
 import { activeDesktop, doc, marketOf, targetChart } from '../workspace/store';
-import { FACES, faceOf } from './faces';
 import type { Pt } from './freehand';
 import {
   type Align, ALIGNS, boundsOf, centreOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inFont, inkOn, isBox, isLine, isStroke, keep, keptFor, keyOf, type Kind, LABEL_PAD, LEADING, type Mark,
@@ -87,9 +87,9 @@ interface Style {
   size: number;
   bg: boolean;
   align: Align;
-  font: string;
+  face: string;
 }
-const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, arrow: false, hl: '', hlWidth: 16, size: 20, bg: false, align: 'left', font: '' };
+const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, arrow: false, hl: '', hlWidth: 16, size: 20, bg: false, align: 'left', face: FIRST_FONT };
 function storedStyle(): Style {
   const v = readJson('markupStyle') as Partial<Style> | null;
   const out = { ...PLAIN };
@@ -98,10 +98,11 @@ function storedStyle(): Style {
   for (const k of ['ink', 'hl'] as const) if (!/^#[0-9a-f]{6}$/i.test(out[k])) out[k] = '';
   if (!FILLS.some(([f]) => f === out.fill)) out.fill = 'none';
   if (!ALIGNS.includes(out.align)) out.align = 'left';
-  out.font = faceOf(out.font).id;
+  if (!WORD_FONTS.some((f) => f.id === out.face)) out.face = FIRST_FONT;
   return out;
 }
 
+const stackOf = (font?: string): string => wordFont(font).stack || 'var(--font)';
 const pen = document.createElement('canvas').getContext('2d')!;
 const KEPT = 'markup';
 /** A highlighter's own yellow, first: a light theme's amber is a brown, made to be read as text. */
@@ -145,7 +146,7 @@ export default function Markup(props: { onClose(): void }) {
   // ---------------------------------------------------------------- letters
 
   /** The page's font as the marks are drawn in it, and how high its letters stand in a line. */
-  const family = (font?: string) => (font ? faceOf(font).stack : getComputedStyle(layer).fontFamily);
+  const family = (font?: string) => (font ? wordFont(font).stack : getComputedStyle(layer).fontFamily);
   /** Fonts asked for; and how many have come: what is measured by one is measured again. */
   const asked = new Set<string>();
   const [come, setCome] = createSignal(1);
@@ -246,7 +247,7 @@ export default function Markup(props: { onClose(): void }) {
   const newMark = (kind: Kind, p: Pt): Mark => {
     const s = style();
     const m: Mark = { id: newId(), kind, pts: isStroke(kind) || kind === 'text' ? [p] : [p, p], color: kind === 'hl' ? hlInk() : ink(), width: kind === 'hl' ? s.hlWidth : s.width, fill: isBox(kind) && kind !== 'spot' ? s.fill : 'none', dash: kind !== 'hl' && kind !== 'spot' && kind !== 'text' && s.dash, ...(kind === 'pen' && s.arrow ? { arrow: true } : {}) };
-    return kind === 'text' ? { ...m, text: '', size: s.size, wrap: 0, bg: s.bg, align: s.align, ...(s.font && { font: s.font }) } : m;
+    return kind === 'text' ? { ...m, text: '', size: s.size, wrap: 0, bg: s.bg, align: s.align, ...(s.face && { font: s.face }) } : m;
   };
   const replace = (m: Mark, tag?: string) => change(sheet().marks.map((o) => (o.id === m.id ? m : o)), tag);
 
@@ -683,16 +684,16 @@ export default function Markup(props: { onClose(): void }) {
     const hl = about() === 'hl';
     const { from, to } = part();
     const color = m && (typing() && to > from ? colorIn(m.runs, from, to, wordInk(m)) : m.color);
-    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, arrow: !!m.arrow, size: m.size ?? s.size, bg: !!m.bg, align: m.align ?? 'left', font: m.font ?? '' } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, arrow: s.arrow, size: s.size, bg: s.bg, align: s.align, font: s.font };
+    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, arrow: !!m.arrow, size: m.size ?? s.size, bg: !!m.bg, align: m.align ?? 'left', font: m.font ?? '' } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, arrow: s.arrow, size: s.size, bg: s.bg, align: s.align, font: s.face };
   };
   const restyle = (patch: Partial<ReturnType<typeof now>>) => {
     const t = typing();
     const hl = about() === 'hl';
-    const { color, width, ...rest } = patch;
+    const { color, width, font, ...rest } = patch;
     // Of a text being typed, the selected words alone take the colour.
     const { from, to } = part();
     if (t && color && to > from) return void setTyping({ ...t, mark: { ...t.mark, runs: painted(t.mark.runs, from, to, color) } });
-    setStyleSignal((s) => ({ ...s, ...rest, ...(color ? { [hl ? 'hl' : 'ink']: color } : {}), ...(width ? { [hl ? 'hlWidth' : 'width']: width } : {}) }));
+    setStyleSignal((s) => ({ ...s, ...rest, ...(font === undefined ? {} : { face: font }), ...(color ? { [hl ? 'hl' : 'ink']: color } : {}), ...(width ? { [hl ? 'hlWidth' : 'width']: width } : {}) }));
     writePref('markupStyle', JSON.stringify(style()));
     // A text coloured as a whole is one colour again; on a label, the colour is the label's.
     const whole = (m: Mark): Mark => steadied(m, { ...m, ...patch, ...(color && !m.bg ? { runs: undefined } : {}) }, measure);
@@ -776,7 +777,7 @@ export default function Markup(props: { onClose(): void }) {
               height: `${b().h}px`,
               'font-size': `${size()}px`,
               'line-height': LEADING,
-              'font-family': faceOf(m().font).stack,
+              'font-family': stackOf(m().font),
               'text-align': m().align ?? 'left',
               'white-space': m().wrap ? 'pre-wrap' : 'pre',
               ...(m().turn ? { transform: `rotate(${m().turn}deg)`, 'transform-origin': `${b().w / 2}px ${b().h / 2}px` } : {}),
@@ -877,14 +878,14 @@ export default function Markup(props: { onClose(): void }) {
             </Show>
             <Show when={has('text')}>
               <button type="button" class="mk-w mk-face" aria-expanded={faces()} data-tip="The font of the text" onClick={() => setFaces(!faces())}>
-                <span style={{ 'font-family': faceOf(now().font).stack }}>{faceOf(now().font).label}</span>
+                <span style={{ 'font-family': stackOf(now().font) }}>{wordFont(now().font).label}</span>
                 <Icon name="chevron" size={12} />
               </button>
               <Show when={faces()}>
                 <div class="mk-faces" role="group" aria-label={tl('Font')}>
-                  <For each={FACES}>
+                  <For each={WORD_FONTS}>
                     {(f) => (
-                      <button type="button" class="mk-w" classList={{ on: now().font === f.id }} aria-pressed={now().font === f.id} data-tip={f.tip} style={{ 'font-family': f.stack }} onClick={() => restyle({ font: f.id })}>
+                      <button type="button" class="mk-w" classList={{ on: now().font === f.id }} aria-pressed={now().font === f.id} data-tip={f.tip} style={{ 'font-family': stackOf(f.id) }} onClick={() => restyle({ font: f.id })}>
                         {f.label}
                       </button>
                     )}
@@ -1024,7 +1025,7 @@ export default function Markup(props: { onClose(): void }) {
             <Show when={m.bg}>
               <rect x={b.x - p} y={b.y - p * 0.5} width={b.width + p * 2} height={b.height + p} rx={p} fill={m.color} />
             </Show>
-            <text class="mk-text" style={m.font ? { 'font-family': faceOf(m.font).stack } : undefined} font-size={`${size}px`} fill={wordInk(m)}>
+            <text class="mk-text" style={m.font ? { 'font-family': wordFont(m.font).stack } : undefined} font-size={`${size}px`} fill={wordInk(m)}>
               <For each={rows}>
                 {(l, i) => (
                   <tspan {...placed(l, i())}>

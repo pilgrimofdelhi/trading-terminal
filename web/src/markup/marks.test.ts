@@ -258,5 +258,5 @@ Deno.test('a text is as wide as its own font makes it, and keeps it', () => {
   const m: Mark = { id: 1, kind: 'text', pts: [[0, 0]], color: '#ff0000', width: 2, fill: 'none', dash: false, text: 'abcd', size: 20 };
   assertEquals([boundsOf(m, by).w, boundsOf({ ...m, font: 'oswald' }, by).w], [40, 20]);
   const of = (font: unknown) => readKept({ a: { w: 9, h: 9, at: 1, marks: [{ ...m, font }] } }).a!.marks[0]!.font;
-  assertEquals(['oswald', 'comic', '', undefined].map(of), ['oswald', undefined, undefined, undefined]);
+  assertEquals(['oswald', 'montserrat', '', undefined].map(of), ['oswald', 'jost', undefined, undefined]);
 });

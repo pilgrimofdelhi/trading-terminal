@@ -2552,6 +2552,55 @@ async function inkRows(page, png, rgb) {
   );
 }
 
+/** A text on the chart in each font there is for words (owner, 2026-12-25): Jost to begin with, drawn as wide as the page has it. */
+async function noteFonts(browser) {
+  const dir = args.includes('--note-shot') ? args[args.indexOf('--note-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const [x, y] = [box.x + box.width * 0.3, box.y + box.height * 0.8];
+  const words = 'Buy at ₹1,425 & wait';
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(x, y);
+  await page.locator('textarea.ct-type').waitFor({ timeout: 4000 });
+  const typing = await page.locator('textarea.ct-type').evaluate((e) => getComputedStyle(e).fontFamily);
+  await typeNote(page, words);
+  await page.mouse.dblclick(x + 25, y - 8);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  const font = page.locator('.dsettings .dfont');
+  check('note fonts: a new text is typed and kept in Jost', typing.startsWith('WordsJost') && (await font.inputValue()) === 'jost', `${typing} ${await font.inputValue()}`);
+  await page.locator('.dsettings select.dinput.narrow').first().selectOption('28');
+  const ids = await font.locator('option').evaluateAll((l) => l.map((o) => o.value));
+  const head = await page.locator('.dsettings .dhead, .dsettings header').first().boundingBox();
+  await page.mouse.move(head.x + 40, head.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 380, box.y + 40, { steps: 4 });
+  await page.mouse.up();
+  const got = {};
+  for (const id of ids) {
+    await font.selectOption(id);
+    // Its file comes, and the chart is drawn again.
+    await page.waitForTimeout(1200);
+    const clip = { x: x - 30, y: y - 60, width: 520, height: 80 };
+    const png = (await page.screenshot({ clip })).toString('base64');
+    if (dir) await page.screenshot({ path: `${dir}/note-font-${id || 'own'}.png`, clip });
+    // The words' own blue: between the frame's handles, which are white.
+    const rows = await inkRows(page, png, [41, 98, 255]);
+    const wide = rows.length ? Math.max(...rows.map((r) => r.r)) - Math.min(...rows.map((r) => r.l)) : 0;
+    const page_ = await page.evaluate(async ([stack, words]) => {
+      if (!stack) return 0;
+      await document.fonts.load(`28px ${stack}`, 'a₹');
+      const g = document.createElement('canvas').getContext('2d');
+      g.font = `28px ${stack}`;
+      return g.measureText(words).width;
+    }, [await font.evaluate((e) => e.style.fontFamily), words]);
+    got[id || 'own'] = [Math.round(wide), Math.round(page_)];
+  }
+  check('note fonts: six, each drawn as wide as its letters are', ids.length === 6 && Object.entries(got).every(([id, [w, p]]) => id === 'own' || Math.abs(w - p) <= 5) && new Set(Object.values(got).map(([w]) => w)).size === 6, JSON.stringify(got));
+  check('note fonts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** Words typed on the chart itself: new and old, in lines and colours, wrapped, in a lower pane; what finishes them, and what must not happen meanwhile. */
 async function typeOnChart(browser) {
   const dir = args.includes('--type-shot') ? args[args.indexOf('--type-shot') + 1] : null;
@@ -4285,6 +4334,7 @@ async function markupFonts(browser) {
   await start();
   const { main } = await markupState(page);
   await page.keyboard.press('t');
+  check('markup fonts: a new text is in Jost', (await page.locator('.mk-face').innerText()).trim() === 'Jost');
   const sizes = await page.locator('.mk-bar [data-tip$="px high"]').evaluateAll((l) => l.map((e) => `${e.textContent.trim()} ${e.dataset.tip.match(/\d+/)[0]}`));
   check('markup fonts: XS is 12 px and S 14', sizes.slice(0, 2).join() === 'XS 12,S 14', sizes.join());
   await page.locator('.mk-bar .mk-w', { hasText: /^L$/ }).click();
@@ -4313,10 +4363,10 @@ async function markupFonts(browser) {
     }
     if (typed[0] !== seen[0] || typed[1] > 0 || Math.abs(seen[1]) > 2) odd.push([name, typed, seen]);
   }
-  check('markup fonts: in each, typed and drawn alike, the frame as wide as the words', names.length === 9 && odd.length === 0, JSON.stringify(odd));
+  check('markup fonts: in each, typed and drawn alike, the frame as wide as the words', names.length === 6 && odd.length === 0, JSON.stringify(odd));
   const all = () => page.locator('.mk-art [data-mark="text"] text').evaluateAll((l) => l.map((e) => `${getComputedStyle(e).fontFamily} ${Math.round(e.getComputedTextLength())}`));
   const before = await all();
-  check('markup fonts: each its own', new Set(before).size === 9, before.join(' | '));
+  check('markup fonts: each its own', new Set(before).size === 6, before.join(' | '));
   if (dir) await page.screenshot({ path: `${dir}/fonts-screen.png` });
   if (dir) {
     const [file] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar [data-tip^="Save the workspace"]').click()]);
@@ -5741,9 +5791,10 @@ async function myPosition(browser) {
   check('my position: hidden while the tab is captured, back after', (await shot2(true)) === 'hidden' && (await shot2(false)) === 'visible');
   const without = await picture('picture-without');
   const back = await lineRows(page, AVG);
-  await turn('Draw my position in pictures');
+  await turn('Draw my lines in pictures');
   const withIt = await picture('picture-with');
-  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] * 3 && withIt[0] > 0.00005, JSON.stringify({ without, withIt }));
+  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] && withIt[0] > 0.00005, JSON.stringify({ without, withIt }));
+  check('my position: its strip is in no picture, asked for or not', await page.locator('.mypos').evaluate((e) => e.hasAttribute('data-noshot')));
   check('my position: still on the chart after the picture', back.rows.length === 1);
 
   // The right-click menu's.
@@ -7056,7 +7107,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

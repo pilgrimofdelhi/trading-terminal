@@ -1,20 +1,5 @@
 /* Markup (markup/Markup): the layer over the workspace and its floating toolbar. */
 
-/* The fonts a Markup text can be in (markup/faces.ts): weight 600, fetched only once used. The rupee sign is in the second file of each; Jost has none. */
-@font-face { font-family: MarkJost; src: url(/fonts/mark/jost-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
-@font-face { font-family: MarkMontserrat; src: url(/fonts/mark/montserrat-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
-@font-face { font-family: MarkMontserrat; src: url(/fonts/mark/montserrat-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
-@font-face { font-family: MarkOswald; src: url(/fonts/mark/oswald-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
-@font-face { font-family: MarkOswald; src: url(/fonts/mark/oswald-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
-@font-face { font-family: MarkPlayfair; src: url(/fonts/mark/playfair-display-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
-@font-face { font-family: MarkPlayfair; src: url(/fonts/mark/playfair-display-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
-@font-face { font-family: MarkPlayfairItalic; src: url(/fonts/mark/playfair-display-latin-600-italic.woff2) format('woff2'); font-weight: 600; font-display: swap; }
-@font-face { font-family: MarkPlayfairItalic; src: url(/fonts/mark/playfair-display-latin-ext-600-italic.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
-@font-face { font-family: MarkDancing; src: url(/fonts/mark/dancing-script-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
-@font-face { font-family: MarkDancing; src: url(/fonts/mark/dancing-script-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
-@font-face { font-family: MarkCaveat; src: url(/fonts/mark/caveat-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
-@font-face { font-family: MarkCaveat; src: url(/fonts/mark/caveat-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
-
 /* While marking, everything in the workspace is stacked within it, so the layer is over all of it and under the page's dialogs. */
 main.marking { isolation: isolate; }
 .mk-layer { position: absolute; inset: 0; z-index: 1000; overflow: clip; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

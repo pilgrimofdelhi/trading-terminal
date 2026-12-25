@@ -36,6 +36,7 @@ import { ColorField, joinColor, splitColor } from './ColorField';
 import { WordsField } from './ColouredText';
 import { PositionTicket } from './PositionTicket';
 import { tl, tlf } from '../lib/i18n';
+import { WORD_FONTS, wordFont } from '../lib/word-fonts';
 import { Check, SettingRow, Tabs } from './controls';
 
 export interface DrawingPatch {
@@ -266,7 +267,8 @@ export function DrawingSettings(props: {
           <Show when={kind === 'text' || kind === 'callout' || kind === 'signpost' || kind === 'comment'}>
             <SettingRow label="Text">
               <SizeSelect value={num('textSize', 14)} onChange={(v) => set('textSize', v)} />
-              <Faces flag={flag} set={set} />
+              <FontSelect value={str('textFont')} onChange={(v) => set('textFont', v)} />
+<Faces flag={flag} set={set} />
             </SettingRow>
             <WordsField text={label() ?? ''} runs={runsOf(style(), label() ?? '')} ink={wordsLook(kind, style()).ink} back={wordsLook(kind, style()).back} rows={4} onEdit={setWords} onInk={(c) => setStyle({ ...withRuns(style(), undefined), textColor: c })} />
             <SettingRow label="Width">
@@ -390,7 +392,8 @@ export function DrawingSettings(props: {
           <SettingRow label="Text">
             <ColorField value={str('textColor', kind === 'marker' ? '#ffffff' : str('color', '#2962ff'))} onChange={(v) => set('textColor', v)} />
             <SizeSelect value={num('textSize', 11)} onChange={(v) => set('textSize', v)} />
-            <Faces flag={flag} set={set} />
+            <FontSelect value={str('textFont')} onChange={(v) => set('textFont', v)} />
+<Faces flag={flag} set={set} />
           </SettingRow>
           <textarea class="dtext" rows={3} placeholder={tl('Add text')} aria-label={tl('Text')} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
           <Show when={textPlace(kind)}>
@@ -888,6 +891,15 @@ function ExtendChecks(props: { flag(key: string, fallback?: boolean): boolean; s
 }
 
 // ---------------------------------------------------------------- pieces
+
+/** The font of the words, each named in itself. */
+function FontSelect(props: { value: string; onChange(v: string): void }) {
+  return (
+    <select class="dinput dfont" aria-label={tl('Font')} data-tip="The font of the text; Stonky: the chart's own" style={{ 'font-family': wordFont(props.value).stack || undefined }} value={wordFont(props.value).id} onChange={(e) => props.onChange(e.currentTarget.value)}>
+      <For each={WORD_FONTS}>{(f) => <option value={f.id} style={{ 'font-family': f.stack || 'var(--font)' }}>{f.label}</option>}</For>
+    </select>
+  );
+}
 
 function SizeSelect(props: { value: number; onChange(v: number): void }) {
   return (

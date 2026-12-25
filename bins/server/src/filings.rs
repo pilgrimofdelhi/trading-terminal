@@ -293,7 +293,7 @@ pub fn action_kind(purpose: &str) -> &'static str {
         "buyback"
     } else if p.contains("right") {
         "rights"
-    } else if p.contains("dividend") || p.contains("div ") || p.contains("div-") || p.contains("intdiv") || p.starts_with("div") || p.contains("spl div") || p.contains("fnldiv") {
+    } else if p.contains("dividend") || p.contains("div ") || p.contains("div-") || p.contains("intdiv") || p.starts_with("div") || p.contains("spl div") || p.contains("fnldiv") || p.contains("intdv") || p.contains("spdv") {
         "dividend"
     } else {
         "other"
