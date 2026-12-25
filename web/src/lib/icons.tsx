@@ -150,6 +150,10 @@ const PATHS = {
   tpo: 'M4 4h3M4 8h8M4 12h14M4 16h9M4 20h4',
   check: 'M5 12l4.5 4.5L19 7',
   /** GitHub's mark, drawn filled (`fill`, no stroke). */
+  /** Chart settings: the two scales, a buy and a sell crossing, a day of the calendar. */
+  scales: 'M5 3v16h16M2.5 5.5L5 3l2.5 2.5M18.5 16.5L21 19l-2.5 2.5M10 14l3-4 3 2 4-5',
+  trades: 'M3 8h15M14 4l4 4-4 4M21 16H6M10 12l-4 4 4 4',
+  calendar: 'M4 6h16v14H4zM4 10.5h16M8 3v5M16 3v5M8 14.5h3',
 } as const;
 
 export type IconName = keyof typeof PATHS;

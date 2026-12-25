@@ -10,6 +10,7 @@
  * that gives it to every chart and the two that take it back.
  */
 import { createEffect, createSignal, For, type JSX, on as when, onMount, Show } from 'solid-js';
+import './settings-look.css';
 import ApplyCharts from './ApplyCharts';
 import { Dialog } from './Dialog';
 import { ColorField } from './ColorField';
@@ -21,7 +22,7 @@ import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VO
 import { THEME_KEYS, THEMES, themeDefault, type ThemePreset } from '../lib/themes';
 import { TRADES } from '../lib/trade-marks';
 import { DEFAULTS, fieldsOf, find, keysOf, type Tab, TABS } from '../lib/chart-options';
-import { Icon } from '../lib/icons';
+import { Icon, type IconName } from '../lib/icons';
 import { stockExchange } from '../lib/markets';
 import { MINE } from '../lib/my-position';
 import { INFO_BOX, splitList, withLayer } from '../lib/study-style';
@@ -34,6 +35,17 @@ import { doc, marketOf, patchPanel, setInfoBox, update } from '../workspace/stor
 
 /** The keys a theme sets on a chart: its colours and switches, not the page's. */
 const CHART_KEYS = THEME_KEYS.filter((k) => !k.startsWith('ui.'));
+
+/** Each tab's icon, and what it is for. */
+const ABOUT: Record<Tab, [IconName, string]> = {
+  show: ['eye', 'Turn things on this chart on or off. The arrow beside one opens its details.'],
+  candles: ['candles', 'How each bar is drawn, and its colours.'],
+  labels: ['section', 'What is written on the chart and its price scale.'],
+  scales: ['scales', 'How prices are read, and the room around the bars.'],
+  trades: ['trades', 'Your own buys, sells and holdings on the chart.'],
+  events: ['calendar', 'Results, dividends and news, as marks at the chart’s foot.'],
+  look: ['droplet', 'Theme, background, grid and crosshair.'],
+};
 
 const LINE_SOURCES = [
   { value: '0', label: 'Close' },
@@ -404,7 +416,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
                   </Show>
                   <span class="spacer" />
                   <button class="iconbtn" data-tip={tl('More of it')} aria-label={tlf('{0}: more settings', tl(s.label))} onClick={() => go(s.tab, s.row)}>
-                    <Icon name="settings" size={12} />
+                    <Icon name="chevron" size={14} />
                   </button>
                 </div>
               )}
@@ -607,6 +619,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
 
   return (
     <Dialog
+      cross
       class="cs-dialog"
       title={tl('Chart settings')}
       head={
@@ -631,7 +644,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
           <For each={TABS}>
             {(t) => (
               <button role="tab" classList={{ on: tab() === t.id }} aria-selected={tab() === t.id} tabIndex={tab() === t.id ? 0 : -1} onClick={() => go(t.id)}>
-                {tl(t.label)}
+                <Icon name={ABOUT[t.id][0]} size={18} />
+                <span>{tl(t.label)}</span>
               </button>
             )}
           </For>
@@ -654,6 +668,10 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
           </Show>
           {/* Hidden, not taken down, while a search is on: a setting found is there at once. */}
           <div class="cs-tab" hidden={text().trim() !== ''}>
+            <div class="cs-head">
+              <h2>{tl(TABS.find((t) => t.id === tab())!.label)}</h2>
+              <p>{tl(ABOUT[tab()][1])}</p>
+            </div>
             <Show when={tab() === 'show'}>
               <ShowTab />
             </Show>
@@ -685,7 +703,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
         <ApplyCharts id={props.panel.id} onClose={() => setApplying(false)} />
       </Show>
       <footer class="cs-foot">
-        <span class="cs-scope">{tl('For this chart only, kept as you go.')}</span>
+        <span class="cs-scope">{tl('For this chart only, saved as you go')}</span>
         <button class="btn" disabled={!changed(tab())} data-tip="This tab's settings back to the workspace's" onClick={() => reset([tab()], false)}>
           {tl('Reset this tab')}
         </button>
