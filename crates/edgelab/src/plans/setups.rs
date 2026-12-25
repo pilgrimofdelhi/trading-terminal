@@ -35,8 +35,8 @@ use tradoor_screens::{self as screens, Bar, Ctx, Rule};
 
 use super::account::{self, Rules, Script};
 use super::entries::{self, Signal};
-use super::mine::{self, From, Lists, Mine, Out, RATING, RISKS, Side, Sold, Torn, Why, YEAR, held};
-use super::trade::{self, Calendar, EXITS, Exit, Kind, Path, exit_at};
+use super::mine::{self, Lists, Out, RATING, RISKS, Side, Sold, Torn, Why, YEAR, held};
+use super::trade::{self, Calendar, Exit, INITIAL, Kind, Path};
 use super::*;
 use crate::building::buyable;
 
@@ -49,7 +49,8 @@ pub const TRIGGERS: [&str; 2] = ["inside", "breakout"];
 pub const WAYS: [&str; 7] = ["day3", "day4", "day5", "day6", "low", "trail", "avg200"];
 const STOPS: [f64; 4] = [3.0, 4.0, 5.0, 6.0];
 const LOW: usize = 4;
-pub(super) const TRAIL: Exit = Exit { stop: Some(15.0), kind: Kind::Trail(20.0) };
+pub(super) const TRAIL: Exit = Exit { stop: INITIAL, kind: Kind::Trail(20.0) };
+const UNDER200: Exit = Exit { stop: INITIAL, kind: Kind::Under(200) };
 /// The setup's low is a stop only so far under the price paid, percent; it goes this part under the low.
 const WIDEST: f64 = 10.0;
 const UNDER: f64 = 0.001;
@@ -354,7 +355,7 @@ fn sure(hard: Judged, kind: Option<Judged>) -> Judged {
     let p = hard.p.map(|_| if low.gap.gap > 0.0 { low.p } else if high.gap.gap < 0.0 { high.p } else { Some(1.0) }).and_then(|p| p);
     // Which way is as the one that decided it; its halves with it.
     let halves = if low.gap.gap > 0.0 { low.gap.halves } else { high.gap.halves };
-    Judged { p, p_up: hard.p_up, gap: Gap { halves, ..hard.gap } }
+    Judged { p, gap: Gap { halves, ..hard.gap } }
 }
 
 struct Followed {
@@ -364,7 +365,7 @@ struct Followed {
 }
 
 fn his(p: &Path, buy: usize, paid: f64, stop: f64, low: bool) -> Sold {
-    mine::sell_at(p, buy, paid, Mine { stop, touch: true, from: From::Buy }, p.bars.len() - 1, low)
+    mine::sell_at(p, buy, paid, stop, p.bars.len() - 1, low)
 }
 
 /// His plan from a buy at `paid` on bar `buy`, by stop and with the setup's `low` for one; how far that is. `counts`:
@@ -380,7 +381,7 @@ pub(super) fn plans(p: &Path, buy: usize, paid: f64, low: f64, counts: bool) -> 
 pub(super) fn exits(p: &Path, buy: usize, paid: f64, low: f64) -> (f64, [Option<Sold>; WAYS.len()]) {
     let last = p.bars.len() - 1;
     let (far, [a, b, c, d, own]) = plans(p, buy, paid, low, true);
-    (far, [a, b, c, d, own, Some(mine::closes(p, buy, paid, TRAIL, last)), Some(mine::closes(p, buy, paid, EXITS[exit_at("avg200")].1, last))])
+    (far, [a, b, c, d, own, Some(mine::closes(p, buy, paid, TRAIL, last)), Some(mine::closes(p, buy, paid, UNDER200, last))])
 }
 
 pub(super) fn week(day: Day) -> i64 {
@@ -441,9 +442,9 @@ fn row(setup: usize, trigger: usize, k: usize, of: &[&Trade], pools: &HashMap<i6
     row.random = Side { n: sums.1, won: s[4] / w * 100.0, ret: s[3] / w, over: s[0] / w, a_year: if s[1] > 0.0 { s[0] / s[1] * 365.0 } else { 0.0 } };
     row.random_soon = s[2] / w * 100.0;
     row.random_missed = (s[5] > 0.0).then(|| s[6] / s[5] * 100.0);
-    row.all = mine::side_of(trades.iter().map(|t| t.1), 1);
-    row.before = mine::side_of(trades.iter().filter(|t| t.0.day < split).map(|t| t.1), 1);
-    row.after = mine::side_of(trades.iter().filter(|t| t.0.day >= split).map(|t| t.1), 1);
+    row.all = mine::side_of(trades.iter().map(|t| t.1));
+    row.before = mine::side_of(trades.iter().filter(|t| t.0.day < split).map(|t| t.1));
+    row.after = mine::side_of(trades.iter().filter(|t| t.0.day >= split).map(|t| t.1));
     (row.gain, row.loss) = (avg(gains), avg(losses));
     row.median = median(trades.iter().map(|t| t.1.ret as f64).collect());
     row.worst = trades.iter().map(|t| t.1.ret as f64).fold(f64::INFINITY, f64::min);
@@ -526,7 +527,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         scan(&Path::new(&bars, &market), &market)
     })?;
     let (signals, shape_days, liquid) = settle(scans, &stocks.names, &market);
-    let look = Look::of(stocks, signals, liquid);
+    let look = Look::of(stocks, signals);
     let followed = look.bought(cancel, "mysetups", &tell, |_| true, |p, s, buy| {
         let seen: Vec<Bar> = p.bars[..=s.bar as usize].iter().map(|b| Bar { day: b.day, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }).collect();
         let i = s.bar as usize;
@@ -551,7 +552,6 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
             let wider = if s.entry == RANDOM { WIDER.iter().map(|w| told(&his(p, buy, paid, *w, true))).collect::<Option<Vec<Out>>>()? } else { Vec::new() };
             let script = |k: usize, t: &Sold| Script {
                 stock: s.stock,
-                moves: None,
                 risk: if k < LOW { STOPS[k] } else if k == LOW { far } else { 15.0 },
                 fills: t.deals.iter().map(|d| (p.at[d.fill.bar] as u32, d.fill.units, d.fill.price)).collect(),
                 within: t.deals.iter().map(|d| d.within).collect(),
@@ -604,7 +604,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                 }
                 let size = |s: &Script| (risk / s.risk * 100.0).min(account::MOST);
                 let middle = |f: &dyn Fn(&Script) -> f64| median(scripts.iter().map(f).collect());
-                let over = |from: usize, index: Option<f64>| mine::orders_of(&scripts, ORDERS, &closes, days, from, Rules { capital, risk, idle: 0.0 }, index, &cfg.charges);
+                let over = |from: usize, index: Option<f64>| mine::orders_of(&scripts, ORDERS, &closes, days, from, Rules { capital, risk }, index, &cfg.charges);
                 accounts.push(Account { trigger: way.to_string(), exit: exit.to_string(), risk, size: middle(&size), taken: middle(&|s| size(s) * s.risk / 100.0), whole: over(WARMUP, nifty(false)), later: over(split_at, nifty(true)) });
             }
         }
@@ -638,7 +638,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         from: Some(result.from.clone()),
         to: Some(result.to.clone()),
         days: sessions,
-        data: DataUsed { prep: crate::prepare::PrepCounts { stocks: n, ..Default::default() }, ..DataUsed::default() },
+        data: DataUsed { stocks: n },
         entry_plan: Some(result),
         ..RunResult::default()
     })

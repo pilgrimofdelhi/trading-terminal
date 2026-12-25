@@ -81,7 +81,7 @@ pub enum Way {
 pub const WAYS: [(&str, Way); 10] = [
     ("main", Way::Parts(MAIN)),
     ("one15", Way::One(TRAIL)),
-    ("one7", Way::One(Exit { stop: Some(7.0), kind: Kind::Trail(20.0) })),
+    ("one7", Way::One(Exit { stop: 7.0, kind: Kind::Trail(20.0) })),
     ("stop6", Way::Parts(Plan { whole: 6.0, ..MAIN })),
     ("stop8", Way::Parts(Plan { whole: 8.0, ..MAIN })),
     ("four", Way::Parts(Plan { parts: FOUR, ..MAIN })),
@@ -115,7 +115,7 @@ impl Way {
     pub fn stop(&self) -> f64 {
         match self {
             Way::Parts(p) => p.whole,
-            Way::One(e) => e.risk(),
+            Way::One(e) => e.stop,
         }
     }
 }
@@ -237,7 +237,7 @@ fn follow(p: &Path, buy: usize, paid: f64, way: &Way) -> Walk {
     let last = p.bars.len() - 1;
     match way {
         Way::Parts(plan) => walk(p, buy, paid, plan, last),
-        Way::One(exit) => Walk { sold: mine::closes(p, buy, paid, *exit, last), parts: 1, risk: exit.risk() / 100.0 },
+        Way::One(exit) => Walk { sold: mine::closes(p, buy, paid, *exit, last), parts: 1, risk: exit.stop / 100.0 },
     }
 }
 
@@ -622,13 +622,13 @@ struct Desk<'a> {
 
 impl Desk<'_> {
     fn runs(&self, k: usize, risk: f64, from: usize) -> Vec<account::Run> {
-        let rules = Rules { capital: self.capital, risk, idle: 0.0 };
+        let rules = Rules { capital: self.capital, risk };
         (1..=ORDERS as u64).map(|o| account::run(&self.scripts[k], &self.closes, self.days, from, self.days.len() - 1, rules, Order::Random(o.wrapping_mul(0x9e37_79b9_7f4a_7c15)), self.model)).collect()
     }
 
     fn account(&self, k: usize, risk: f64) -> Account {
         let (id, way) = &WAYS[k];
-        let rules = Rules { capital: self.capital, risk, idle: 0.0 };
+        let rules = Rules { capital: self.capital, risk };
         let told = |from: usize, index: Option<f64>| {
             let runs = self.runs(k, risk, from);
             let positions = median(runs.iter().map(|r| r.positions).collect());
@@ -651,7 +651,7 @@ impl Desk<'_> {
                 let (mut low, mut high) = (0.0, RISK);
                 for _ in 0..7 {
                     let risk = (low + high) / 2.0;
-                    let rules = Rules { capital: self.capital, risk, idle: 0.0 };
+                    let rules = Rules { capital: self.capital, risk };
                     if of(&mine::told(self.runs(k, risk, WARMUP), self.days, WARMUP, rules, None)) > level { high = risk } else { low = risk }
                 }
                 self.account(k, (low + high) / 2.0)
@@ -675,7 +675,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let (mut signals, _, liquid) = setups::settle(scans, &stocks.names, &market);
     signals.retain(|s| s.entry == 0 || s.entry == RANDOM);
     let seen = signals.iter().filter(|s| s.entry == 0).count();
-    let look = Look::of(stocks, signals, liquid);
+    let look = Look::of(stocks, signals);
     let followed = look.bought(cancel, "parts", &tell, |_| true, |p, s, buy| {
         let paid = p.bars[buy].open * (1.0 + p.slip(buy));
         let gone = look.gone(p);
@@ -684,7 +684,6 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         let made = walks.iter().zip(&WAYS).map(|(w, (_, way))| made(p, buy, way, w, &market, &cfg.charges)).collect::<Option<Vec<Made>>>()?;
         let script = |(w, (_, way)): (&Walk, &(&str, Way))| Script {
             stock: s.stock,
-            moves: None,
             risk: way.stop(),
             fills: w.sold.deals.iter().map(|d| (p.at[d.fill.bar] as u32, d.fill.units, d.fill.price)).collect(),
             within: w.sold.deals.iter().map(|d| d.within).collect(),
@@ -767,7 +766,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         from: Some(result.from.clone()),
         to: Some(result.to.clone()),
         days: sessions,
-        data: DataUsed { prep: crate::prepare::PrepCounts { stocks: n, ..Default::default() }, ..DataUsed::default() },
+        data: DataUsed { stocks: n },
         parts: Some(result),
         ..RunResult::default()
     })

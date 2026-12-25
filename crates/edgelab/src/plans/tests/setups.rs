@@ -344,19 +344,16 @@ fn prices_torn_apart_are_found_left_out_and_told() {
     assert!(trade::torn(&b).is_empty(), "a fall in the day is a fall");
     // One stock in ten split with nobody told: each study leaves its trades out, names the day, and the rest are as they were.
     let mut m = coiled(5, 0.0, 0.006, 80, 1_800);
-    let clean = [both_of(&m).left_out, super::mine::mine_of(&m).left_out];
+    let clean = [both_of(&m).left_out, super::parts::parts_of(&m).left_out];
     assert_eq!(clean, [0, 0]);
     for (_, b) in m.stocks.iter_mut().step_by(10) {
         b[1_200..].iter_mut().for_each(|b| (b.open, b.high, b.low, b.close, b.volume) = (b.open / 80.0, b.high / 80.0, b.low / 80.0, b.close / 80.0, b.volume * 80.0));
     }
     let day = day_str(m.nifty[1_200].day);
-    let (r, x) = (both_of(&m), super::mine::mine_of(&m));
+    let (r, x) = (both_of(&m), super::parts::parts_of(&m));
     for (left, torn) in [(r.left_out, &r.torn), (x.left_out, &x.torn)] {
         assert!(left > 0 && !torn.is_empty() && torn.iter().all(|t| t.day == day && (t.change + 98.75).abs() < 0.5 && !t.symbol.contains("_NS")), "{torn:?}");
         assert_eq!(torn.iter().map(|t| t.trades).sum::<usize>(), left);
     }
-    assert!(r.rows.iter().all(|r| r.worst > -90.0) && x.rows.iter().all(|r| r.worst > -90.0));
-    // What the first version told, beside it.
-    assert!(x.rows.iter().any(|r| r.with_torn < r.all.ret - 0.05));
-    assert!(super::mine::mine_of(&coiled(5, 0.0, 0.006, 80, 1_800)).rows.iter().all(|r| (r.with_torn - r.all.ret).abs() < 1e-9));
+    assert!(r.rows.iter().all(|r| r.worst > -90.0) && x.rows.iter().all(|r| r.worst > -3.0));
 }

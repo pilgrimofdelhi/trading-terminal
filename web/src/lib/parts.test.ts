@@ -3,7 +3,7 @@ import file from '../../scripts/mock-parts.json' with { type: 'json' };
 import { progressFrac } from './edgelab.ts';
 import { answers, headline, inR, notes, type PartsResult, PLANS, rallyWords, rowOf } from './parts.ts';
 import { partsFileName, partsText } from './parts-export.ts';
-import type { Word } from './swing-plans.ts';
+import type { Word } from './studies.ts';
 
 const P = file.result.parts as unknown as PartsResult;
 const text = (f: { text: string; values: (string | number)[] }) => f.text.replace(/\{(\d+)\}/g, (_, i) => String(f.values[Number(i)] ?? '??'));
@@ -64,7 +64,7 @@ Deno.test('the file holds every table, each line as wide as its head', () => {
 });
 
 Deno.test('its steps run forward', () => {
-  const at = (phase: string, done: number) => progressFrac({ phase, done, total: 10, day: null, trades: 0 });
+  const at = (phase: string, done: number) => progressFrac({ phase, done, total: 10, day: null });
   const all = ['delisted', 'setups', 'parts', 'myaccount'].flatMap((p) => [at(p, 0), at(p, 10)]);
   assert(all.every((v, i) => i === 0 || v >= all[i - 1]!) && all.at(-1) === 1);
 });

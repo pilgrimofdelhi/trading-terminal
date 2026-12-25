@@ -1036,7 +1036,7 @@ impl Bhavcopy {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).delivery.get(ticker).cloned()
     }
 
-    /// Every kept day's delivery by NSE ticker, oldest first (Edge Lab's shortlists read it point in time).
+    /// Every kept day's delivery by NSE ticker, oldest first (the setup quality's lists read it point in time).
     pub fn delivery_history(&self) -> HashMap<String, Vec<(i64, f64, f64)>> {
         self.delivery_by_ticker(DELIVERY_DAYS)
     }
@@ -1321,7 +1321,7 @@ impl Bhavcopy {
 
     /// The companies this history holds that no longer trade (delisted, merged away, long suspended), each with its
     /// ticker and its days, adjusted as a listed one's are. Their bars are kept nowhere else: every day's file is
-    /// read twice, for a run that can wait (Edge Lab's swing plans). None once `cancel` is set.
+    /// read twice, for a run that can wait (Edge Lab's studies). None once `cancel` is set.
     pub fn gone(&self, cancel: &AtomicBool) -> Vec<(String, Vec<screens::Bar>)> {
         let days = self.kept_days();
         let mut chains = Chains { known: self.known_actions(), known_by_isin: self.exch == Exch::Bse, ..Chains::default() };

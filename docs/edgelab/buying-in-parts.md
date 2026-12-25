@@ -3,8 +3,8 @@
 Edge Lab → Run. The owner's framework: a larger position than a 15% stop allows, bought in parts
 with one stop of 6 to 8% on the whole; 15% the absolute limit. The fourth look at the same years.
 Pure part `crates/edgelab/src/plans/parts.rs`; page `web/src/panels/Parts.tsx`, words
-`web/src/lib/parts.ts`, file `parts-export.ts`. Stocks, signals, costs, random days and judging are
-my-entry-and-exit.md's; the signal is its main setup, bought at the next open.
+`web/src/lib/parts.ts`, file `parts-export.ts`. Stocks, costs and judging are design.md's;
+the signal and the random days my-entry-and-exit.md's: its main setup, bought at the next open.
 
 ## The plan, named before any result
 

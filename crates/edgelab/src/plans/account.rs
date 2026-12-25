@@ -5,8 +5,7 @@
 //! ([`super::trade::Exit::risk`]), at most a fifth of the account, and no more
 //! than the cash there is. Its buys and sales are its trade's own fills, scaled:
 //! they are of the stock alone, whatever else the account holds. A day's signals
-//! are taken strongest first ([`tradoor_engine::strength`], ranked among
-//! themselves), one position a stock. What a stock that stopped trading last
+//! are taken in an order by chance, one position a stock. What a stock that stopped trading last
 //! closed at is what it is sold for, the day after its last. Shares are counted
 //! in fractions.
 
@@ -14,7 +13,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use tradoor_engine::charges::{ChargesModel, OrderFill};
-use tradoor_engine::strength::{self, Moves};
 
 use crate::data::{Day, day_str};
 use crate::momentum;
@@ -27,7 +25,6 @@ pub const MOST: f64 = 20.0;
 #[derive(Clone, Debug)]
 pub struct Script {
     pub stock: u32,
-    pub moves: Option<Moves>,
     /// How far under the price paid the first exit is, percent.
     pub risk: f64,
     /// (session, units bought or under 0 sold, price), at that session's open.
@@ -44,8 +41,7 @@ pub type Closes = BTreeMap<u32, (u32, Vec<f32>)>;
 /// How a day's signals are ordered.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Order {
-    Strongest,
-    /// By chance, from a seed ([`traded`] takes the middle one of many).
+    /// By chance, from a seed.
     Random(u64),
     /// As the list has them.
     Given,
@@ -56,8 +52,6 @@ pub struct Rules {
     pub capital: f64,
     /// Percent of the account risked a position.
     pub risk: f64,
-    /// What idle cash earns, percent a year.
-    pub idle: f64,
 }
 
 /// What an account holds of one stock.
@@ -153,7 +147,6 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
     for at in from..=to {
         let before = at.saturating_sub(1).max(from);
         let worth = |held: &BTreeMap<u32, Held>, cash: f64, at: usize| cash + held.iter().map(|(s, h)| h.lot.units * close(*s, at)).sum::<f64>();
-        cash *= 1.0 + rules.idle / 100.0 / 252.0;
         // The open: what is held first, as each trade does; sales before buys, so their cash is there.
         let mut done = Vec::new();
         for (&stock, h) in held.iter_mut() {
@@ -195,12 +188,6 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
         }
         let mut list: Vec<usize> = (first..upcoming).collect();
         match order {
-            Order::Strongest if list.len() > 1 => {
-                let ranked = strength::rank(&list.iter().map(|&i| (scripts[i].stock, scripts[i].moves)).collect::<Vec<_>>());
-                let mut by: Vec<(usize, usize)> = list.iter().enumerate().map(|(k, &i)| (ranked.order[k], i)).collect();
-                by.sort_unstable();
-                list = by.into_iter().map(|b| b.1).collect();
-            }
             Order::Random(_) => {
                 for i in (1..list.len()).rev() {
                     seed ^= seed << 13;
@@ -209,7 +196,7 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
                     list.swap(i, (seed % (i as u64 + 1)) as usize);
                 }
             }
-            Order::Strongest | Order::Given => {}
+            Order::Given => {}
         }
         let equity = worth(&held, cash, before);
         for i in list {
@@ -268,26 +255,6 @@ pub struct Figures {
     pub years: Vec<(i64, f64)>,
 }
 
-/// What only an account has.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Traded {
-    #[serde(flatten)]
-    pub figures: Figures,
-    pub trades: usize,
-    pub trades_a_year: f64,
-    pub won: Option<f64>,
-    pub invested: f64,
-    pub passed: usize,
-    /// Percent of the capital.
-    pub costs: f64,
-    /// Percent a year with idle cash earning 6%.
-    pub idle_a_year: f64,
-    /// The same signals taken in 200 random orders: percent a year and worst fall, the 5th, 50th and 95th of 100.
-    pub luck_a_year: [f64; 3],
-    pub luck_fall: [f64; 3],
-}
-
 pub fn figures(series: &[(Day, f64)]) -> Figures {
     let (Some(first), Some(last)) = (series.first(), series.last()) else { return Figures::default() };
     let m = momentum::metrics(series, None, 0.0);
@@ -299,43 +266,6 @@ pub fn figures(series: &[(Day, f64)]) -> Figures {
         under = under.max(day - since);
     }
     Figures { from: day_str(first.0), to: day_str(last.0), end: last.1, total: m.total_return_pct, a_year: m.cagr_pct, fall: m.max_dd_pct, under_days: under, years: momentum::yearly(series).into_iter().collect() }
-}
-
-pub const ORDERS: u64 = 200;
-
-/// `scripts` as an account over a span, with what other orders of the same signals would have made. Taken in a random
-/// order, the account told is the middle one of them: one draw could be a lucky one.
-pub fn traded(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: usize, rules: Rules, order: Order, model: &ChargesModel) -> Traded {
-    let go = |rules, order| run(scripts, closes, days, from, to, rules, order, model);
-    let years = ((days[to] - days[from]) as f64 / 365.25).max(1e-9);
-    let mut luck: [Vec<f64>; 2] = Default::default();
-    let mut drawn: Vec<(f64, u64)> = Vec::new();
-    for seed in (1..=ORDERS).map(|s| s.wrapping_mul(0x9e37_79b9_7f4a_7c15)) {
-        let f = with_start(&go(rules, Order::Random(seed)), rules.capital);
-        luck[0].push(f.a_year);
-        luck[1].push(f.fall);
-        drawn.push((f.a_year, seed));
-    }
-    drawn.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let order = if order == Order::Strongest { order } else { Order::Random(drawn[drawn.len() / 2].1) };
-    let main = go(rules, order);
-    let figures = with_start(&main, rules.capital);
-    let [a_year, fall] = luck.map(|mut v| {
-        v.sort_by(f64::total_cmp);
-        [0.05, 0.5, 0.95].map(|q| v[((v.len() - 1) as f64 * q).round() as usize])
-    });
-    Traded {
-        trades: main.trades,
-        trades_a_year: main.trades as f64 / years,
-        won: (main.trades > 0).then(|| main.won as f64 / main.trades as f64 * 100.0),
-        invested: main.invested,
-        passed: main.passed,
-        costs: main.costs / rules.capital * 100.0,
-        idle_a_year: with_start(&go(Rules { idle: 6.0, ..rules }, order), rules.capital).a_year,
-        luck_a_year: a_year,
-        luck_fall: fall,
-        figures,
-    }
 }
 
 /// From the capital, the day before the first: the first day's own result counts.

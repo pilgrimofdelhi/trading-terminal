@@ -7,12 +7,11 @@ import { createSignal, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { answers, type EntryAccount, type EntryPlan as Answer, type EntryRow, headline, notes, rowsOf, type SetupCount, type SetupId, SETUPS, type TriggerId, TRIGGERS, type WayId, WAYS } from '../lib/my-entry';
 import { myEntryFileName, myEntryText } from '../lib/my-entry-export';
-import { dayWords, type Lists } from '../lib/my-exit';
+import { dayWords, INDICES, type Lists, points, type Word } from '../lib/studies';
 import { tl, tlf } from '../lib/i18n';
-import { INDICES, points, type Word } from '../lib/swing-plans';
 import { signedPct } from '../lib/trade-analytics';
 import { say } from './exit-test-bits';
-import { type Col, Fold, one, saveText, Table, tone, TornFold, whole } from './swing-bits';
+import { type Col, Fold, one, saveText, Table, tone, TornFold, whole } from './study-bits';
 
 type Row = EntryRow & { id: string };
 const num = (v: number) => v.toLocaleString('en-IN');

@@ -27,8 +27,7 @@ use tradoor_engine::charges::{ChargesModel, OrderFill};
 
 use crate::data::{Day, DayBar, day_str};
 use crate::exits::{SLIPPAGE_PCT, month, tradable};
-use crate::matrix::holm;
-use crate::stats::bootstrap_blocks;
+use crate::stats::{bootstrap_blocks, holm};
 
 /// ₹ planned for each case.
 pub const PLANNED: f64 = 100_000.0;

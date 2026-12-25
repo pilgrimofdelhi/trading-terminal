@@ -1,8 +1,7 @@
 /** Edge Lab's My entry and exit as one Markdown file, in the style of the studies before it. Pure. */
 import { field } from './analytics-export';
 import { answers, type EntryPlan, type EntryRow, headline, notes, SETUPS, TRIGGERS, WAYS } from './my-entry';
-import type { Side } from './my-exit';
-import { type Gap, INDICES, WORDS } from './swing-plans';
+import { type Gap, INDICES, type Side, WORDS } from './studies';
 import type { Finding } from './trade-analytics';
 
 type Cell = string | number | null | undefined;

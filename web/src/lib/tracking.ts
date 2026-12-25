@@ -5,8 +5,7 @@
  * before the time named when it began. Pure, but for its requests.
  */
 import { elcall } from './edgelab';
-import { dayWords } from './my-exit';
-import type { Gap } from './swing-plans';
+import { dayWords, type Gap } from './studies';
 import { type Finding, signedPct } from './trade-analytics';
 
 // ---------------------------------------------------------------- shapes

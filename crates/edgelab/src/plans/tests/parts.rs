@@ -179,7 +179,7 @@ fn a_50_percent_rise_before_a_fall() {
     assert_eq!(of(&long), [Some(false); 4], "24 months are over");
 }
 
-fn parts_of(m: &Made_) -> PartsResult {
+pub(super) fn parts_of(m: &Made_) -> PartsResult {
     crate::run::run(m, &RunConfig { mode: crate::config::Mode::Parts, ..RunConfig::default() }, &AtomicBool::new(false), &|_| {}).unwrap().parts.unwrap()
 }
 

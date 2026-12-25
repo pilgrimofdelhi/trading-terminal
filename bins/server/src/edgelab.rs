@@ -1,22 +1,24 @@
-//! Edge Lab (docs/edgelab/design.md): backtests of the rulebook's setups over
-//! the data this server keeps, the owner's alone (`/api/edgelab/*`, the
-//! `/api/trade` check: 401 signed out, 403 for any other account).
+//! Edge Lab: what the owner's ideas would have made over the data this server
+//! keeps, the owner's alone (`/api/edgelab/*`, the `/api/trade` check: 401
+//! signed out, 403 for any other account). What was tried and taken out:
+//! docs/edgelab/what-was-tried.md.
 //!
 //! - **Data** ([`ServerSource`]): every stock's daily bars from the bhavcopy
 //!   store (`{data}/series/index/{SYM}_NS/1d`, back-adjusted), its 5-min bars
 //!   from the intraday store (adjusted as the charts are), NIFTY 50's, and
-//!   the quarterly results kept from screener.in (`{data}/financials`). What
-//!   is there is what is tested on; `GET /coverage` says what that is.
+//!   the quarterly results kept from screener.in (`{data}/financials`): the
+//!   volatility forecasts and the setup quality read it too. `GET /coverage`
+//!   says what is there.
 //! - **Runs**: one at a time, on a thread of its own at the lowest priority
 //!   (nice 19) that rests a quarter of the time it works, so live trading is
 //!   never short of a core; a panic in a run fails that run, never the lock. A run's file is
 //!   `{data}/edgelab/runs/{id}.json` (0600, the folder 0700): its config, its
 //!   status and, once done, its results. A run left running by a restart is
 //!   marked failed when the server opens again. The newest [`KEEP`] are kept.
-//! - **Defaults** come from the Trade Plan's settings (capital, risk, stops,
-//!   exits) and the journal's charges model.
-//! - **Today's list** (`GET /today`) reads the latest close; adding a name to
-//!   the Trade Plan is the page's call to `PUT /api/trade/plan`, by the owner.
+//! - **Old runs**, of tests taken out since, are left where they are: neither
+//!   listed, nor counted, nor removed.
+//! - **Defaults** come from the Trade Plan's settings (capital) and the
+//!   journal's charges model.
 //! - **Paper tracking** ([`tracking`]): one setup followed on days to come.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -25,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -36,7 +38,7 @@ use tradoor_core::time::{DAY, MINUTE};
 use tradoor_core::{Candle, Interval};
 use tradoor_edgelab::data::{day_str, session_open_ms};
 use tradoor_edgelab::config::Mode;
-use tradoor_edgelab::{DataSource, Day, DayBar, Filter, Progress, Quarter, RunConfig, RunResult, StockInfo, Variant, VariantResult};
+use tradoor_edgelab::{DataSource, Day, DayBar, Progress, Quarter, RunConfig, RunResult, StockInfo};
 use tradoor_store::{now_ms, DataDir};
 use tradoor_venues::{MarketRef, Venue};
 
@@ -49,10 +51,8 @@ pub mod tracking;
 
 /// Runs kept; older ones are removed when a new one starts.
 pub const KEEP: usize = 40;
-/// Shortlist runs kept (each holds hundreds of pairs' files).
-pub const KEEP_SHORTLISTS: usize = 8;
-/// A shortlist pair's file keeps its latest trades, this many (its figures are on all of them).
-pub const PAIR_TRADES: usize = 1000;
+/// Tests there were.
+const REMOVED: [&str; 4] = ["universe", "shortlists", "plans", "exitPlan"];
 /// The most a request's body may be.
 pub const MAX_BODY: usize = 64 * 1024;
 /// 5-min store files kept decoded while a run reads them.
@@ -115,15 +115,13 @@ pub type Actions = Arc<dyn Fn(&str) -> Daily + Send + Sync>;
 /// Every kept day's delivery by NSE ticker (bhavcopy.rs's delivery files).
 pub type Delivery = Arc<dyn Fn() -> HashMap<String, Vec<(i64, f64, f64)>> + Send + Sync>;
 
-/// What only a test of every company reads (Edge Lab's swing plans).
+/// What only a test of every company reads.
 pub struct Companies {
     /// The companies listed now, by symbol: no funds.
     pub listed: Box<dyn Fn() -> std::collections::HashSet<String> + Send + Sync>,
     /// Those that have stopped trading, by ticker, with their days (bhavcopy.rs `gone`).
     #[allow(clippy::type_complexity)]
     pub gone: Box<dyn Fn(&AtomicBool) -> Vec<(String, Vec<DayBar>)> + Send + Sync>,
-    /// A stock's days, or NIFTY 50's, the broker's older ones before them.
-    pub joined: Box<dyn Fn(&str) -> Vec<DayBar> + Send + Sync>,
 }
 
 /// The server's stores as Edge Lab reads them. One per run (its caches are the run's).
@@ -164,7 +162,7 @@ impl ServerSource {
         }
     }
 
-    /// With every company there is and was, for the swing plans.
+    /// With every company there is and was, for the studies.
     pub fn with_companies(mut self, c: Arc<Companies>) -> Self {
         self.companies = Some(c);
         self
@@ -305,14 +303,6 @@ impl DataSource for ServerSource {
         (c.gone)(cancel).into_iter().enumerate().map(|(i, (ticker, bars))| (StockInfo { symbol: format!("{ticker}#{i}"), ticker, sector: None, industry: None }, bars)).collect()
     }
 
-    fn joined(&self, symbol: &str) -> Vec<DayBar> {
-        self.companies.as_ref().map_or_else(|| self.day_bars(symbol), |c| (c.joined)(symbol))
-    }
-
-    fn index_joined(&self) -> Vec<DayBar> {
-        self.joined(NIFTY)
-    }
-
     fn stamp(&self) -> Option<String> {
         // NIFTY's own days are built with the stocks'.
         let nifty = self.index_daily();
@@ -350,9 +340,11 @@ pub fn quarters_of(c: &crate::financials::Company) -> Option<Vec<Quarter>> {
 pub struct VariantMeta {
     pub id: String,
     pub label: String,
+    /// Trades a year, or rebalances.
     pub trades: usize,
-    pub expectancy_r: f64,
-    pub verdict: String,
+    /// Percent; runs kept from before have it by its old name.
+    #[serde(alias = "expectancyR")]
+    pub a_year: f64,
 }
 
 /// A run as the list shows it.
@@ -366,20 +358,12 @@ pub struct RunMeta {
     pub finished_at: Option<i64>,
     pub from: Option<String>,
     pub to: Option<String>,
-    pub carry: bool,
+    /// Its accounts or portfolios.
     pub variants: Vec<VariantMeta>,
     pub error: Option<String>,
-    /// What the run tested; old runs are the universe mode.
-    #[serde(default)]
+    /// What the run tested. A file without it, or with one no longer offered, is an old run's and is not read.
     pub mode: Mode,
-    /// Shortlist runs: pairs run, judged and passed as an edge.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pairs: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judged: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edges: Option<usize>,
-    /// Swing plans: the days it was worked out from; the same days and settings, and it is the answer again.
+    /// The days it was worked out from; the same days and settings, and it is the answer again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
 }
@@ -443,11 +427,6 @@ fn valid_id(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// A pair's file name: `{screen}~{model}.{exit}` as letters, digits, `-`, `~` and `.` only, never `..`.
-fn pair_file(pair: &str) -> Option<String> {
-    ((1..=80).contains(&pair.len()) && pair.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'~' | b'.')) && !pair.contains("..") && !pair.starts_with('.')).then(|| format!("{pair}.json"))
-}
-
 fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option<&RunResult>, error: Option<String>) -> RunMeta {
     RunMeta {
         id: id.into(),
@@ -456,28 +435,20 @@ fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option
         finished_at: (status != "running").then(now_ms),
         from: result.and_then(|r| r.from.clone()).or_else(|| cfg.from.clone()),
         to: result.and_then(|r| r.to.clone()).or_else(|| cfg.to.clone()),
-        carry: cfg.carry,
-        variants: match (cfg.mode, result) {
-            (Mode::Universe, Some(r)) => r.variants.iter().map(|v| VariantMeta { id: v.id.clone(), label: v.label.clone(), trades: v.summary.trades, expectancy_r: v.summary.expectancy_r, verdict: v.verdict.kind.clone() }).collect(),
-            (Mode::Universe, None) => cfg.variants.iter().map(|v| VariantMeta { id: v.id.clone(), label: v.label.clone(), trades: 0, expectancy_r: 0.0, verdict: String::new() }).collect(),
-            // A shortlist run lists its edges (the matrix holds the rest).
-            (Mode::Shortlists, Some(r)) => r.matrix.iter().flat_map(|m| m.cells.iter().filter(|c| c.verdict.kind == "edge").take(12).map(|c| VariantMeta { id: c.pair.clone(), label: c.pair.clone(), trades: c.trades, expectancy_r: c.expectancy_r, verdict: c.verdict.kind.clone() })).collect(),
-            (Mode::Momentum, Some(r)) => r.momentum.iter().flat_map(|m| m.portfolios.iter().map(|p| VariantMeta { id: p.id.clone(), label: p.label.clone(), trades: p.rebalances, expectancy_r: p.metrics.cagr_pct, verdict: String::new() })).collect(),
-            // The accounts over the later part, percent a year; the choice's own verdict.
-            (Mode::Plans, Some(r)) => r.plans.iter().flat_map(|p| p.accounts.iter().map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades, expectancy_r: a.later.figures.a_year, verdict: if a.id == "chosen" { p.choice.as_ref().map(|c| c.verdict.clone()).unwrap_or_default() } else { String::new() } })).collect(),
-            // His four stops as accounts at 1% risked, the middle list's percent a year over the later part.
-            (Mode::ExitPlan, Some(r)) => r.exit_plan.iter().flat_map(|p| p.accounts.iter().filter(|a| a.risk == 1.0 && a.id.starts_with("day")).map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
-            // The main setup as accounts at 1% risked, both ways in with each exit, the same figure.
-            (Mode::EntryPlan, Some(r)) => r.entry_plan.iter().flat_map(|p| p.accounts.iter().filter(|a| a.risk == 1.0 && a.exit == "day5").map(|a| VariantMeta { id: a.trigger.clone(), label: a.trigger.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
-            // The plan and the two single buys as accounts, the same figure.
-            (Mode::Parts, Some(r)) => r.parts.iter().flat_map(|p| p.accounts.iter().take(3).map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
-            _ => Vec::new(),
+        variants: match result {
+            Some(r) => {
+                let momentum = r.momentum.iter().flat_map(|m| &m.portfolios).map(|p| VariantMeta { id: p.id.clone(), label: p.label.clone(), trades: p.rebalances, a_year: p.metrics.cagr_pct });
+                // The main setup at 1% risked with his 5% stop, both ways in; the plan and the two single buys: the middle order's
+                // over the later part.
+                let of = |id: &str, l: &tradoor_edgelab::plans::mine::Lists| VariantMeta { id: id.into(), label: id.into(), trades: l.trades_a_year.round() as usize, a_year: l.a_year[1] };
+                let entry = r.entry_plan.iter().flat_map(|p| &p.accounts).filter(|a| a.risk == 1.0 && a.exit == "day5").map(|a| of(&a.trigger, &a.later));
+                let parts = r.parts.iter().flat_map(|p| p.accounts.iter().take(3)).map(|a| of(&a.id, &a.later));
+                momentum.chain(entry).chain(parts).collect()
+            }
+            None => Vec::new(),
         },
         error,
         mode: cfg.mode,
-        pairs: result.and_then(|r| r.matrix.as_ref()).map(|m| m.pairs),
-        judged: result.and_then(|r| r.matrix.as_ref()).map(|m| m.judged),
-        edges: result.and_then(|r| r.matrix.as_ref()).map(|m| m.edges),
         stamp: None,
     }
 }
@@ -515,48 +486,7 @@ impl EdgeLab {
         self.runs_dir().join(format!("{id}.json"))
     }
 
-    /// A shortlist run's pairs, one file each (the main file holds the matrix).
-    fn pairs_dir(&self, id: &str) -> PathBuf {
-        self.runs_dir().join(format!("{id}.pairs"))
-    }
-
-    /// Writes a shortlist run's pairs to their own files and leaves the matrix in the result.
-    fn save_pairs(&self, id: &str, result: &mut RunResult) {
-        if result.mode != Mode::Shortlists || result.variants.is_empty() {
-            return;
-        }
-        let dir = self.pairs_dir(id);
-        if let Err(e) = tradoor_brokers::config::private_dir(&self.dir).and_then(|()| tradoor_brokers::config::private_dir(&dir)) {
-            return tracing::warn!(error = %e, "edgelab: a run's pairs could not be written");
-        }
-        for mut v in std::mem::take(&mut result.variants) {
-            let Some(name) = pair_file(&v.id) else { continue };
-            if v.trades.len() > PAIR_TRADES {
-                v.trades_total = Some(v.trades.len());
-                v.trades.drain(..v.trades.len() - PAIR_TRADES);
-            }
-            match serde_json::to_vec(&v) {
-                Ok(b) => {
-                    if let Err(e) = tradoor_brokers::config::write_private(&dir.join(name), &b) {
-                        tracing::warn!(error = %e, "edgelab: a pair could not be written");
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, "edgelab: a pair could not be written"),
-            }
-        }
-    }
-
-    /// One pair of a shortlist run.
-    pub fn pair(&self, id: &str, pair: &str) -> Option<VariantResult> {
-        if !valid_id(id) {
-            return None;
-        }
-        let bytes = std::fs::read(self.pairs_dir(id).join(pair_file(pair)?)).ok()?;
-        serde_json::from_slice(&bytes).ok()
-    }
-
     fn remove_run(&self, id: &str) -> bool {
-        let _ = std::fs::remove_dir_all(self.pairs_dir(id));
         std::fs::remove_file(self.path(id)).is_ok()
     }
 
@@ -628,13 +558,11 @@ impl EdgeLab {
         if let Some(j) = job.as_ref() {
             return Err(ApiError(StatusCode::CONFLICT, format!("run {} is still running: one at a time", j.id)));
         }
-        // The swing plans, or my exit plan, on the same days with the same account: the answer there is.
+        // The same study on the same days with the same account: the answer there is.
         let version = match cfg.mode {
-            Mode::Plans => Some(tradoor_edgelab::plans::VERSION),
-            Mode::ExitPlan => Some(tradoor_edgelab::plans::mine::VERSION),
             Mode::EntryPlan => Some(tradoor_edgelab::plans::setups::VERSION),
             Mode::Parts => Some(tradoor_edgelab::plans::parts::VERSION),
-            _ => None,
+            Mode::Momentum => None,
         };
         let stamp = version.and_then(|v| Some(format!("{v}|{}", (self.source)().stamp()?)));
         if stamp.is_some() {
@@ -683,10 +611,6 @@ impl EdgeLab {
                 }
             };
             tracing::info!(id = run_id, status, secs = started.elapsed().as_secs(), "edgelab: run ended");
-            let mut result = result;
-            if let Some(r) = result.as_mut() {
-                me.save_pairs(&run_id, r);
-            }
             let file = RunFile { meta: RunMeta { stamp, ..meta_of(&run_id, status, now, &cfg, result.as_ref(), error) }, config: cfg, result };
             me.save(&file);
             *me.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -721,9 +645,6 @@ impl EdgeLab {
         for m in self.metas().into_iter().filter(|m| m.status != "running").skip(KEEP) {
             self.remove_run(&m.id);
         }
-        for m in self.metas().into_iter().filter(|m| m.status != "running" && m.mode == Mode::Shortlists).skip(KEEP_SHORTLISTS) {
-            self.remove_run(&m.id);
-        }
     }
 
     /// Whether a run is going on (tests).
@@ -743,87 +664,6 @@ impl EdgeLab {
         let v = coverage((self.source)().as_ref(), &self.defaults());
         *self.coverage.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, v.clone()));
         v
-    }
-
-    /// The A+ list for a variant, with what the latest finished run that tested it found.
-    pub fn today(&self, v: &Variant) -> Value {
-        let cfg = self.defaults();
-        let list = tradoor_edgelab::today((self.source)().as_ref(), &cfg, v);
-        // Newest first; a run's whole file (its trades) is read only when its meta names the variant.
-        let tested = self.metas().into_iter().filter(|m| m.status == "done" && m.variants.iter().any(|x| x.id == v.id)).find_map(|m| {
-            let f = self.load(&m.id)?;
-            let r = f.result?;
-            let found = r.variants.into_iter().find(|x| x.id == v.id && x.filters == v.filters.iter().map(Filter::label).collect::<Vec<_>>())?;
-            Some(json!({ "runId": f.meta.id, "finishedAt": f.meta.finished_at, "from": found.from, "to": found.to, "summary": found.summary, "outSample": found.out_sample, "verdict": found.verdict }))
-        });
-        json!({ "list": list, "tested": tested })
-    }
-}
-
-impl EdgeLab {
-    /// Today's names of the pairs that passed as an edge in the newest finished
-    /// shortlist run: each pair's screen run on the latest close, with the pair's
-    /// tested figures. Nothing is added anywhere: the page adds names to the Trade
-    /// Plan only when the owner ticks them and confirms.
-    pub fn today_pairs(&self) -> Value {
-        let Some(f) = self.metas().into_iter().filter(|m| m.status == "done" && m.mode == Mode::Shortlists).find_map(|m| self.load(&m.id)) else {
-            return json!({ "run": null, "pairs": [] });
-        };
-        today_pairs_of(&f, (self.source)().as_ref(), &self.defaults())
-    }
-}
-
-/// Today's names of `f`'s passing pairs (see [`EdgeLab::today_pairs`]).
-pub fn today_pairs_of(f: &RunFile, src: &dyn DataSource, defaults: &RunConfig) -> Value {
-    {
-        let Some(mx) = f.result.as_ref().and_then(|r| r.matrix.as_ref()) else { return json!({ "run": null, "pairs": [] }) };
-        let run = json!({ "id": f.meta.id, "finishedAt": f.meta.finished_at, "from": f.meta.from, "to": f.meta.to, "pairs": mx.pairs, "judged": mx.judged, "edges": mx.edges, "expectedFalse": mx.expected_false });
-        let passed: Vec<&tradoor_edgelab::matrix::Cell> = mx.cells.iter().filter(|c| c.verdict.kind == "edge").collect();
-        if passed.is_empty() {
-            return json!({ "run": run, "pairs": [] });
-        }
-        let mut cfg = f.config.clone();
-        cfg.settings = defaults.settings.clone();
-        // A pruned row's screen: its strongest (or weakest) names are picked out again at the latest close.
-        let mut screens: Vec<String> = passed.iter().filter_map(|c| mx.rows.get(c.row).map(|r| r.screen.clone().unwrap_or_else(|| r.id.clone()))).collect();
-        screens.sort();
-        screens.dedup();
-        cfg.shortlist.screens = screens;
-        let latest = tradoor_edgelab::shortlist::latest_lists(src, &cfg);
-        let as_of = latest.as_ref().map(|l| day_str(l.0));
-        let lists: HashMap<String, Vec<tradoor_edgelab::shortlist::ListName>> = latest.map(|l| l.1.into_iter().collect()).unwrap_or_default();
-        let models: HashMap<String, tradoor_edgelab::config::Model> = cfg.shortlist.models.iter().flat_map(|m| m.columns().into_iter().map(|(id, _)| (id, m.model))).collect();
-        let pairs: Vec<Value> = passed
-            .iter()
-            .map(|c| {
-                let row = &mx.rows[c.row];
-                let col = mx.cols.get(c.col).cloned().unwrap_or_default();
-                let model = models.get(&col.id).copied();
-                let names: Vec<Value> = lists
-                    .get(&row.id)
-                    .map(|l| {
-                        l.iter()
-                            .take(60)
-                            .map(|(symbol, ticker, rank, facts)| {
-                                // The dip trades only names pulled back at this close.
-                                let signal = match (model, facts) {
-                                    (Some(m @ tradoor_edgelab::config::Model::Dip { .. }), Some(fx)) => Some(tradoor_edgelab::swing::is_dip(&m, fx)),
-                                    _ => None,
-                                };
-                                json!({ "symbol": symbol, "ticker": ticker, "rank": rank, "close": facts.map(|f| f.close), "signal": signal })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                json!({
-                    "pair": c.pair, "screen": row.id, "screenName": row.name, "column": col.id, "label": col.label,
-                    "intraday": model.is_some_and(|m| m.is_intraday()),
-                    "trades": c.trades, "expectancyR": c.expectancy_r, "winRate": c.win_rate, "ci90": c.ci90, "ciAdj": c.ci_adj,
-                    "oosTrades": c.oos_trades, "oosExpectancyR": c.oos_expectancy_r, "verdict": c.verdict, "names": names,
-                })
-            })
-            .collect();
-        json!({ "run": run, "asOf": as_of, "pairs": pairs })
     }
 }
 
@@ -891,9 +731,9 @@ pub fn coverage(src: &dyn DataSource, cfg: &RunConfig) -> Value {
         "years": years.into_iter().map(|(y, (d, i, f))| json!({ "year": y, "daily": d, "intraday": i, "financials": f })).collect::<Vec<_>>(),
         "rows": rows,
         "notes": [
-            "Delisted stocks are missing where the store never kept them: results lean optimistic (survivorship).",
-            "Growth filters need quarterly results; screener.in's pages hold about 13 quarters.",
-            "Entries need 5-min bars and an RVol baseline (10 of the 30 sessions before): runs start once those exist."
+            "This table lists the stocks traded now; Momentum portfolio tests on these alone, so its result leans optimistic (survivorship).",
+            "Edge Lab's tests and Tracking read the daily prices, and find the companies that have left in the day files.",
+            "The 5-min bars are the volatility forecasts', the quarterly results the setup quality's; screener.in's pages hold about 13 quarters."
         ],
     })
 }
@@ -908,14 +748,11 @@ pub struct EdgeLabApi {
 
 pub fn router<S>(api: EdgeLabApi) -> Router<S> {
     Router::new()
-        .route("/setups", get(setups))
+        .route("/setups", get(defaults))
         .route("/coverage", get(coverage_get))
         .route("/runs", get(runs).post(start))
         .route("/runs/{id}", get(run_get).delete(run_delete))
         .route("/runs/{id}/cancel", post(run_cancel))
-        .route("/runs/{id}/pairs/{pair}", get(pair_get))
-        .route("/today", get(today))
-        .route("/today/pairs", get(today_pairs))
         .route("/tracks", get(tracks).post(track_start))
         .route("/tracks/{id}", get(track_get))
         .route("/tracks/{id}/end", post(track_end))
@@ -932,11 +769,10 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-async fn setups(State(api): State<EdgeLabApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+/// What a run starts from: the page's form.
+async fn defaults(State(api): State<EdgeLabApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     owner(&api, headers).await?;
-    let mut v = tradoor_edgelab::setup::catalogue();
-    v["defaults"] = serde_json::to_value(api.lab.defaults()).unwrap_or(Value::Null);
-    Ok(Json(v))
+    Ok(Json(json!({ "defaults": api.lab.defaults() })))
 }
 
 async fn coverage_get(State(api): State<EdgeLabApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
@@ -951,11 +787,16 @@ async fn runs(State(api): State<EdgeLabApi>, headers: HeaderMap) -> ApiResult<Js
     Ok(Json(blocking(move || json!({ "runs": lab.list() })).await?))
 }
 
-/// The body: a run's config; anything left out is the defaults' (the Trade Plan's settings, the journal's charges).
+/// The body: a run's config, its mode with it; anything else left out is the defaults' (the Trade Plan's settings, the
+/// journal's charges).
 async fn start(State(api): State<EdgeLabApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<(StatusCode, Json<Value>)> {
     owner(&api, headers).await?;
     let given: Value = if bytes.iter().all(u8::is_ascii_whitespace) { json!({}) } else { serde_json::from_slice(&bytes).map_err(|e| ApiError::bad_request(format!("the body is not JSON: {e}")))? };
     let Value::Object(given) = given else { return Err(ApiError::bad_request("the body must be a JSON object")) };
+    let mode = given.get("mode").and_then(Value::as_str).unwrap_or("");
+    if serde_json::from_value::<Mode>(json!(mode)).is_err() {
+        return Err(ApiError::bad_request(if REMOVED.contains(&mode) { "This test is no longer offered: docs/edgelab/what-was-tried.md tells what it found" } else { "say which test to run: parts, entryPlan or momentum" }));
+    }
     let mut merged = serde_json::to_value(api.lab.defaults()).unwrap_or(Value::Null);
     for (k, v) in given {
         // Settings merge field by field, so a body may set only the risk.
@@ -976,18 +817,6 @@ async fn run_get(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id):
     owner(&api, headers).await?;
     let lab = api.lab.clone();
     blocking(move || lab.get(&id)).await?.map(Json).ok_or_else(|| ApiError::not_found("no such run"))
-}
-
-async fn pair_get(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath((id, pair)): UrlPath<(String, String)>) -> ApiResult<Json<VariantResult>> {
-    owner(&api, headers).await?;
-    let lab = api.lab.clone();
-    blocking(move || lab.pair(&id, &pair)).await?.map(Json).ok_or_else(|| ApiError::not_found("no such pair"))
-}
-
-async fn today_pairs(State(api): State<EdgeLabApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    owner(&api, headers).await?;
-    let lab = api.lab.clone();
-    Ok(Json(blocking(move || lab.today_pairs()).await?))
 }
 
 async fn run_cancel(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
@@ -1032,40 +861,6 @@ async fn track_end(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id
     let lab = api.lab.clone();
     blocking(move || lab.tracks.end(&id, now_ms())).await??;
     Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-struct TodayQuery {
-    /// `a`, `b` or `c` (the growth presets).
-    variant: Option<String>,
-    /// Growth threshold, percent.
-    growth: Option<f64>,
-    /// Add the market regime filters.
-    regime: Option<bool>,
-    /// Add relative strength (sector leading).
-    rs: Option<bool>,
-}
-
-async fn today(State(api): State<EdgeLabApi>, headers: HeaderMap, Query(q): Query<TodayQuery>) -> ApiResult<Json<Value>> {
-    owner(&api, headers).await?;
-    let min = q.growth.unwrap_or(25.0);
-    if !(min.is_finite() && (0.0..=1000.0).contains(&min)) {
-        return Err(ApiError::bad_request("growth must be 0 to 1000"));
-    }
-    let id = q.variant.unwrap_or_else(|| "c".into());
-    let mut v = tradoor_edgelab::growth_variants(min).into_iter().find(|v| v.id == id).ok_or_else(|| ApiError::bad_request("variant must be a, b or c"))?;
-    if q.regime == Some(true) {
-        // As the page's regime toggle adds them (the intraday one passes every daily check).
-        v.filters.push(Filter::NiftyAboveSma);
-        v.filters.push(Filter::NiftyNotDown { max_drop_pct: 1.0 });
-        v.id.push_str("-mkt");
-    }
-    if q.rs == Some(true) {
-        v.filters.push(Filter::RelStrength { sector_leading: true });
-        v.id.push_str("-rs");
-    }
-    let lab = api.lab.clone();
-    Ok(Json(blocking(move || lab.today(&v)).await?))
 }
 
 #[cfg(test)]

@@ -6,13 +6,12 @@
 import { createSignal, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { tl, tlf } from '../lib/i18n';
-import { dayWords, type Lists } from '../lib/my-exit';
+import { dayWords, INDICES, type Lists, points } from '../lib/studies';
 import { answers, COMPARED, headline, inR, notes, type PartAccount, type PartRow, type PartsResult, PLANS, type Rally } from '../lib/parts';
 import { partsFileName, partsText } from '../lib/parts-export';
-import { INDICES, points } from '../lib/swing-plans';
 import { signedPct } from '../lib/trade-analytics';
 import { say } from './exit-test-bits';
-import { type Col, Fold, one, saveText, Table, tone, TornFold, whole } from './swing-bits';
+import { type Col, Fold, one, saveText, Table, tone, TornFold, whole } from './study-bits';
 
 const num = (v: number) => v.toLocaleString('en-IN');
 const three = (l: readonly number[]) => l.map((v) => whole(v)).join(' · ');

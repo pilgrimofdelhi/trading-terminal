@@ -103,12 +103,7 @@ const PANELS = [
   ['journal', { type: 'journal' }],
   ['edgelab', { type: 'edgelab', tab: 'run' }],
   ['edgelab-results', { type: 'edgelab', tab: 'results' }],
-  ['edgelab-trades', { type: 'edgelab', tab: 'trades' }],
-  ['edgelab-today', { type: 'edgelab', tab: 'today' }],
-  ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
-  ['edgelab-plans', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }],
-  ['edgelab-my-exit', { type: 'edgelab', tab: 'results', runId: '20261225-101500-a7b8c9' }],
   ['edgelab-tracking', { type: 'edgelab', tab: 'tracking' }],
   ['edgelab-parts', { type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }],
   ['edgelab-my-entry', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }],
@@ -445,12 +440,11 @@ const SCENES = [
   // The Market Regime panel with "How this works" open: its check and the model's tables.
   ['regime-how', '.rg', click('.rg-how > summary'), { doc: workspaceWith({ type: 'regime' }) }],
   // Setup quality: Edge Lab's Quality filter view; Stock 360's line with its tooltip open.
-  ['edgelab-plans-open', '.sp', async (page) => {
+  ['edgelab-parts-open', '.sp', async (page) => {
     await page.locator('.el-fold').first().waitFor({ timeout: 8000 });
     await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
     await page.waitForTimeout(500);
-  }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }) }],
-  ['edgelab-universe', '.el-run', click('.el-modes button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'run' }) }],
+  }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }) }],
   ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
   ['stock360-quality', '.q-360', click('.q-360 .q-info'), { doc: workspaceWith({ type: 'stock360' }) }],
   // Markup's toolbar with a rectangle's controls, the most it shows; a phone opens it from its menu.

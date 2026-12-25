@@ -80,9 +80,8 @@ pub struct StockInfo {
     pub industry: Option<String>,
 }
 
-/// What a backtest reads. Every call may be slow (it reads files): the
-/// runner calls each once per stock where it can, and per candidate day for
-/// the 5-min bars.
+/// What a backtest reads. Every call may be slow (it reads files): each is made
+/// once per stock where it can be.
 pub trait DataSource: Send + Sync {
     /// The stocks with daily bars.
     fn stocks(&self) -> Vec<StockInfo>;
@@ -112,13 +111,6 @@ pub trait DataSource: Send + Sync {
     /// day's file. Fewer or none once `cancel` is set.
     fn gone(&self, _cancel: &std::sync::atomic::AtomicBool) -> Vec<(StockInfo, Vec<DayBar>)> {
         Vec::new()
-    }
-    /// A stock's days with the broker's older ones before them, and NIFTY 50's; the store's own where there are none.
-    fn joined(&self, symbol: &str) -> Vec<DayBar> {
-        self.daily(symbol)
-    }
-    fn index_joined(&self) -> Vec<DayBar> {
-        self.index_daily()
     }
     /// What the data is of, in a few characters: the same, and a whole run on it would say the same again.
     fn stamp(&self) -> Option<String> {

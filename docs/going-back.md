@@ -43,6 +43,10 @@ them reads each as a fixed stop at its last level, and does not tell you when a
 day closes under one. If you change any stop there, all the trailing ones stay
 fixed after you come back; if you change none, they trail again.
 
+**Edge Lab**: a version of before 25 December 2026 does not list the runs made after it, and the
+newer one does not list the tests taken out since. Neither changes the other's files: each is there
+again in the version that made it. Your tracking goes on in both.
+
     docker tag stonky:before ghcr.io/pilgrimofdelhi/trading-terminal:personal
     docker compose -f compose.mac.yml up -d --pull never
 

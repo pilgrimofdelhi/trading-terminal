@@ -36,9 +36,8 @@ use serde::Serialize;
 use tradoor_engine::charges::{ChargesModel, OrderFill};
 
 use crate::data::{Day, DayBar, day_str};
-use crate::matrix::{holm, upper_tail};
 use crate::rsi_weeks::{self, WINDOW};
-use crate::stats::bootstrap_blocks;
+use crate::stats::{bootstrap_blocks, holm, upper_tail};
 
 /// Slippage on a rule's sale at the open, percent: the momentum portfolio's, delivery too.
 pub const SLIPPAGE_PCT: f64 = 0.1;

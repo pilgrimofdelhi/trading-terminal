@@ -19,7 +19,7 @@ fn rules(m: &Made_, from: usize) -> Rules {
 fn upto(m: &Made_, session: usize) -> Made_ {
     let day = m.nifty[session].day;
     let cut = |b: &[DayBar]| b.iter().filter(|b| b.day <= day).copied().collect::<Vec<_>>();
-    Made_ { stocks: m.stocks.iter().map(|(n, b)| (n.clone(), cut(b))).filter(|s| !s.1.is_empty()).collect(), gone: Vec::new(), nifty: cut(&m.nifty), older: m.older }
+    Made_ { stocks: m.stocks.iter().map(|(n, b)| (n.clone(), cut(b))).filter(|s| !s.1.is_empty()).collect(), gone: Vec::new(), nifty: cut(&m.nifty) }
 }
 
 /// Everything up to a session caught up at once; the days it wrote.
@@ -63,7 +63,7 @@ fn a_track_is_the_study_s_own_trades_and_account() {
             let out = super::super::mine::outcome(&p, buy, sold, &market, &r.charges).unwrap();
             let end = (sold.left <= 0.0).then(|| (day_str(bars[sold.end].day), out.ret as f64, out.over as f64));
             trades.insert(Key { stock: names[x.stock as usize].clone(), day: day_str(bars[buy].day), own: k == 1 }, (paid, end));
-            let script = Script { stock: x.stock, moves: None, risk: [15.0, 5.0][k], fills: sold.deals.iter().map(|d| (p.at[d.fill.bar] as u32, d.fill.units, d.fill.price)).collect(), within: sold.deals.iter().map(|d| d.within).collect(), gone: None };
+            let script = Script { stock: x.stock, risk: [15.0, 5.0][k], fills: sold.deals.iter().map(|d| (p.at[d.fill.bar] as u32, d.fill.units, d.fill.price)).collect(), within: sold.deals.iter().map(|d| d.within).collect(), gone: None };
             scripts[k].push(((p.at[buy] as u32, entries::draw(&names[x.stock as usize], x.day as usize)), script));
         }
     }
@@ -86,7 +86,7 @@ fn a_track_is_the_study_s_own_trades_and_account() {
         list.sort_by_key(|x| x.0);
         let list: Vec<Script> = list.into_iter().map(|x| x.1).collect();
         let closes: Closes = list.iter().map(|s| s.stock).collect::<std::collections::BTreeSet<_>>().into_iter().map(|s| (s, (0, m.stocks[s as usize].1.iter().map(|b| b.close as f32).collect()))).collect();
-        let run = account::run(&list, &closes, &market.days, FROM, 1_299, Rules_ { capital: r.capital, risk: 1.0, idle: 0.0 }, Order::Given, &r.charges);
+        let run = account::run(&list, &closes, &market.days, FROM, 1_299, Rules_ { capital: r.capital, risk: 1.0 }, Order::Given, &r.charges);
         for (d, (day, equity)) in days.iter().zip(&run.equity) {
             assert_eq!(d.day, day_str(*day));
             // The study keeps closes to seven figures.

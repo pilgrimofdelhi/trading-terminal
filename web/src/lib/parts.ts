@@ -4,8 +4,7 @@
  * page and its file. The plan was named before any result and is told first,
  * against one buy; no row is picked for how it did. Pure.
  */
-import { dayWords, ENTRY, type Lists, type Torn } from './my-exit';
-import { type Gap, type IndexRow, points, type Word } from './swing-plans';
+import { dayWords, ENTRY, type Gap, type IndexRow, type Lists, points, type Torn, type Word } from './studies';
 import { type Finding, signedPct } from './trade-analytics';
 
 // ---------------------------------------------------------------- shapes

@@ -1,7 +1,7 @@
 /** Edge Lab's Buying in parts as one Markdown file, in the style of the studies before it. Pure. */
 import { field } from './analytics-export';
 import { answers, headline, notes, type PartAccount, type PartRow, type PartSide, type PartsResult, PLANS } from './parts';
-import { type Gap, INDICES, WORDS } from './swing-plans';
+import { type Gap, INDICES, WORDS } from './studies';
 import type { Finding } from './trade-analytics';
 
 type Cell = string | number | null | undefined;
