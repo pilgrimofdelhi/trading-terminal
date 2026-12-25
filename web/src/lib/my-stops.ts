@@ -129,11 +129,13 @@ const today = () => new Date(Date.now() + 19_800_000).toISOString().slice(0, 10)
 /** A stop as it is put: `was`, the one it is put in the place of, as shown; `atPrice`, the stock's price beside it. */
 export type StopPut = Pick<PlannedStop, 'price' | 'how' | 'symbol' | 'isin' | 'alert'> & { trail?: TrailRule; was?: number; atPrice?: number };
 
-/** What a trailing stop would be, kept now, by the average and the closes the server goes by: only it knows of a dividend or a
- * demerger since the buy. None where this browser keeps them, or it does not say. */
-export async function wouldBe(key: string, stop: StopPut): Promise<PlannedStop | null> {
+/** What trailing stops would be, kept now, by the average and the closes the server goes by: only it knows of a dividend or a
+ * demerger since the buy. Asked in lots; none of those where this browser keeps them, or it does not say. */
+export async function wouldBe(puts: Record<string, StopPut>): Promise<Record<string, PlannedStop>> {
   await loadStops();
-  return kept().where === 'server' ? ((await ask('POST', 'preview', { stops: { [key]: stop } })).would?.[key] ?? null) : null;
+  const [out, list]: [Record<string, PlannedStop>, [string, StopPut][]] = [{}, kept().where === 'server' ? Object.entries(puts) : []];
+  for (let i = 0; i < list.length; i += 300) Object.assign(out, (await ask('POST', 'preview', { stops: Object.fromEntries(list.slice(i, i + 300)) })).would);
+  return out;
 }
 
 /** Several stops kept, or forgotten (null); why not, if not. */

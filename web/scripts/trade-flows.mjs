@@ -5473,6 +5473,7 @@ function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
         // What one would be, by a server that knows of a dividend or a demerger since the buy.
         if (how === 'POST' && key === 'preview') {
           state.puts.pop();
+          (state.previews ??= []).push(Object.keys(route.request().postDataJSON().stops).length);
           const at = (v) => Math.max(state.stand.avg * (1 - v.trail.first / 100), state.stand.high.price * (1 - v.trail.trail / 100));
           const would = state.stand.scaled ? Object.fromEntries(Object.entries(route.request().postDataJSON().stops).map(([k, v]) => [k, { ...v, now: at(v), trail: { gone: false, sold: null, ...v.trail, ...state.stand } }])) : {};
           return json(route, { tells: true, stops: {}, would });
@@ -6035,6 +6036,7 @@ async function trailingStop(browser) {
     await p.waitForTimeout(600);
     const list = await text(p.locator('.st-list'));
     check('trailing stop: all without one, each level shown before anything is saved', /MACPOWER 1442\.00 1810\.00 1448\.00/.test(list) && /RELIANCE 1400\.00 1810\.00 1448\.00/.test(list) && /Not here: SAILIFE/.test(list) && Object.keys(h.state.stops).length === 0, list);
+    check('trailing stop: what all of them would be is asked of the server once', h.state.previews?.join() === '2', `${h.state.previews}`);
     await shot('holdings-all', p);
     await p.locator('.st-list label.st-row', { hasText: 'RELIANCE' }).locator('input').uncheck();
     await p.locator('.st-go .primary').click();

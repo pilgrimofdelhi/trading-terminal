@@ -9,24 +9,17 @@ import { tl, tlf } from '../lib/i18n';
 import type { Position } from '../lib/holdings';
 import { symbolOf } from '../lib/markets';
 import { dayWords, pc } from '../lib/my-position';
-import { mineOf, planTrails, trailOf, watchPosition } from '../lib/my-position-live';
+import { asServer, mineOf, planTrails, type Trailed, trailHere, watchPosition } from '../lib/my-position-live';
 import { loadStops, stopKey, stopsKept, undoStops } from '../lib/my-stops';
 import { readPref, writePref } from '../lib/prefs';
 import { type CheckId, checksOf, RISK_USUAL, type Trouble } from '../lib/stop-checks';
 import { isins, tradebookFacts } from '../lib/tradebook-store';
 import { toast } from '../lib/toasts';
-import { percentOk, TRAIL_FIRST, TRAIL_UNDER, type TrailRule, type TrailWalk } from '../lib/trail';
+import { percentOk, TRAIL_FIRST, TRAIL_UNDER } from '../lib/trail';
 import './stop-checks.css';
 
 const PREF = 'stop-risk-pct';
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
-
-interface Planned {
-  market: string;
-  rule: TrailRule;
-  walk: TrailWalk;
-  known: boolean;
-}
 
 /** What keeps a trailing stop from working, if anything. */
 export const troubleOf = (t: { gone: boolean; odd: unknown; late: string } | undefined): Trouble | null => (!t ? null : t.gone ? 'asleep' : t.odd ? 'hold' : t.late ? 'late' : null);
@@ -66,7 +59,7 @@ export default function StopChecks(props: {
   );
 
   // ---------------------------------------------------------------- all without one
-  const [list, setList] = createSignal<Planned[] | null>(null);
+  const [list, setList] = createSignal<Trailed[] | null>(null);
   const [left, setLeft] = createSignal<string[]>([]);
   const [off, setOff] = createSignal<ReadonlySet<string>>(new Set());
   const [first, setFirst] = createSignal(String(TRAIL_FIRST));
@@ -86,20 +79,22 @@ export default function StopChecks(props: {
     for (let i = 0; i < 40 && props.rows[0] && !mineOf(props.rows[0].market).settled; i++) await new Promise((ok) => setTimeout(ok, 250));
     if (mine !== turn) return;
     const todo = checks().none.filter((m) => props.rows.some((r) => r.market === m));
-    const got: Planned[] = [];
+    const got: Trailed[] = [];
     const not: string[] = [];
     const next = async (): Promise<void> => {
       const market = todo.shift();
       if (market === undefined) return;
-      const p = await trailOf(market, Number(first()), Number(under())).catch(() => null);
-      if (p) got.push({ market, ...p });
+      const p = await trailHere(market, Number(first()), Number(under())).catch(() => null);
+      if (p) got.push(p);
       else not.push(market);
       return next();
     };
     const order = [...todo];
     await Promise.all(Array.from({ length: 6 }, next));
     if (mine !== turn) return;
-    setList(got.sort((a, b) => order.indexOf(a.market) - order.indexOf(b.market)));
+    const list = await asServer(got);
+    if (mine !== turn) return;
+    setList(list.sort((a, b) => order.indexOf(a.market) - order.indexOf(b.market)));
     setLeft(not);
     setBusy(false);
   };

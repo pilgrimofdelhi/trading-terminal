@@ -643,6 +643,40 @@ fn a_notice_s_rupees_are_read_by_name() {
         ("FACE VALUE SPLIT (SUB-DIVISION) - FROM RS 10/- PER SHARE TO RS 2/- PER SHARE", vec![]),
         ("FV SPLT FRM RS 10 TO RS 2 / DIV - RS 4 PER SH", vec![(Plain, 4.0)]),
         ("DIV - RS 4 PER SH / FV SPLT FRM RS 10 TO RS 2", vec![(Plain, 4.0)]),
+        // As NSE shortens them.
+        ("INTDV/SPDV RS 19 & RS 10", vec![(Interim, 19.0), (Special, 10.0)]),
+        ("INTDV/SPDV RS14.5&RS10.5", vec![(Interim, 14.5), (Special, 10.5)]),
+        ("AGM/DIV/SPDV - RS 4 & 8", vec![(Plain, 4.0), (Special, 8.0)]),
+        ("AGM/DV-RS.2.50 PER SHARE", vec![(Plain, 2.5)]),
+        ("DIV RS 4/- PER SH AND 8/- PER SH", vec![(Plain, 4.0), (Plain, 8.0)]),
+        ("INTERIM DIVIDEND OF RS 5", vec![(Interim, 5.0)]),
+        ("DIVIDEND OF RS 5 PER SHARE OF RS 10", vec![(Plain, 5.0)]),
+        ("DIVIDEND - FINAL RS 5", vec![(Final, 5.0)]),
+        ("FINAL + SPL DIV RS 10 + RS 5", vec![(Final, 10.0), (Special, 5.0)]),
+        ("INTDIV-RE.1", vec![(Interim, 1.0)]),
+        ("DIV RE.50 PER SH", vec![(Plain, 0.5)]),
+        ("DIV RS .75", vec![(Plain, 0.75)]),
+        ("DIV/BONUS 1:1 - RS 5", vec![(Plain, 5.0)]),
+        // Beside a dividend, and alone: a split's, a bonus's or a rights issue's numbers.
+        ("DIV RS 5 & 1:1 BONUS", vec![(Plain, 5.0)]),
+        ("DIV RS 5 & 2 BONUS SHARES", vec![(Plain, 5.0)]),
+        ("DIV RS 5 & BONUS NCRPS OF RS 10", vec![(Plain, 5.0)]),
+        ("DV RS 5/FV SPLT FRM RS 10 TO RE.1", vec![(Plain, 5.0)]),
+        ("DIV/RGHTS 1:5 PRM RS 218", vec![]),
+        ("DIVIDEND 50%", vec![]),
+        ("SUB-DIV FRM RS 10 TO RS 2", vec![]),
+        ("SUBDIVISION FROM RS.10 TO RE.1", vec![]),
+        ("FV SPLIT RS 10 TO RS 5 & BONUS 1:1", vec![]),
+        ("BONUS 1:1 AND FV SPLT FRM RS 10 TO RS 5", vec![]),
+        ("CONSOLIDATION FRM RE 1 TO RS 10", vec![]),
+        ("BONUS DEBENTURES RS 10", vec![]),
+        ("DIV-RS2.50PERSH & 3PERSH", vec![(Plain, 2.5), (Plain, 3.0)]),
+        ("DIVRS5", vec![(Plain, 5.0)]),
+        ("DIV-RS 4/FVSPLT RS 10 TO RS 2", vec![(Plain, 4.0)]),
+        ("FVSPLT FRM RS 10 TO RS 2", vec![]),
+        ("CNSLDATNRE1 TO RS10", vec![]),
+        ("RIGHTS97:1000@PRMRS140/-", vec![]),
+        ("DEMERGER", vec![]),
         ("BONUS 1:1", vec![]),
         ("RGHTS 119:758 PRM RS 218", vec![]),
     ] {
@@ -678,6 +712,48 @@ fn a_dividend_announced_again_is_one_and_two_true_ones_are_two() {
     let all = set(300.0, "2026-11-02", None, &days(week(&[300.0, 300.0])), &unlisted(), &held, evening(day("2026-11-03")));
     let with = Days(week(&[300.0, 300.0, 267.0]), Vec::new(), vec![(day(d), "INTDIV - RS 30 PER SH".into()), (day(d), "INTDIV - RS 33 PER SH".into())]);
     assert_eq!(at(&all, &with, &unlisted(), &held, evening(day(d))), 226.95);
+}
+
+#[test]
+fn a_dividend_read_otherwise_is_no_fall() {
+    let held = book(&[("2026-11-02", 50.0, 300.0)], "2026-11-02");
+    let paid = |list: &[(&str, &str)]| list.iter().map(|(d, w)| (day(d), w.to_string())).collect::<Vec<_>>();
+    let c = [300.0, 300.0, 250.0, 248.0, 249.0];
+    let with = |n: usize, list: &[(&str, &str)]| Days(week(&c[..n]), Vec::new(), paid(list));
+    let start = || set(300.0, "2026-11-02", None, &with(2, &[]), &unlisted(), &held, evening(day("2026-11-03")));
+    let one = [("2026-11-04", "INTDIV - RS 30 PER SH")];
+    // 255 less a tenth is 229.50: 250 and 248 are over it.
+    let mut all = start();
+    for (n, d) in [(3, "2026-11-04"), (4, "2026-11-05")] {
+        assert!(look(&mut all, &with(n, &one), &unlisted(), evening(day(d))).is_empty());
+    }
+    let settled = all.clone();
+    // Put off to the 13th: 255 again, and both under it. The notice changed, not the price.
+    let later = [one[0], ("2026-11-13", "INTDIV - RS 30 PER SH")];
+    assert!(look(&mut all, &with(4, &later), &unlisted(), evening(day("2026-11-05"))).is_empty());
+    let st = state(&all, &with(4, &later), &unlisted(), &held, evening(day("2026-11-05")));
+    assert!(st.walk.is_some_and(|w| w.level == 255.0 && w.under));
+    assert!(look(&mut all, &with(5, &later), &unlisted(), evening(day("2026-11-06"))).is_empty(), "nor the day after: it was noted");
+    // A close not looked at before is told, though the notice changed that same evening.
+    let mut all = settled.clone();
+    let rose = |n: usize, list| Days(week(&[300.0, 300.0, 256.0, 257.0, 249.0][..n]), Vec::new(), paid(list));
+    let mut over = start();
+    for (n, d) in [(3, "2026-11-04"), (4, "2026-11-05")] {
+        assert!(look(&mut over, &rose(n, &one), &unlisted(), evening(day(d))).is_empty());
+    }
+    assert_eq!(kinds(&look(&mut over, &rose(5, &later), &unlisted(), evening(day("2026-11-06")))), [("under", "2026-11-06")]);
+    // And a close corrected to under it by either reading.
+    let corrected = Days(week(&[300.0, 300.0, 250.0, 200.0]), Vec::new(), paid(&[]));
+    assert_eq!(kinds(&look(&mut all, &corrected, &unlisted(), evening(day("2026-11-05")))), [("under", "2026-11-05")]);
+    // Or a new close so, the evening the notice changed.
+    let mut all = settled.clone();
+    let fell = Days(week(&[300.0, 300.0, 250.0, 248.0, 200.0]), Vec::new(), paid(&later));
+    assert_eq!(kinds(&look(&mut all, &fell, &unlisted(), evening(day("2026-11-06")))), [("under", "2026-11-06")]);
+    assert!(look(&mut all, &fell, &unlisted(), evening(day("2026-11-07"))).is_empty(), "once");
+    // One added late, over what was told: taken back as before.
+    let mut all = start();
+    assert_eq!(kinds(&look(&mut all, &with(3, &[]), &unlisted(), evening(day("2026-11-04")))), [("under", "2026-11-04")]);
+    assert_eq!(kinds(&look(&mut all, &with(4, &one), &unlisted(), evening(day("2026-11-05")))), [("over", "2026-11-04")]);
 }
 
 // ---------------------------------------------------------------- when it does not work, and the telling
