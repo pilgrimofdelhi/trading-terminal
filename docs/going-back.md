@@ -38,6 +38,11 @@ Which of the two depends on what you are going back to.
 **To a version of 24 December 2026 or later** (it has this page): its server
 starts on the newer database as it is. Nothing is lost.
 
+One thing to know if you set **trailing stops** (My position): a version of before
+them reads each as a fixed stop at its last level, and does not tell you when a
+day closes under one. If you change any stop there, all the trailing ones stay
+fixed after you come back; if you change none, they trail again.
+
     docker tag stonky:before ghcr.io/pilgrimofdelhi/trading-terminal:personal
     docker compose -f compose.mac.yml up -d --pull never
 

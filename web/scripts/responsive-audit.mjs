@@ -463,6 +463,19 @@ const SCENES = [
     await page.keyboard.press('r');
     await page.waitForTimeout(400);
   }],
+  // The trailing kind of stop in the box, and Holdings' stops with the list for every stock without one.
+  ['trailing-stop', '.mypos-box', async (page) => {
+    await click('.mypos .mypos-b')(page);
+    await page.locator('.mypos-kind button').nth(1).click();
+    await page.waitForTimeout(1500);
+  }, { doc: workspaceWith({ type: 'chart', market: 'index:KAYNES_NS', link: null }) }],
+  ['holdings-stops', '.st', async (page) => {
+    // A stock the mock tradebook holds, so that the list has a row.
+    await page.evaluate((h) => localStorage.setItem('tradoor:holdings', h), JSON.stringify([{ instrument: 'KAYNES', qty: 25, avg: 5_800, isin: 'INE000K01010' }, { instrument: 'RELIANCE', qty: 10, avg: 1_400 }]));
+    await page.reload({ waitUntil: 'load' });
+    await click('.st-all')(page);
+    await page.waitForTimeout(2500);
+  }, { doc: workspaceWith({ type: 'holdings', source: 'csv', view: 'holdings' }) }],
   // The Frame window over a chart, every part of a frame on.
   ['frame-window', '.fr-dialog', async (page) => {
     await click('.chartcol [data-tip^="Frame a picture of this chart"]')(page);

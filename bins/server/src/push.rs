@@ -135,6 +135,35 @@ impl Push {
         told
     }
 
+    /// The same, sent now: whether any device's push service took it.
+    pub async fn deliver_to_owner(&self, owner: &str, text: &str) -> bool {
+        let devices = match self.devices(owner).await {
+            Ok(devices) => devices,
+            Err(e) => {
+                tracing::warn!(error = %e.1, "reading the push devices to notify");
+                return false;
+            }
+        };
+        let mut took = false;
+        for device in devices.into_iter().filter(|d| !d.muted) {
+            let to = Outgoing { endpoint: device.endpoint, p256dh: device.p256dh, auth: device.auth, payload: payload(text) };
+            let outcome = match self.deliver(&to).await {
+                Ok(true) => Outcome::Sent,
+                Ok(false) => {
+                    self.forget(&to.endpoint).await;
+                    Outcome::Expired
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "sending a push notification");
+                    Outcome::Failed
+                }
+            };
+            took |= matches!(outcome, Outcome::Sent);
+            crate::notify::count(&self.pool, "push", outcome).await;
+        }
+        took
+    }
+
     /// Post one notification now. `Ok(false)` when the push service says the
     /// subscription is gone, so it is forgotten.
     async fn deliver(&self, to: &Outgoing) -> anyhow::Result<bool> {

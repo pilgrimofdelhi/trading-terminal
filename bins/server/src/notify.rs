@@ -23,6 +23,8 @@ pub struct Notifier {
 /// Messages a browser may be sent at once, and how many more a minute after.
 pub const BURST: f64 = 30.0;
 pub const PER_MIN: f64 = 10.0;
+/// How long one place may take over a message that is waited for.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(45);
 /// Owners remembered before the full ones are let go.
 const KEPT: usize = 20_000;
 
@@ -54,6 +56,26 @@ impl Notifier {
             // fires, nothing arrives, and no line says why.
             tracing::info!(owner = short_owner(owner), "nothing told: this browser has no place turned on to tell");
         }
+    }
+
+    /// A message sent now rather than queued, for whether anything took it: for what must not be lost, which its sender
+    /// keeps and tries again. Every place turned on is tried, each given `PATIENCE`.
+    pub async fn deliver(&self, owner: &str, text: &str) -> bool {
+        let patient = |f: tradoor_brokers::BoxFuture<'static, bool>| async move { tokio::time::timeout(PATIENCE, f).await.unwrap_or(false) };
+        let (owner, text) = (owner.to_string(), text.to_string());
+        let mut took = false;
+        if let Some(t) = self.telegram.clone() {
+            let (o, x) = (owner.clone(), text.clone());
+            took |= patient(Box::pin(async move { t.deliver_to_owner(&o, &x).await })).await;
+        }
+        if let Some(d) = self.discord.clone() {
+            let (o, x) = (owner.clone(), text.clone());
+            took |= patient(Box::pin(async move { d.deliver_to_owner(&o, &x).await })).await;
+        }
+        if let Some(p) = self.push.clone() {
+            took |= patient(Box::pin(async move { p.deliver_to_owner(&owner, &text).await })).await;
+        }
+        took
     }
 
     /// Take one message from the owner's budget: false when it is spent.

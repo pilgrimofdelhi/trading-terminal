@@ -1,0 +1,15 @@
+[
+  {"name": "one buy", "trades": [["2026-11-02", true, 100, 100]], "want": {"qty": 100, "avg": 100, "since": "2026-11-02", "entry": "2026-11-02"}},
+  {"name": "a part sold: the first bought are the first sold", "trades": [["2026-10-01", true, 100, 100], ["2026-10-20", true, 100, 130], ["2026-11-05", false, 150, 150]], "want": {"qty": 50, "avg": 130, "since": "2026-10-20", "entry": "2026-10-01"}},
+  {"name": "bought and sold in one day is no holding, the rest is", "trades": [["2026-11-02", true, 150, 100], ["2026-11-02", false, 50, 110]], "want": {"qty": 100, "avg": 100, "since": "2026-11-02", "entry": "2026-11-02"}},
+  {"name": "sold out", "trades": [["2026-10-01", true, 100, 100], ["2026-11-05", false, 100, 150]], "want": null},
+  {"name": "sold out and bought again: another position", "trades": [["2026-10-01", true, 100, 100], ["2026-11-05", false, 100, 150], ["2026-11-20", true, 40, 120]], "want": {"qty": 40, "avg": 120, "since": "2026-11-20", "entry": "2026-11-20"}},
+  {"name": "a 1:5 split, under its new ISIN after", "trades": [["2026-10-01", true, 20, 1000], ["2026-11-20", true, 100, 220, "INE111A01025"]], "events": [["2026-11-02", 0.2, "split"]], "want": {"qty": 200, "avg": 210, "since": "2026-10-01", "entry": "2026-10-01"}},
+  {"name": "a 1:1 bonus", "trades": [["2026-10-01", true, 50, 300]], "events": [["2026-11-02", 0.5, "bonus"]], "want": {"qty": 100, "avg": 150, "since": "2026-10-01", "entry": "2026-10-01"}},
+  {"name": "bought on the ex-date: its shares are the new ones", "trades": [["2026-11-02", true, 50, 300]], "events": [["2026-11-02", 0.5, "bonus"]], "want": {"qty": 50, "avg": 300, "since": "2026-11-02", "entry": "2026-11-02"}},
+  {"name": "a part of a share left by a split is not held", "trades": [["2026-10-01", true, 7, 300], ["2026-11-20", false, 10, 220]], "events": [["2026-11-02", 0.6666666666666666, "split"]], "want": null},
+  {"name": "a demerger: its cost is in doubt", "trades": [["2026-10-01", true, 50, 300]], "events": [["2026-11-02", 0.58, "other"]], "want": {"qty": 50, "avg": 300, "since": "2026-10-01", "entry": "2026-10-01", "doubt": "action"}},
+  {"name": "a small rights issue is no doubt", "trades": [["2026-10-01", true, 50, 300]], "events": [["2026-11-02", 0.97, "other"]], "want": {"qty": 50, "avg": 300, "since": "2026-10-01", "entry": "2026-10-01"}},
+  {"name": "a fall by more than 45% that nothing explains", "trades": [["2026-10-01", true, 50, 300]], "jump": ["2026-11-03", 0.5], "want": {"qty": 50, "avg": 300, "since": "2026-10-01", "entry": "2026-10-01", "doubt": "jump"}},
+  {"name": "cash parked in a fund", "symbol": "LIQUIDBEES", "isin": "INF732E01037", "trades": [["2026-10-01", true, 10, 1000]], "want": {"qty": 10, "avg": 1000, "since": "2026-10-01", "entry": "2026-10-01", "parked": true}}
+]

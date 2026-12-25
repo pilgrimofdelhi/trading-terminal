@@ -162,6 +162,43 @@ impl Telegram {
         }
         told
     }
+
+    /// The same, sent now: whether Telegram took it for any of the chats.
+    pub async fn deliver_to_owner(&self, owner: &str, text: &str) -> bool {
+        let chats = match self.chats(owner).await {
+            Ok(chats) => chats,
+            Err(e) => {
+                tracing::warn!(error = %e.1, "reading the chats to notify");
+                return false;
+            }
+        };
+        let mut took = false;
+        for chat in chats.into_iter().filter(|c| !c.muted) {
+            let body = json!({ "chat_id": chat.chat_id, "text": text, "disable_web_page_preview": true });
+            match self.call("sendMessage", body).await {
+                Ok(sent) => {
+                    took = true;
+                    self.sent(chat.chat_id, chat.clear_after_hours, &sent).await;
+                }
+                Err(e) => tracing::warn!(chat = chat.chat_id, error = %e, "sending a telegram message"),
+            }
+        }
+        took
+    }
+
+    /// One message Telegram took: counted, and to be cleared later where the chat asks for it.
+    async fn sent(&self, chat_id: i64, clear_after: Option<i32>, sent: &Value) {
+        if let Err(e) = count_sent(&self.pool).await {
+            tracing::warn!(error = %e, "counting a message sent");
+        }
+        // Only a message the bot can still name can be taken back later.
+        if let (Some(hours), Some(message_id)) = (clear_after, sent["message_id"].as_i64()) {
+            let clear_at = now_ms() + i64::from(hours.clamp(1, MAX_CLEAR_HOURS)) * 3_600_000;
+            if let Err(e) = remember(&self.pool, chat_id, message_id, clear_at).await {
+                tracing::warn!(chat = chat_id, error = %e, "keeping a message to clear");
+            }
+        }
+    }
 }
 
 /// A code this browser can spend once, and a sweep of the stale ones.
@@ -195,18 +232,7 @@ async fn send_queued(telegram: Arc<Telegram>, mut rx: mpsc::Receiver<(i64, Strin
         }
         let body = json!({ "chat_id": chat_id, "text": text, "disable_web_page_preview": true });
         match telegram.call("sendMessage", body).await {
-            // Only a message the bot can still name can be taken back later.
-            Ok(sent) => {
-                if let Err(e) = count_sent(&telegram.pool).await {
-                    tracing::warn!(error = %e, "counting a message sent");
-                }
-                if let (Some(hours), Some(message_id)) = (clear_after, sent["message_id"].as_i64()) {
-                    let clear_at = now_ms() + i64::from(hours.clamp(1, MAX_CLEAR_HOURS)) * 3_600_000;
-                    if let Err(e) = remember(&telegram.pool, chat_id, message_id, clear_at).await {
-                        tracing::warn!(chat = chat_id, error = %e, "keeping a message to clear");
-                    }
-                }
-            }
+            Ok(sent) => telegram.sent(chat_id, clear_after, &sent).await,
             Err(e) => tracing::warn!(chat = chat_id, error = %e, "sending a telegram message"),
         }
         last.insert(chat_id, std::time::Instant::now());

@@ -32,7 +32,12 @@ impl Prices for Made {
 }
 
 fn stop(price: f64, on: &str) -> Stop {
-    Stop { price, on: on.into(), how: "10%".into(), symbol: "AAA".into(), isin: "INE111A01017".into(), alert: Some(7), base: Vec::new() }
+    Stop { price, on: on.into(), how: "10%".into(), symbol: "AAA".into(), isin: "INE111A01017".into(), alert: Some(7), ..Stop::default() }
+}
+
+/// No tradebook, no broker, every day a trading day.
+fn nobody() -> Sources {
+    Sources { book: Arc::new(|| Ok(Arc::default())), dhan: Arc::new(|| None), trading: Arc::new(|_| true) }
 }
 
 /// No splits but the context's own.
@@ -54,16 +59,18 @@ fn a_stop_is_brought_through_the_splits_after_it() {
         Event { day: day("2026-06-10"), factor: 0.2, kind: Kind::Split },
         Event { day: day("2026-08-10"), factor: 0.9, kind: Kind::Other },
     ]);
-    let now = |on: &str| { let v = told(&stop(1000.0, on), &made, &unlisted(), 0); (v["now"].as_f64().unwrap(), v["moved"].as_bool().unwrap()) };
+    let held = Holdings::default();
+    let w = World { prices: &made, today: &unlisted(), held: &held, trading: &|_| true, now: day("2026-09-01") * 86_400_000 };
+    let now = |on: &str| { let v = told("K", &stop(1000.0, on), &w); (v["now"].as_f64().unwrap(), v["moved"].as_bool().unwrap()) };
     // Before both: 1,000 is 500 after the bonus, 100 after the split.
     assert_eq!(now("2026-03-09"), (100.0, true));
     assert_eq!(now("2026-03-10"), (200.0, true), "set on the ex-date: its price then already");
     assert_eq!(now("2026-06-10"), (1000.0, true));
     assert_eq!(now("2026-08-10"), (1000.0, false));
     // As set, it is kept as set.
-    assert_eq!(told(&stop(1000.0, "2026-03-09"), &made, &unlisted(), 0)["price"], 1000.0);
+    assert_eq!(told("K", &stop(1000.0, "2026-03-09"), &w)["price"], 1000.0);
     let other = Stop { symbol: "ZZZ".into(), ..stop(1000.0, "2026-01-01") };
-    assert_eq!(told(&other, &made, &unlisted(), 0)["now"], 1000.0, "a stock with no days here");
+    assert_eq!(told("K", &other, &w)["now"], 1000.0, "a stock with no days here");
 }
 
 #[test]
@@ -102,7 +109,7 @@ async fn the_api_is_the_owner_s_alone_and_takes_only_a_stop() {
             }
         })
     });
-    let app: Router = Router::new().nest("/api", router(StopsApi { stops: Stops::new(&d), prices: Arc::new(Made(Vec::new())), today: unlisted(), auth }));
+    let app: Router = Router::new().nest("/api", router(StopsApi { stops: Stops::new(&d), prices: Arc::new(Made(Vec::new())), today: unlisted(), auth, linked: Arc::new(|_| Box::pin(async { true })), sources: nobody() }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/stops", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -124,6 +131,43 @@ async fn the_api_is_the_owner_s_alone_and_takes_only_a_stop() {
     let v: Value = serde_json::from_str(&http.get(&url).header("x-who", "owner").send().await.unwrap().text().await.unwrap()).unwrap();
     let s = &v["stops"]["INE111A01"];
     assert_eq!((s["price"].as_f64(), s["now"].as_f64(), s["on"].as_str().map(str::len)), (Some(90.5), Some(90.5), Some(10)));
+    // Several at once, one of them trailing, and what he holds of it: the owner's alone too.
+    let trail = json!({ "price": 1.0, "how": "trail", "symbol": "AAA", "isin": "INE111A01017", "trail": { "first": 15, "trail": 20, "avg": 100.0, "since": "2026-01-05" } });
+    let many = json!({ "stops": { "INE222A01": trail, "INE333A01": null } }).to_string();
+    let held = format!("{url}/held");
+    for (who, status) in [("", 401), ("other", 403)] {
+        assert_eq!(http.put(&url).header("x-who", who).body(many.clone()).send().await.unwrap().status().as_u16(), status);
+        assert_eq!(http.put(&held).header("x-who", who).body("{}").send().await.unwrap().status().as_u16(), status);
+    }
+    for bad in ["{}", r#"{"stops": 5}"#, r#"{"stops": {"a/b": null}}"#, r#"{"stops": {"A": {"price": 1, "trail": {"first": 15, "trail": 200, "avg": 5}}}}"#, r#"{"stops": {"A": {"price": 1, "trail": {"first": 0, "trail": 20, "avg": 5}}}}"#] {
+        assert_eq!(http.put(&url).header("x-who", "owner").body(bad).send().await.unwrap().status().as_u16(), 400, "{bad}");
+    }
+    let read = |t: String| serde_json::from_str::<Value>(&t).unwrap();
+    let v = read(http.put(&url).header("x-who", "owner").body(many).send().await.unwrap().text().await.unwrap());
+    let t = &v["stops"]["INE222A01"];
+    assert_eq!((t["now"].as_f64(), t["trail"]["since"].as_str(), &v["tells"]), (Some(85.0), Some("2026-01-05"), &json!(true)));
+    assert_eq!(v["set"], json!(["INE222A01"]));
+    // A page of before that says what it finds held changes nothing.
+    let v = read(http.put(&held).header("x-who", "owner").body(r#"{"held": {"INE222A01": {"avg": 5.0}}}"#).send().await.unwrap().text().await.unwrap());
+    assert_eq!(v["stops"]["INE222A01"]["now"], 85.0);
+    let made = v["stops"]["INE222A01"]["made"].as_i64().unwrap();
+    // Only where there is none: one set in another tab since the list was made stands.
+    let two = json!({ "onlyNew": true, "stops": { "INE222A01": { "price": 1.0 }, "INE444A01": { "price": 7.0 } } }).to_string();
+    let v = read(http.put(&url).header("x-who", "owner").body(two).send().await.unwrap().text().await.unwrap());
+    assert_eq!((&v["set"], &v["stops"]["INE222A01"]["now"], &v["stops"]["INE444A01"]["now"]), (&json!(["INE444A01"]), &json!(85.0), &json!(7.0)));
+    let made4 = v["stops"]["INE444A01"]["made"].as_i64().unwrap();
+    // Undo: the one changed since stays.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    http.put(format!("{url}/INE222A01")).header("x-who", "owner").body(r#"{"price": 50, "alert": 9}"#).send().await.unwrap();
+    let back = json!({ "made": { "INE222A01": made, "INE444A01": made4, "INE999A01": 1 } }).to_string();
+    for (who, status) in [("", 401), ("other", 403)] {
+        assert_eq!(http.post(format!("{url}/undo")).header("x-who", who).body(back.clone()).send().await.unwrap().status().as_u16(), status);
+        assert_eq!(http.post(format!("{url}/INE222A01/checked")).header("x-who", who).body(r#"{"real": true}"#).send().await.unwrap().status().as_u16(), status);
+    }
+    let v = read(http.post(format!("{url}/undo")).header("x-who", "owner").body(back).send().await.unwrap().text().await.unwrap());
+    assert_eq!((&v["undone"], &v["stops"]["INE222A01"]["now"], &v["stops"]["INE444A01"]), (&json!(["INE444A01"]), &json!(50.0), &Value::Null));
+    assert_eq!(http.post(format!("{url}/INE222A01/checked")).header("x-who", "owner").body(r#"{"real": true}"#).send().await.unwrap().status().as_u16(), 400, "a fixed one has nothing to check");
+    http.put(&url).header("x-who", "owner").body(r#"{"stops": {"INE222A01": null}}"#).send().await.unwrap();
     let v: Value = serde_json::from_str(&http.delete(&one).header("x-who", "owner").send().await.unwrap().text().await.unwrap()).unwrap();
     assert!(v["stops"].as_object().unwrap().is_empty());
     std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
