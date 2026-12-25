@@ -5,7 +5,7 @@
  * variants side by side, in- vs out-of-sample, the equity curve, the R
  * spread and every breakdown), Trades (each one, opened on a chart), Today
  * (the next session's A+ list, added to the Trade Plan by hand) and Coverage
- * (what data there is). Its first mode, Swing plans, is one button: every entry, exit
+ * (what data there is); Tracking follows the owner's setup on days to come (panels/Tracking). Its first mode, Swing plans, is one button: every entry, exit
  * and way of buying on every stock (panels/SwingPlans shows what came of it). See lib/edgelab and docs/edgelab/design.md.
  */
 import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
@@ -67,6 +67,8 @@ const SwingPlans = lazy(() => import('./SwingPlans'));
 const ExitPlan = lazy(() => import('./MyExit'));
 /** And my entry and exit's. */
 const EntryPlan = lazy(() => import('./MyEntry'));
+/** Paper tracking, loaded when its tab is opened. */
+const Tracking = lazy(() => import('./Tracking'));
 
 type Tab = EdgeLabPanelState['tab'];
 
@@ -75,6 +77,7 @@ const TABS: { id: Tab; label: string; tip: string }[] = [
   { id: 'results', label: 'Results', tip: 'The verdict, the variants side by side, the equity curve and the breakdowns' },
   { id: 'trades', label: 'Trades', tip: "Every simulated trade; click one to see it on a chart" },
   { id: 'today', label: 'Today', tip: "The next session's A+ list: stocks passing the setup's filters just under their trigger" },
+  { id: 'tracking', label: 'Tracking', tip: 'Your setup followed on paper from a day you choose on: a fair test on days to come' },
   { id: 'coverage', label: 'Coverage', tip: 'What data the server has to test on' },
 ];
 
@@ -301,6 +304,11 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
         </Show>
         <Show when={tab() === 'today'}>
           <TodayTab panel={props.panel} />
+        </Show>
+        <Show when={tab() === 'tracking'}>
+          <Suspense fallback={<div class="el-empty">Reading the track…</div>}>
+            <Tracking />
+          </Suspense>
         </Show>
         <Show when={tab() === 'coverage'}>
           <CoverageTab />

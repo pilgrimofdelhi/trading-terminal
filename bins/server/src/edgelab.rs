@@ -17,6 +17,7 @@
 //!   exits) and the journal's charges model.
 //! - **Today's list** (`GET /today`) reads the latest close; adding a name to
 //!   the Trade Plan is the page's call to `PUT /api/trade/plan`, by the owner.
+//! - **Paper tracking** ([`tracking`]): one setup followed on days to come.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ use crate::api::{ApiError, ApiResult};
 use crate::brokers::owner_only;
 use crate::intraday::{Daily, Intraday};
 use crate::trade::api::Auth;
+
+pub mod tracking;
 
 /// Runs kept; older ones are removed when a new one starts.
 pub const KEEP: usize = 40;
@@ -407,6 +410,7 @@ pub struct EdgeLab {
     coverage: Mutex<Option<(i64, Value)>>,
     /// Between sessions the run sleeps this long, so it never holds a core for long.
     pause: std::time::Duration,
+    pub tracks: Arc<tracking::Tracking>,
 }
 
 fn new_id(now: i64) -> String {
@@ -480,7 +484,8 @@ impl EdgeLab {
     /// Opens `{data}/edgelab`; runs a restart cut short are marked failed.
     pub fn open(data_dir: &Path, source: Sources, defaults: Defaults) -> Arc<Self> {
         let dir = data_dir.join("edgelab");
-        let me = Arc::new(Self { dir, source, defaults, job: Mutex::new(None), coverage: Mutex::new(None), pause: std::time::Duration::from_millis(2) });
+        let tracks = Arc::new(tracking::Tracking::open(&dir, source.clone(), defaults.clone()));
+        let me = Arc::new(Self { tracks, dir, source, defaults, job: Mutex::new(None), coverage: Mutex::new(None), pause: std::time::Duration::from_millis(2) });
         for mut f in me.files() {
             if f.meta.status == "running" {
                 f.meta.status = "failed".into();
@@ -606,6 +611,12 @@ impl EdgeLab {
 
     pub fn defaults(&self) -> RunConfig {
         (self.defaults)()
+    }
+
+    /// How long a track begun now would need, from the newest result of My entry and exit.
+    pub fn track_need(&self) -> tradoor_edgelab::plans::track::Need {
+        let study = self.metas().into_iter().filter(|m| m.status == "done" && m.mode == Mode::EntryPlan).find_map(|m| self.load(&m.id)?.result?.entry_plan);
+        tradoor_edgelab::plans::track::Need::of(study.as_ref())
     }
 
     /// Starts a run of `cfg`: its id, or why not (one runs at a time).
@@ -902,6 +913,9 @@ pub fn router<S>(api: EdgeLabApi) -> Router<S> {
         .route("/runs/{id}/pairs/{pair}", get(pair_get))
         .route("/today", get(today))
         .route("/today/pairs", get(today_pairs))
+        .route("/tracks", get(tracks).post(track_start))
+        .route("/tracks/{id}", get(track_get))
+        .route("/tracks/{id}/end", post(track_end))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .with_state(api)
 }
@@ -981,6 +995,40 @@ async fn run_cancel(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(i
 async fn run_delete(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
     owner(&api, headers).await?;
     if api.lab.delete(&id)? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::not_found("no such run")) }
+}
+
+async fn tracks(State(api): State<EdgeLabApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let lab = api.lab.clone();
+    Ok(Json(blocking(move || lab.tracks.list(now_ms(), lab.track_need())).await?))
+}
+
+#[derive(Default, Deserialize)]
+struct TrackStart {
+    /// End the one going on first.
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn track_start(State(api): State<EdgeLabApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<(StatusCode, Json<Value>)> {
+    owner(&api, headers).await?;
+    let given: TrackStart = if bytes.iter().all(u8::is_ascii_whitespace) { TrackStart::default() } else { serde_json::from_slice(&bytes).map_err(|e| ApiError::bad_request(format!("the body is not what was expected: {e}")))? };
+    let lab = api.lab.clone();
+    let id = blocking(move || lab.tracks.start(now_ms(), given.replace, lab.track_need())).await??;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+async fn track_get(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let lab = api.lab.clone();
+    blocking(move || lab.tracks.view(&id)).await?.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?.map(Json).ok_or_else(|| ApiError::not_found("no such track"))
+}
+
+async fn track_end(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> ApiResult<StatusCode> {
+    owner(&api, headers).await?;
+    let lab = api.lab.clone();
+    blocking(move || lab.tracks.end(&id, now_ms())).await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

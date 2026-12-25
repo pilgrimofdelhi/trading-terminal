@@ -49,7 +49,7 @@ pub const TRIGGERS: [&str; 2] = ["inside", "breakout"];
 pub const WAYS: [&str; 7] = ["day3", "day4", "day5", "day6", "low", "trail", "avg200"];
 const STOPS: [f64; 4] = [3.0, 4.0, 5.0, 6.0];
 const LOW: usize = 4;
-const TRAIL: Exit = Exit { stop: Some(15.0), kind: Kind::Trail(20.0) };
+pub(super) const TRAIL: Exit = Exit { stop: Some(15.0), kind: Kind::Trail(20.0) };
 /// The setup's low is a stop only so far under the price paid, percent; it goes this part under the low.
 const WIDEST: f64 = 10.0;
 const UNDER: f64 = 0.001;
@@ -172,6 +172,24 @@ pub(super) fn scan(p: &Path, market: &Calendar) -> Seen {
 
 /// The signals of every setup, and the random days beside them (as [`RANDOM`]); stock-days in shape and rated; stocks ever liquid.
 pub(super) fn settle(scans: Vec<Seen>, names: &[String], market: &Calendar) -> (Vec<Signal>, usize, usize) {
+    let Found { mut signals, pools, days, liquid } = found(scans, names, market);
+    for (at, pool) in pools.into_iter().enumerate() {
+        signals.extend(pool.into_iter().take(PICKS).map(|(_, stock, bar)| Signal::at(stock, RANDOM, bar, market.days[at])));
+    }
+    signals.sort_by_key(|s| (s.stock, s.bar, s.entry));
+    (signals, days, liquid)
+}
+
+pub(super) struct Found {
+    pub signals: Vec<Signal>,
+    /// By session, the stocks in shape and rated on it: their draw, themselves and their bar, by the draw.
+    pub pools: Vec<Vec<(u64, u32, u32)>>,
+    days: usize,
+    liquid: usize,
+}
+
+/// The setups' signals, and every strong stock's day.
+pub(super) fn found(scans: Vec<Seen>, names: &[String], market: &Calendar) -> Found {
     let n = market.days.len();
     let mut scores: Vec<Vec<f64>> = vec![Vec::new(); n];
     scans.iter().flat_map(|s| &s.scores).for_each(|(at, s)| scores[*at as usize].push(*s as f64));
@@ -202,12 +220,8 @@ pub(super) fn settle(scans: Vec<Seen>, names: &[String], market: &Calendar) -> (
             }
         }
     }
-    for (at, mut pool) in pools.into_iter().enumerate() {
-        pool.sort_unstable();
-        signals.extend(pool.into_iter().take(PICKS).map(|(_, stock, bar)| Signal::at(stock, RANDOM, bar, market.days[at])));
-    }
-    signals.sort_by_key(|s| (s.stock, s.bar, s.entry));
-    (signals, days, liquid)
+    pools.iter_mut().for_each(|p| p.sort_unstable());
+    Found { signals, pools, days, liquid }
 }
 
 // ------------------------------------------------------------------ the answer

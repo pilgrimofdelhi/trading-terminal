@@ -347,7 +347,7 @@ export interface TradeJournalPanelState extends PanelBase {
 /** Backtests of the rulebook's setups over the server's history; see panels/EdgeLabPanel. */
 export interface EdgeLabPanelState extends PanelBase {
   type: 'edgelab';
-  tab: 'run' | 'results' | 'trades' | 'today' | 'coverage';
+  tab: 'run' | 'results' | 'trades' | 'today' | 'tracking' | 'coverage';
   /** The run shown on Results and Trades (the newest when absent or gone). */
   runId?: string;
 }
@@ -748,7 +748,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
   }
   if (p.type === 'financials' && ['profit-loss', 'balance-sheet', 'cash-flow', 'ratios', 'shareholding'].includes(raw.view as string)) p.view = raw.view as typeof p.view;
   if (p.type === 'edgelab') {
-    if (['results', 'trades', 'today', 'coverage'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
+    if (['results', 'trades', 'today', 'tracking', 'coverage'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
     if (typeof raw.runId === 'string' && /^[A-Za-z0-9-]{1,40}$/.test(raw.runId)) p.runId = raw.runId;
   }
   if (p.type === 'seasonality') {

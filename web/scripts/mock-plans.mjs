@@ -10,3 +10,6 @@ export const MOCK_PLANS = JSON.parse(readFileSync(new URL('./mock-plans.json', i
 export const MOCK_MY_EXIT = JSON.parse(readFileSync(new URL('./mock-my-exit.json', import.meta.url), 'utf8'));
 /** And my entry and exit's. */
 export const MOCK_MY_ENTRY = JSON.parse(readFileSync(new URL('./mock-my-entry.json', import.meta.url), 'utf8'));
+/** A paper track (Edge Lab → Tracking), and the list with it in. */
+export const MOCK_TRACK = JSON.parse(readFileSync(new URL('./mock-track.json', import.meta.url), 'utf8'));
+export const MOCK_TRACKS = { tracks: [{ id: MOCK_TRACK.id, from: MOCK_TRACK.from, startedAt: MOCK_TRACK.startedAt, endedAt: null, current: true }], need: MOCK_TRACK.need, today: '2026-12-25', prices: MOCK_TRACK.day, working: false, trouble: null };

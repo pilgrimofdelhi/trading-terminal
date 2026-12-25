@@ -48,6 +48,7 @@ pub mod account;
 pub mod entries;
 pub mod mine;
 pub mod setups;
+pub mod track;
 pub mod trade;
 
 use account::{Closes, Figures, Order, Rules, Script, Traded, traded};

@@ -5,7 +5,7 @@
  * make is answered here; anything not listed gets a 404 `{error}`, which shows
  * the panel's own error or empty state (worth auditing too).
  */
-import { MOCK_MY_ENTRY, MOCK_MY_EXIT, MOCK_PLANS } from './mock-plans.mjs';
+import { MOCK_MY_ENTRY, MOCK_MY_EXIT, MOCK_PLANS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 
@@ -569,6 +569,8 @@ export function answer(path, q) {
       return EDGE_LAB.today;
     case '/api/edgelab/today/pairs':
       return EDGE_LAB.todayPairs;
+    case '/api/edgelab/tracks':
+      return MOCK_TRACKS;
     case '/api/edgelab/coverage':
       return EDGE_LAB.coverage;
     case '/api/workspaces/default':
@@ -580,6 +582,7 @@ export function answer(path, q) {
       if (path === `/api/edgelab/runs/${MOCK_PLANS.id}`) return MOCK_PLANS;
       if (path === `/api/edgelab/runs/${MOCK_MY_EXIT.id}`) return MOCK_MY_EXIT;
       if (path === `/api/edgelab/runs/${MOCK_MY_ENTRY.id}`) return MOCK_MY_ENTRY;
+      if (path.startsWith('/api/edgelab/tracks/')) return MOCK_TRACK;
       if (path.startsWith('/api/edgelab/runs/')) return EDGE_LAB.run;
       if (path.startsWith('/api/journal/trades/')) return { ...TRADE, bars: candles('MACPOWER', 60).map((r) => [r[0], r[1], r[2], r[3], r[4], r[5]]), stopMoves: [{ ts: NOW, why: 'initial', from: null, to: 2_350 }], timeline: [{ ts: NOW, kind: 'fill', text: 'Bought 1,818 at ₹2,401.60' }] };
       return undefined;
