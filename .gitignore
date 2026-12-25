@@ -18,3 +18,8 @@ tradoor-backup*.sql
 web/public/logos
 backups/
 web/workspace-shots/
+
+# Backups hold the passwords, the trades and the broker login: never in the repository.
+/backups/
+stonky.env
+*.sql.gz
