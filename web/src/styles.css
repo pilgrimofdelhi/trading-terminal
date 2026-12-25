@@ -909,7 +909,6 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .rflyout .rrow .rstar svg { width: 14px; height: 14px; }
 .rflyout .rrow .rstar.on, .rflyout .rrow .rstar:is(.on, :hover) svg { color: var(--warn); background: none; }
 .rflyout .rrow .rstar:hover { background: none; color: var(--warn); }
-.rflyout .rfavs { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 9px 10px 5px; border-top: 1px solid var(--border); color: var(--muted); font-size: .6875rem; }
 /* The starred tools over the chart (FavBar), on a wide screen only. */
 .favbar { position: fixed; z-index: 30; display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 20px var(--shade, #0008); }
 .favbar .grip { width: 10px; height: 26px; margin: 0 2px; cursor: grab; touch-action: none; background: radial-gradient(circle, var(--dim) 1px, transparent 1.5px) 0 0 / 5px 5px; }

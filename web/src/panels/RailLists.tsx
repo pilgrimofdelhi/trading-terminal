@@ -4,7 +4,7 @@ import { armedTool, chartView, setArmedTool, setChartView, toolKey, type ChartCo
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
 import type { ToolGroup } from '../lib/drawing-tools';
-import { drawFavs, favsOnChart, showFavsOnChart, showIn, toggleDrawFav, toolName, TOOLS, type ViewMenu } from './DrawingRail';
+import { drawFavs, showIn, toggleDrawFav, toolName, TOOLS, type ViewMenu } from './DrawingRail';
 
 export interface RailListProps {
   at: { x: number; y: number };
@@ -59,10 +59,6 @@ function Tools(props: { group: ToolGroup; offline: boolean; onClose(): void }) {
           </>
         )}
       </For>
-      <label class="rfavs">
-        <input type="checkbox" checked={favsOnChart()} onChange={(e) => showFavsOnChart(e.currentTarget.checked)} />
-        {tl('Favourites bar over the chart')}
-      </label>
     </>
   );
 }

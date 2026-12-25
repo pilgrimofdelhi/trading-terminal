@@ -329,7 +329,7 @@ function RailGroup(props: { rail: object; group: ToolGroup; offline: () => strin
   const kind = () => shownIn(props.group);
   const tool = () => TOOLS.find((t) => t.kind === kind())!;
   /** Its list, from the mark at its edge or a right click. */
-  const list = () => setOpen(open() ? null : beside(box, props.group.kinds.length + 1, Object.keys(props.group.heads ?? { one: 1 }).length));
+  const list = () => setOpen(open() ? null : beside(box, props.group.kinds.length, Object.keys(props.group.heads ?? { one: 1 }).length));
   let box!: HTMLDivElement;
   return (
     <div class="rgroup" ref={box}>
@@ -387,7 +387,7 @@ export function FavBar() {
           </button>
         )}
       </For>
-      <button class="fx" aria-label={tl('Hide the favourites bar')} data-tip="Hide the favourites bar — the rail's lists show it again" onClick={() => showFavsOnChart(false)}>
+      <button class="fx" aria-label={tl('Hide the favourites bar')} data-tip="Hide the favourites bar — the star in the toolbar shows it again" onClick={() => showFavsOnChart(false)}>
         <Icon name="close" size={11} />
       </button>
     </div>
