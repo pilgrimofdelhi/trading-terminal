@@ -17,24 +17,18 @@ import { toast } from './toasts';
 /** Across, in pixels: 4K, the width of a screenshot worth keeping. */
 export const CAPTURE_WIDE = 3840;
 
-/** What a picture says it is of, top left: see capture-title. */
+/** What a picture is of, for its frame; its head reads the chart itself (lib/picture-head). */
 export interface CaptureTitle {
   symbol: string;
   /** Its timeframe and exchange, as the legend has them. */
   detail: string;
-  /** The bar's prices and its change, as the legend shows them; empty for none. */
-  ohlc: string;
-  change: string;
-  up: boolean;
-  /** When the picture was taken, or the replay's time. */
-  time: string;
   /** Where Stonky's logo goes, as the live chart has it (CSS pixels); none where the pane is too small. */
   mark?: { x: number; y: number };
 }
 
 /** The chart in `slot` drawn again, with its title on. */
 const taken = (slot: string, title: CaptureTitle): Promise<HTMLCanvasElement> =>
-  Promise.all([call('capture', { id: slot, wide: CAPTURE_WIDE, mark: false }), import('./capture-title')]).then(([shot, { titled }]) => titled(shot, title));
+  Promise.all([call('capture', { id: slot, wide: CAPTURE_WIDE, mark: false }), import('./capture-title')]).then(([shot, { titled }]) => titled(shot, slot, title));
 
 /** A frame's title spells the timeframe out. */
 const subject = (title: CaptureTitle): Subject => ({ kind: 'chart', symbol: title.symbol, detail: title.detail.replace(/^[DWM](?= )/, (t) => ({ D: 'Daily', W: 'Weekly', M: 'Monthly' })[t]!) });

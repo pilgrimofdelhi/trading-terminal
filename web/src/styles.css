@@ -1211,6 +1211,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .gn-mark { margin-left: 5px; padding: 0 5px; color: var(--muted); font-size: .5625rem; font-style: normal; background: var(--surface-3); border-radius: 8px; }
 p.gn-sub { margin: 0; line-height: 1.45; white-space: normal; }
 .gn-sub .tb, .tb-upto .tb { color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+.gn-sub .tb.on, .tb-upto .tb.on { color: var(--bg); border-color: var(--primary); }
 .tb-upto { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 6px 10px 0; font-size: .6875rem; line-height: 1.5; }
 .tb-upto b { color: var(--text); font-weight: 600; }
 .tb-upto .warn { color: var(--warn-ink); }

@@ -2522,6 +2522,69 @@ async function gear(page) {
   await page.waitForSelector('.dsettings', { timeout: 4000 });
 }
 
+/** Pictures are for somebody else (owner, 2026-12-25, sample A): each chart's name and timeframe over it, none of its tools; nothing moves on the page or under a mark. */
+async function cleanPictures(browser) {
+  const dir = args.includes('--clean-shot') ? args[args.indexOf('--clean-shot') + 1] : null;
+  const look = args.includes('--clean-theme') ? JSON.parse(readFileSync(args[args.indexOf('--clean-theme') + 1], 'utf8')) : {};
+  const mk = (id, type, more = {}) => [id, { link: null, market: MOCK_STOCK, timeframe: '1d', type, ...more }];
+  const tabs = (id, ...panels) => ({ kind: 'tabs', id, panels, active: panels[0] });
+  const split = (id, dir_, sizes, ...children) => ({ kind: 'split', id, dir: dir_, sizes, children });
+  const docOf = (root, ...panels) => ({ ...workspace({ type: 'chart' }), theme: look, root, panels: Object.fromEntries(panels) });
+  const beside = docOf(split('s1', 'row', [0.74, 0.26], tabs('t1', 'c', 'w'), tabs('t2', 'f')), mk('c', 'chart'), mk('w', 'watchlist'), mk('f', 'financials'));
+  const two = docOf(split('s1', 'row', [0.5, 0.5], tabs('t1', 'c'), tabs('t2', 'd')), mk('c', 'chart'), mk('d', 'chart', { timeframe: '1w' }));
+  const start = async (doc) => {
+    const o = await open(browser, { type: 'chart' }, async () => null, { 'tradoor:workspace': JSON.stringify(doc) });
+    await o.page.waitForTimeout(1500);
+    return o;
+  };
+  const saved = async (page, sel, name) => {
+    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator(sel).first().click()]);
+    const file = await d.path();
+    if (dir) await d.saveAs(`${dir}/${name}.png`);
+    return file;
+  };
+  const size = (file) => { const b = readFileSync(file); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
+  const SAVE = '.topbar [data-tip^="Save a sharp picture"]';
+  {
+    const { context, page, errors } = await start(beside);
+    const at = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('.tabs, .toolbar, .canvasbox, .rail, .rangebar, .legend')].map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })));
+    const was = await at();
+    const main = await page.evaluate(() => { const r = document.querySelector('.shell > main').getBoundingClientRect(); const c = document.querySelector('.canvasbox').getBoundingClientRect(); return { w: r.width, h: r.height, left: c.left - r.left }; });
+    const [w, h] = size(await saved(page, SAVE, 'beside'));
+    const k = h / main.h;
+    check('clean pictures: the tools at the left are cut off, the rest to scale, 4K across', main.left > 30 && w >= 3830 && Math.abs(w / k - (main.w - main.left)) < 4, JSON.stringify({ w, h, main }));
+    check('clean pictures: nothing on the page moves or keeps a mark of it', (await at()) === was && (await page.locator('[data-ground], [data-heads], [data-oneline]').count()) === 0);
+    // A chart alone: its head over it.
+    const box = await page.locator('.canvasbox').first().boundingBox();
+    const [cw, ch] = size(await saved(page, '.chartcol [data-tip^="Download a 4K picture"]', 'chart'));
+    check('clean pictures: a chart alone has its name over it', cw === 3840 && Math.abs((ch / cw) * box.width - box.height - 44) < 2, JSON.stringify({ cw, ch, box }));
+    // Marked: one written over the tools keeps them in the picture, bare.
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.keyboard.press('t');
+    await page.mouse.click(12, 500);
+    await page.keyboard.type('Breakout soon');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('a');
+    await page.mouse.click(300, 600);
+    await page.mouse.move(500, 400, { steps: 3 });
+    await page.mouse.click(500, 400);
+    const [mw, mh] = size(await saved(page, '.mk-bar [data-tip^="Save the workspace"]', 'marked'));
+    check('clean pictures: nothing cut off a mark', Math.abs(mw / mh - main.w / main.h) < 0.01, JSON.stringify({ mw, mh }));
+    check('clean pictures: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await start(two);
+    const main = await page.evaluate(() => { const r = document.querySelector('.shell > main').getBoundingClientRect(); return { w: r.width, h: r.height, rail: document.querySelector('.rail').getBoundingClientRect().right - r.left, bar: r.bottom - document.querySelector('.rangebar').getBoundingClientRect().top }; });
+    const [w, h] = size(await saved(page, SAVE, 'two'));
+    const k = w / (main.w - main.rail);
+    check('clean pictures: two charts, the shared tools and the rows under them cut off', Math.abs(h / k - (main.h - main.bar)) < 4, JSON.stringify({ w, h, main }));
+    check('clean pictures: no page errors with two', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
 /** Where `rgb` is in a picture: a box a row of text. */
 async function inkRows(page, png, rgb) {
   return page.evaluate(
@@ -4382,6 +4445,18 @@ async function markupFonts(browser) {
   await context.close();
 }
 
+/** The part of the workspace a picture shows: less the drawing tools at its left and the row at its foot, where nothing else is in them. */
+const pictured = (page, main) => page.evaluate((main) => {
+  const seen = (sel) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect()).filter((b) => b.width > 0 && b.height > 0);
+  const things = [...seen('.canvasbox'), ...seen('.tabs:not(:has(.chartcol))'), ...seen('.mk-art [data-mark]')];
+  const x = Math.max(main.x, ...seen('.rail').filter((b) => b.left - main.x < 8).map((b) => b.right));
+  const foot = main.y + main.h;
+  const y = Math.min(foot, ...seen('.rangebar').filter((b) => foot - b.bottom < 8).map((b) => b.top));
+  const left = things.every((b) => b.left > x - 2) ? x : main.x;
+  const bottom = things.every((b) => b.bottom < y + 2) ? y : foot;
+  return { x: left, y: main.y, w: main.x + main.w - left, h: bottom - main.y };
+}, main);
+
 /** Markup's palette dragged by its head to the foot of the page, at the left: off the marks. */
 const barAside = async (page) => {
   const b = await page.locator('.mk-head').boundingBox();
@@ -4706,7 +4781,8 @@ async function markupWords(browser) {
   // The words on screen stand where they stood while typed, and the picture has the colours.
   const mark = (await markupState(page)).marks[0];
   check('markup words: they do not jump when the typing ends', Math.abs(mark.x - f.x) < 4 && Math.abs(mark.h - f.height) < 12, JSON.stringify({ mark, f }));
-  const parts = (hex, i) => ({ x: (mark.x - main.x) / main.w, y: (mark.y + (mark.h * i) / 3 - main.y) / main.h, w: mark.w / main.w, h: mark.h / 3 / main.h, rgb: hex.match(/\w\w/g).map((v) => parseInt(v, 16)) });
+  const shown = await pictured(page, main);
+  const parts = (hex, i) => ({ x: (mark.x - shown.x) / shown.w, y: (mark.y + (mark.h * i) / 3 - shown.y) / shown.h, w: mark.w / shown.w, h: mark.h / 3 / shown.h, rgb: hex.match(/\w\w/g).map((v) => parseInt(v, 16)) });
   const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar button', { hasText: 'Save picture' }).click()]);
   if (dir) await d.saveAs(`${dir}/words.png`);
   const { shares } = await sharesIn(page, await d.path(), [parts(green, 0), parts(blue, 1), parts('#ff00aa', 2), parts(green, 1)]);
@@ -4902,7 +4978,8 @@ async function markup(browser) {
     return g.fillStyle.match(/\w\w/g).map((v) => parseInt(v, 16));
   });
   const doneBox = await page.locator('.mk-done').boundingBox();
-  const frac = (b, rgb) => ({ x: (b.x - main.x) / main.w, y: (b.y - main.y) / main.h, w: b.w / main.w, h: b.h / main.h, rgb });
+  const shown = await pictured(page, main);
+  const frac = (b, rgb) => ({ x: (b.x - shown.x) / shown.w, y: (b.y - shown.y) / shown.h, w: b.w / shown.w, h: b.h / shown.h, rgb });
   const [rect, ell, label] = ['rect', 'ellipse', 'text'].map((k) => at(k));
   const ink = await hex('.mk-art rect[data-mark="rect"]', 'stroke');
   const red = await hex('.mk-art ellipse', 'stroke');
@@ -4926,7 +5003,7 @@ async function markup(browser) {
   if (dir) await download.saveAs(`${dir}/saved.png`);
   const pic = await sharesIn(page, file, want);
   const [side, foot, within, top, lbl, bar, ...handles] = pic.shares;
-  check('markup: the saved picture is 4K of the workspace', pic.width >= 3800 && Math.abs(pic.height / pic.width - main.h / main.w) < 0.002, `${pic.width} × ${pic.height}`);
+  check('markup: the saved picture is 4K of the workspace', pic.width >= 3800 && Math.abs(pic.height / pic.width - shown.h / shown.w) < 0.002, `${pic.width} × ${pic.height}`);
   check('markup: the marks are in it, where they were on screen', side > 0.9 && foot > 0.9 && within < 0.1 && top > 0.5 && lbl > 0.9, JSON.stringify(pic.shares.slice(0, 5)));
   check('markup: the toolbar and the handles are not', bar < 0.2 && handles.every((h) => h < 0.2), JSON.stringify([bar, ...handles]) + JSON.stringify(barBox));
   // The top bar's camera the same.
@@ -6558,13 +6635,16 @@ async function frames(browser) {
     const [p, q] = [await pixels(a), await pixels(b)];
     const x0 = Math.round((q.w - p.w) / 2);
     // Where the card is: down the middle, the row whose strip is the chart's own.
-    const strip = p.g.getImageData(400, 600, 2600, 1).data;
-    for (let y = 600; y < q.h; y++) {
-      const got = q.g.getImageData(x0 + 400, y, 2600, 1).data;
+    // Several rows, blank ones among them match anywhere: the whole is compared only where all do.
+    const rows = [600, 900, 1100, 1300, 1500].map((y) => [y, p.g.getImageData(400, y, 2600, 1).data]);
+    const same = ([y, strip], y0) => {
+      const got = q.g.getImageData(x0 + 400, y0 + y, 2600, 1).data;
       let bad = 0;
       for (let i = 0; i < got.length && bad < 8; i++) if (Math.abs(got[i] - strip[i]) > 1) bad++;
-      if (bad >= 8) continue;
-      const y0 = y - 600;
+      return bad < 8;
+    };
+    for (let y0 = 0; y0 + 1500 < q.h; y0++) {
+      if (!rows.every((row) => same(row, y0))) continue;
       const [m, n] = [p.g.getImageData(80, 200, p.w - 480, p.h - 260).data, q.g.getImageData(x0 + 80, y0 + 200, p.w - 480, p.h - 260).data];
       let off = 0;
       for (let i = 0; i < m.length; i += 4) if (Math.abs(m[i] - n[i]) + Math.abs(m[i + 1] - n[i + 1]) + Math.abs(m[i + 2] - n[i + 2]) > 3) off++;
@@ -7109,7 +7189,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
