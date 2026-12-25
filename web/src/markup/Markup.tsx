@@ -24,7 +24,7 @@ import { symbolOf } from '../lib/markets';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { colorIn, painted, pieces, retyped } from '../lib/text-runs';
 import { toast } from '../lib/toasts';
-import { copyWorkspace, shootWorkspace } from '../lib/workspace-shot';
+import { copyWorkspace, frameWorkspace, shootWorkspace } from '../lib/workspace-shot';
 import { activeDesktop, doc, marketOf, targetChart } from '../workspace/store';
 import type { Pt } from './freehand';
 import {
@@ -788,6 +788,9 @@ export default function Markup(props: { onClose(): void }) {
               </Show>
               <button type="button" class="mk-w" disabled={busy()} data-tip="Copy the workspace with its marks: a sharp 4K picture to paste anywhere" onClick={() => void picture(true)}>
                 {tl('Copy picture')}
+              </button>
+              <button type="button" class="mk-w" disabled={busy()} data-tip="Put a frame around the workspace and its marks, then copy or save it" onClick={() => (commit(), frameWorkspace())}>
+                {tl('Frame…')}
               </button>
               <button type="button" class="mk-w" disabled={busy()} data-tip="Save the workspace with its marks: a sharp 4K picture (PNG)" onClick={() => void picture(false)}>
                 {tl('Save picture')}

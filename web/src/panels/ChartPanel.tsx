@@ -1605,8 +1605,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     }
   }
 
-  /** A picture of this chart, to the clipboard — or to a file when `save`. */
-  const capture = (save: boolean) => {
+  /** A picture of this chart, to the clipboard — or to a file when `save`, or to the Frame window. */
+  const capture = (save: boolean, frame = false) => {
     const l = legend();
     const at = replayAt();
     const tpo = split() ? ` · TPO ${tl(TPO_SPLITS.find((t) => t.value === split())?.label)}` : '';
@@ -1624,7 +1624,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     void import('../lib/capture').then((m) => {
       // Asked for in the order sent: drawn without what is not for pictures, which the chart has back at once.
       setPicturing(true);
-      m.captureChart(sid, name, title, save);
+      if (frame) m.frameChart(sid, name, title);
+      else m.captureChart(sid, name, title, save);
       setPicturing(false);
     });
   };
@@ -2417,12 +2418,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <button
           class="tb"
           data-tip="Copy a 4K picture of this chart · alt K — hold shift to save the file"
-          aria-label={tl('Copy a picture of this chart')}
           onClick={(e) => capture(e.shiftKey)}
         >
           <Icon name="camera" size={13} />
         </button>
-        <button class="tb" data-tip="Download a 4K picture of this chart (PNG)" aria-label={tl('Download a picture of this chart')} onClick={() => capture(true)}>
+        <button class="tb" data-tip="Frame a picture of this chart, then copy or save it" onClick={() => capture(false, true)}>
+          <Icon name="frame" size={13} />
+        </button>
+        <button class="tb" data-tip="Download a 4K picture of this chart (PNG)" onClick={() => capture(true)}>
           <Icon name="download" size={13} />
         </button>
         {/* With more than one thing on screen: this chart alone, and back (or double-click the chart). */}

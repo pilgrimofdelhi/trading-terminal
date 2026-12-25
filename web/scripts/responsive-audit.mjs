@@ -461,6 +461,13 @@ const SCENES = [
     await page.keyboard.press('r');
     await page.waitForTimeout(400);
   }],
+  // The Frame window over a chart, every part of a frame on.
+  ['frame-window', '.fr-dialog', async (page) => {
+    await click('.chartcol [data-tip^="Frame a picture of this chart"]')(page);
+    await page.waitForTimeout(1500);
+    await page.locator('.fr-tile').first().click({ timeout: 6000 });
+    for (const label of ['Title', 'Your name']) await page.locator('.fr-side .cs-show', { hasText: label }).click();
+  }],
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);
