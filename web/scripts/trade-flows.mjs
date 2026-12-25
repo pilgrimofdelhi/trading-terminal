@@ -5802,9 +5802,14 @@ async function trailingStop(browser) {
   await stand({ checked: '2026-12-10', late: 'its prices of 14 Dec 2026 have not come: the last here are of 10 Dec 2026', waits: true });
   check('trailing stop: a check that stopped is said, and why', /Checked up to 10 Dec 26\. Not since: its prices of 14 Dec 2026 have not come/.test(await text(box)) && /A message about it is waiting/.test(await text(box)), await text(box));
   await shot('late');
+  // After a large dividend: the server's own average and highest close, and why the level is lower.
+  await stand({ scaled: true, avg: 900, high: { day: '2026-10-16', price: 1000 }, note: 'the level is 18% lower for the dividend of 4 Dec 2026, which you were paid' });
+  await box.locator('b', { hasText: 'for the next close' }).waitFor({ timeout: 6000 });
+  check('trailing stop: a large dividend took the level down, and the box says so', /₹800\.00 for the next close/.test(await text(box)) && /The level is 18% lower for the dividend of 4 Dec 2026/.test(await text(box)) && /A dividend of 5% of the price or more takes it down/.test(await text(box)), await text(box));
+  await shot('dividend');
   // On hold for an odd price.
   await stand({ odd: { day: '2026-12-09', words: 'it closed 48% lower in a day', asks: true } });
-  check('trailing stop: an odd price is asked about, the stop on hold', /Price adjusted or unusual: check this stop\. On 9 Dec 26: it closed 48% lower in a day/.test(await text(box)) && /on hold/.test(await text(strip)), await text(box));
+  check('trailing stop: an odd price is asked about, the stop on hold', /Price adjusted or unusual: check this stop\. On 9 Dec 26: it closed 48% lower in a day/.test(await text(box)) && /on hold/.test(await text(strip)) && /you are reminded each week/.test(await text(box)), await text(box));
   await shot('odd');
   await box.locator('button', { hasText: 'It was a split' }).click();
   await page.waitForTimeout(700);

@@ -79,7 +79,14 @@ fn the_page_and_the_server_hold_the_same() {
 }
 
 fn seen(qty: f64, avg: f64) -> Seen {
-    Seen { qty, avg, day: "2026-11-04".into(), empty: None }
+    Seen { qty, avg, day: "2026-11-04".into(), ..Seen::default() }
+}
+/// Dhan's answer over splits alone, at a price; its shares and average with it.
+fn asked(was: Option<&Seen>, said: Option<(f64, f64)>, d: i64, trading: bool, splits: impl Fn(i64) -> f64, close: f64) -> Option<(Part, f64, f64)> {
+    let p = dhan_today(was, said, d, trading, &Around { splits: &splits, rest: Vec::new(), close })?;
+    let qty = p.lots.iter().map(|l| l.qty).sum::<f64>();
+    let avg = p.lots.iter().map(|l| l.qty * l.price).sum::<f64>() / qty;
+    Some((p, qty, avg))
 }
 
 #[test]
@@ -88,37 +95,56 @@ fn dhan_s_average_over_an_ex_date_whenever_dhan_gets_to_it() {
     // 1:1 bonus on the 5th, after a rise of half: 1,000 paid, 1,500 then, 750 after.
     let since = |f: f64| move |d: i64| if d < ex { f } else { 1.0 };
     let was = seen(40.0, 1000.0);
-    let at = |said: (f64, f64)| dhan_today(Some(&was), Some(said), ex, true, since(0.5)).unwrap();
-    let late = at((40.0, 1000.0));
-    assert_eq!((late.qty, late.avg, late.unsure), (80.0, 500.0, false), "not adjusted yet");
-    assert_eq!(late.seen, was, "remembered as of before, or the bonus would be forgotten");
+    let at = |said: (f64, f64)| asked(Some(&was), Some(said), ex, true, since(0.5), 750.0).unwrap();
+    let (late, qty, avg) = at((40.0, 1000.0));
+    assert_eq!((qty, avg, late.unsure), (80.0, 500.0, false), "not adjusted yet");
+    assert_eq!((late.seen.qty, late.seen.avg, late.seen.day.as_str()), (40.0, 1000.0, "2026-11-04"), "remembered as of before, or the bonus would be forgotten");
     // The next day still: the same.
-    assert_eq!(dhan_today(Some(&late.seen), Some((40.0, 1000.0)), ex + 1, true, since(0.5)).unwrap().avg, 500.0);
-    let done = at((80.0, 500.0));
-    assert_eq!((done.qty, done.avg, done.seen.day.as_str()), (80.0, 500.0, "2026-11-05"));
-    // More bought on the ex-date itself, at 750: on shares adjusted, and on those not.
-    let more = at((90.0, (80.0 * 500.0 + 10.0 * 750.0) / 90.0));
-    assert!((more.avg - 527.78).abs() < 0.01 && !more.unsure);
+    assert_eq!(asked(Some(&late.seen), Some((40.0, 1000.0)), ex + 1, true, since(0.5), 750.0).unwrap().2, 500.0);
+    let (done, qty, avg) = at((80.0, 500.0));
+    assert_eq!((qty, avg, done.seen.day.as_str()), (80.0, 500.0, "2026-11-05"));
+    // More bought on the ex-date itself, at 750: on shares adjusted.
+    let (more, _, avg) = at((90.0, (80.0 * 500.0 + 10.0 * 750.0) / 90.0));
+    assert!((avg - 527.78).abs() < 0.01 && !more.unsure && more.lots.len() == 2, "{more:?}");
     // A 1:5 split, late.
-    let split = dhan_today(Some(&seen(10.0, 1200.0)), Some((10.0, 1200.0)), ex, true, since(0.2)).unwrap();
-    assert_eq!((split.qty, split.avg), (50.0, 240.0));
+    let (_, qty, avg) = asked(Some(&seen(10.0, 1200.0)), Some((10.0, 1200.0)), ex, true, since(0.2), 280.0).unwrap();
+    assert_eq!((qty, avg), (50.0, 240.0));
     // Seen for the first time days after a split: as it says, and unsure.
-    let new = dhan_today(None, Some((10.0, 1200.0)), ex + 2, true, since(0.2)).unwrap();
-    assert_eq!((new.avg, new.unsure), (1200.0, true));
-    assert!(!dhan_today(None, Some((10.0, 1200.0)), ex + 2, true, |_| 1.0).unwrap().unsure);
+    let (new, _, avg) = asked(None, Some((10.0, 1200.0)), ex + 2, true, since(0.2), 280.0).unwrap();
+    assert_eq!((avg, new.unsure), (1200.0, true));
+    assert!(!asked(None, Some((10.0, 1200.0)), ex + 2, true, |_| 1.0, 1200.0).unwrap().0.unsure);
+}
+
+#[test]
+fn dhan_s_buys_keep_their_days_until_it_changes_the_average_itself() {
+    // 100 at 1,000; a demerger of 0.6 on the 5th, 100 more at 600: 800 by Dhan, 600 in truth. Half sold leaves both.
+    let ex = day("2026-11-05");
+    let others = move |d: i64| if d < ex { 0.6 } else { 1.0 };
+    let ask = |was: &Seen, said, d| dhan_today(Some(was), Some(said), d, true, &Around { splits: &|_| 1.0, rest: vec![Moved { day: ex, factor: 0.6, dividend: false, filed: true }], close: 600.0 }).unwrap();
+    let true_avg = |p: &Part| p.lots.iter().map(|l| l.qty * l.price * others(l.day)).sum::<f64>() / p.lots.iter().map(|l| l.qty).sum::<f64>();
+    let held = ask(&seen(100.0, 1000.0), (100.0, 1000.0), ex);
+    assert_eq!(true_avg(&held), 600.0);
+    let more = ask(&held.seen, (200.0, 800.0), ex + 1);
+    assert_eq!((more.lots.len(), true_avg(&more)), (2, 600.0));
+    assert_eq!(true_avg(&ask(&more.seen, (100.0, 800.0), ex + 4)), 600.0);
+    // The first ones sold, and it says so by its average.
+    assert_eq!(true_avg(&ask(&more.seen, (100.0, 600.0), ex + 4)), 600.0);
+    // It gets to it: its own figure, scaled no more.
+    let own = ask(&more.seen, (200.0, 610.0), ex + 5);
+    assert_eq!((own.seen.taken.len(), true_avg(&own).round()), (1, 610.0));
 }
 
 #[test]
 fn an_empty_answer_is_believed_on_the_second_trading_day() {
     let one = |_: i64| 1.0;
     let was = seen(40.0, 1000.0);
-    let first = dhan_today(Some(&was), None, day("2026-11-05"), true, one).unwrap();
-    assert_eq!((first.qty, first.seen.empty.as_deref()), (40.0, Some("2026-11-05")));
+    let first = asked(Some(&was), None, day("2026-11-05"), true, one, 1000.0).unwrap();
+    assert_eq!((first.1, first.0.seen.empty.as_deref()), (40.0, Some("2026-11-05")));
     // Again and again that day, then a weekend.
-    assert!(dhan_today(Some(&first.seen), None, day("2026-11-05"), true, one).is_some());
-    assert!(dhan_today(Some(&first.seen), None, day("2026-11-07"), false, one).is_some());
+    assert!(asked(Some(&first.0.seen), None, day("2026-11-05"), true, one, 1000.0).is_some());
+    assert!(asked(Some(&first.0.seen), None, day("2026-11-07"), false, one, 1000.0).is_some());
     // An answer with the shares in it wipes it out.
-    assert_eq!(dhan_today(Some(&first.seen), Some((40.0, 1000.0)), day("2026-11-06"), true, one).unwrap().seen.empty, None);
-    assert_eq!(dhan_today(Some(&first.seen), None, day("2026-11-06"), true, one), None);
-    assert_eq!(dhan_today(None, None, day("2026-11-06"), true, one), None);
+    assert_eq!(asked(Some(&first.0.seen), Some((40.0, 1000.0)), day("2026-11-06"), true, one, 1000.0).unwrap().0.seen.empty, None);
+    assert_eq!(asked(Some(&first.0.seen), None, day("2026-11-06"), true, one, 1000.0), None);
+    assert_eq!(asked(None, None, day("2026-11-06"), true, one, 1000.0), None);
 }

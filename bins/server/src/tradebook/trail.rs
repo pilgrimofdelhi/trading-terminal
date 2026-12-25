@@ -15,10 +15,18 @@
 //!
 //! **What he holds** is worked out here (`holding`), never taken from a page that can work it out only as well as it is old.
 //!
-//! **On hold** ([`Odd`]): the exchange scales past prices for a rights issue or a demerger, not what he paid; one it has not
-//! recorded, or a large special dividend, looks like a crash. After either, or a fall of more than 35% in a day, nothing is
-//! said of closes under the level: one word that the price was adjusted or is unusual, until he keeps the stop again. His
-//! average is then scaled as the chart's prices are.
+//! **One scale** ([`Scales`]): every price here, close, buy or average, is brought to today's before two are held against each
+//! other. A split changes the shares; for a rights issue or a demerger the exchange scales past prices, not what he paid, so
+//! that is done here; an average that is kept is kept with the product of all that was in it.
+//!
+//! **On hold** ([`Odd`]): after a rights issue or a demerger, or a fall of more than 35% in a day that nobody has recorded a
+//! reason for, one word that the price was adjusted or is unusual, again each week, until he keeps the stop again. Meanwhile
+//! it is reckoned as an adjustment, the lower of the two levels: a close under that is under both, and is told all the same.
+//! What he settled as an adjustment gives way to the exchange's own figure once it records one near that day.
+//!
+//! **A dividend** is money he got. One of 5% of the price or more takes the level, the average and the earlier closes down
+//! by as much, and the page says so; no hold, since there is nothing to ask. A smaller one is left: it is less than two
+//! common days, and the level stays the one the chart shows.
 //!
 //! **The look** ([`update`]): the day's prices are in from 16:30 in India (the broker's closing prices are taken at 16:10,
 //! dhan_eod.rs; NSE's and BSE's files come in the evening). Every few minutes every close after `from`, the last one held
@@ -39,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use tradoor_edgelab::data::{day_of_ms, day_str, parse_day};
 
 use super::context::{Found, Kind, Prices};
-use super::holding::{dhan_today, Holdings, Seen, Sources, MOVED};
+use super::holding::{dhan_today, Around, Holdings, Moved, Seen, Sources, MOVED};
 use super::stops::{All, Stop, Stops, Today};
 use crate::splits;
 
@@ -54,12 +62,18 @@ const SAME: i64 = 5;
 const A_MESSAGE: usize = 10;
 /// A close under this share of the day before's is no day's trading: NSE's bands stop most stocks at 20%.
 const FALL: f64 = 0.65;
-/// A dividend of this share of the price is no ordinary one.
+/// A dividend of this share of the price takes the level down with it.
 const LARGE: f64 = 0.05;
 /// A tradebook this many trading days behind is said in a message.
 const BEHIND: usize = 5;
 /// An average this near is the same one: a split's parts of a share.
 const ALIKE: f64 = 2e-4;
+/// A close this near its level, looked at before, is on the side it was: scaled prices are rounded.
+const EDGE: f64 = 5e-4;
+/// Days between two words on a stop on hold.
+const REMIND: i64 = 7;
+/// Trading days without a price before that is told.
+const SILENT: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,8 +81,10 @@ pub struct Trail {
     /// Percent under the average, and under the highest close since.
     pub first: f64,
     pub trail: f64,
-    /// His average price, in the terms of the stop's own (`Stop::on`, `Stop::base`).
+    /// His average price, and the product of every adjustment since `since` that is in it.
     pub avg: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
     /// The first buy of the shares held, `YYYY-MM-DD`; the day it was set where nobody said.
     #[serde(default)]
     pub since: String,
@@ -95,9 +111,17 @@ pub struct Trail {
     /// The odd days he has settled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settled: Vec<Settled>,
-    /// The odd day noted.
+    /// The last odd day noted, and when a word of one was.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub odd: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reminded: String,
+    /// The last close held when it was told that no more come.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub silent: String,
+    /// Set on Dhan's shares days after a split, whose average may be of before it: since when.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unsure: String,
     /// The last close it was held against.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub checked: String,
@@ -111,7 +135,7 @@ pub struct Trail {
     pub terms: Option<String>,
 }
 
-/// One thing to be said: a close `under`, one that was not after all (`over`), a price to `check`.
+/// One thing to be said: a close `under`, one that was not after all (`over`), a price to `check`, prices that have stopped (`silent`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub kind: String,
@@ -124,14 +148,11 @@ pub struct Note {
     pub words: String,
 }
 
-/// An odd day as he settled it: `factor` what the prices of before it are scaled by (1: a real fall, or one the exchange
-/// has scaled for); `dhan`, Dhan's average then, which is scaled only as long as Dhan has not done so.
+/// An odd day as he settled it: `factor` what the prices of before it are scaled by (1: a real fall, or one the exchange has scaled for).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settled {
     pub day: String,
     pub factor: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dhan: Option<f64>,
 }
 
 impl Trail {
@@ -247,14 +268,41 @@ pub fn last_in(now: i64) -> i64 {
     if minute >= IN_FROM { day } else { day - 1 }
 }
 
-/// A stock's closes that are in, oldest first, in today's shares; an odd day settled as an adjustment scales those before it.
-pub fn closes(symbol: &str, settled: &[Settled], w: &World) -> Vec<(i64, f64)> {
+/// A stock's closes that are in, oldest first, in today's shares; `more` scales those of before a day besides.
+pub fn closes(symbol: &str, more: &[(i64, f64)], w: &World) -> Vec<(i64, f64)> {
     let (last, due) = (last_in(w.now), w.due(symbol));
-    w.prices.bars(symbol).into_iter().filter(|b| b.day <= last).map(|b| (b.day, b.close * due * scaled(settled, b.day))).collect()
+    w.prices.bars(symbol).into_iter().filter(|b| b.day <= last).map(|b| (b.day, b.close * due * after(more, b.day))).collect()
 }
 
-fn scaled(settled: &[Settled], day: i64) -> f64 {
-    settled.iter().filter(|x| parse_day(&x.day).is_some_and(|d| d > day)).map(|x| x.factor).product()
+/// What a price of `day` is scaled by for all that came after it.
+fn after(list: &[(i64, f64)], day: i64) -> f64 {
+    list.iter().filter(|x| x.0 > day).map(|x| x.1).product()
+}
+
+/// What brings the prices of a stock to today's, by who has done it already.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Scales {
+    /// In the bars, and in the tradebook's lots: splits, bonuses and consolidations.
+    splits: Vec<(i64, f64)>,
+    /// In the bars alone: rights issues, demergers.
+    others: Vec<(i64, f64)>,
+    /// In neither: what he settled, what is odd and not settled, large dividends.
+    ours: Vec<(i64, f64)>,
+    /// Listed and in by today, in no bar yet.
+    due: f64,
+    /// The dividends of `ours`, for the page: ex-date and share of the price.
+    dividends: Vec<(i64, f64)>,
+}
+
+impl Scales {
+    /// For a price that is of the bars' shares and nothing else: a buy.
+    fn paid(&self, day: i64) -> f64 {
+        after(&self.others, day) * after(&self.ours, day)
+    }
+    /// All of it since a day.
+    fn all(&self, day: i64) -> f64 {
+        after(&self.splits, day) * self.paid(day) * self.due
+    }
 }
 
 /// A day whose prices cannot be held against those before it as they are.
@@ -280,39 +328,64 @@ fn dividend(purpose: &str) -> f64 {
     sum
 }
 
-/// The first odd day since the first buy that he has not seen.
-fn odd(t: &Trail, found: &Found, w: &World) -> Option<Odd> {
+/// Everything that moved a stock's price for no change in what it is worth to him, and the odd days since the first buy that he
+/// has not seen, the first first.
+fn scales(t: &Trail, found: &Found, w: &World) -> (Scales, Vec<Odd>) {
     let day = |s: &str| parse_day(s).unwrap_or(i64::MIN);
-    let after = day(&t.since).max(day(&t.kept));
-    let settled = |d: i64| t.settled.iter().any(|x| (day(&x.day) - d).abs() <= SAME);
+    let near = |a: i64, b: i64| (a - b).abs() <= SAME;
+    let of = |other: bool| found.events.iter().filter(|e| (e.kind == Kind::Other) == other && e.factor > 0.0).map(|e| (e.day, e.factor)).collect::<Vec<_>>();
+    let mut out = Scales { splits: of(false), others: of(true), due: w.due(&found.symbol), ..Scales::default() };
     let purposes = w.prices.purposes(&found.symbol);
+    let bars = w.prices.bars(&found.symbol);
+    let last = last_in(w.now);
+
+    // Dividends by ex-date; one worded twice is one.
+    let mut paid: Vec<(i64, f64)> = Vec::new();
+    for (d, sum) in purposes.iter().map(|(d, p)| (*d, dividend(p))).filter(|x| x.1 > 0.0) {
+        if !paid.iter().any(|x| near(x.0, d) && (x.1 / sum - 1.0).abs() < 0.001) {
+            paid.push((d, sum));
+        }
+    }
+    for (d, sum) in paid.into_iter().filter(|x| x.0 <= w.day()) {
+        let Some(before) = bars.iter().rev().find(|b| b.day < d).filter(|b| b.close > 0.0) else { continue };
+        // In the shares of its own day, as it was paid on; and none the exchange has taken off itself.
+        let then = found.events.iter().filter(|e| e.day > before.day).map(|e| e.factor).product::<f64>();
+        let share = sum * then / before.close;
+        if (LARGE..0.9).contains(&share) && !out.others.iter().any(|x| near(x.0, d)) {
+            out.ours.push((d, 1.0 - share));
+            out.dividends.push((d, share));
+        }
+    }
+
+    // What he settled, unless the exchange has recorded it since.
+    let recorded = |d: i64| found.events.iter().any(|e| near(e.day, d));
+    out.ours.extend(t.settled.iter().map(|x| (day(&x.day), x.factor)).filter(|x| x.1 != 1.0 && !recorded(x.0)));
+
+    let since = day(&t.since).max(day(&t.kept));
+    let settled = |d: i64| t.settled.iter().any(|x| near(day(&x.day), d));
     let why = |d: i64| {
-        let near = purposes.iter().filter(|(x, _)| (x - d).abs() <= SAME).map(|(_, p)| p.to_ascii_uppercase()).collect::<Vec<_>>().join(" ");
+        let near = purposes.iter().filter(|(x, _)| near(*x, d)).map(|(_, p)| p.to_ascii_uppercase()).collect::<Vec<_>>().join(" ");
         if ["DEMERG", "ARRANGEMENT", "AMALGAM"].iter().any(|x| near.contains(x)) { "a demerger" } else if near.contains("RIGHT") { "a rights issue" } else { "" }
     };
-    let mut out: Vec<Odd> = Vec::new();
-    for e in found.events.iter().filter(|e| e.kind == Kind::Other && (1.0 - e.factor).abs() > MOVED) {
-        let words = Some(why(e.day)).filter(|x| !x.is_empty()).unwrap_or("the exchange adjusted its prices");
-        out.push(Odd { day: e.day, words: words.into(), factor: None });
+    let mut odd: Vec<Odd> = Vec::new();
+    for (d, _) in out.others.iter().filter(|x| (1.0 - x.1).abs() > MOVED) {
+        let words = Some(why(*d)).filter(|x| !x.is_empty()).unwrap_or("the exchange adjusted its prices");
+        odd.push(Odd { day: *d, words: words.into(), factor: None });
     }
-    let last = last_in(w.now);
-    let bars = w.prices.bars(&found.symbol);
-    for b in bars.windows(2).filter(|b| b[1].day > after && b[1].day <= last && b[0].close > 0.0) {
+    for b in bars.windows(2).filter(|b| b[1].day <= last && b[0].close > 0.0) {
         let (d, f) = (b[1].day, b[1].close / b[0].close);
-        if out.iter().any(|o| (o.day - d).abs() <= SAME) {
-            continue;
-        }
-        // In the shares of its own day, as the dividend was paid on.
-        let of_then = found.events.iter().filter(|e| e.day > d).map(|e| e.factor).product::<f64>();
-        let paid = purposes.iter().filter(|(x, _)| *x > b[0].day && *x <= d).map(|(_, p)| dividend(p)).sum::<f64>() * of_then;
-        if paid >= b[0].close * LARGE && paid < b[0].close {
-            out.push(Odd { day: d, words: format!("a dividend of {:.0}% of its price", paid / b[0].close * 100.0), factor: Some(1.0 - paid / b[0].close) });
-        } else if f < FALL {
+        // But for what a dividend took of it.
+        let f = f / out.dividends.iter().filter(|x| x.0 > b[0].day && x.0 <= d).map(|x| 1.0 - x.1).product::<f64>();
+        if f < FALL && !recorded(d) {
             let words = match why(d) { "" => format!("it closed {:.0}% lower in a day", (1.0 - f) * 100.0), known => known.into() };
-            out.push(Odd { day: d, words, factor: Some(f) });
+            odd.push(Odd { day: d, words, factor: Some(f) });
         }
     }
-    out.into_iter().filter(|o| o.day > after && o.day <= last && !settled(o.day)).min_by_key(|o| o.day)
+    odd.retain(|o| o.day > since && o.day <= last && !settled(o.day));
+    odd.sort_by_key(|o| o.day);
+    // Until he says, an adjustment: the lower of the two levels.
+    out.ours.extend(odd.iter().filter_map(|o| Some((o.day, o.factor?))));
+    (out, odd)
 }
 
 // ---------------------------------------------------------------- what he holds
@@ -331,19 +404,31 @@ fn code(isin: &str) -> &str {
     isin.strip_prefix("INE").map_or(isin, |_| isin.get(..9).unwrap_or(isin))
 }
 
-fn holds(key: &str, s: &Stop, t: &Trail, found: &Found, w: &World) -> Now {
+fn holds(key: &str, s: &Stop, t: &Trail, found: &Found, x: &Scales, close: f64, w: &World) -> Now {
     if w.held.broken {
         return Now::Unknown("your tradebook could not be read");
     }
     let open = w.held.open.get(key).or_else(|| w.held.open.values().find(|o| o.market.as_deref() == Some(&found.symbol)));
     let since = |d: i64| w.since(&found.symbol, d);
-    let part = match &w.held.dhan {
-        None => t.dhan.clone().map(|x| { let f = parse_day(&x.day).map_or(1.0, since); (x.qty / f, x.avg * f, x, false) }),
+    // With no word from Dhan now, what it said last.
+    let (said, on) = match &w.held.dhan {
+        None => (t.dhan.as_ref().map(|d| (d.qty, d.avg)), t.dhan.as_ref().and_then(|d| parse_day(&d.day)).unwrap_or(0)),
         Some(d) => {
             let row = d.rows.iter().find(|(m, isin, ..)| m.as_deref().is_some_and(|m| m.strip_prefix("index:") == Some(&found.symbol)) || (isin.starts_with("INE") && code(isin) == code(&s.isin)));
-            dhan_today(t.dhan.as_ref(), row.map(|r| (r.2, r.3)), d.day, (w.trading)(d.day), since).map(|p| (p.qty, p.avg, p.seen, p.unsure))
+            (row.map(|r| (r.2, r.3)), d.day)
         }
     };
+    let ours = x.ours.iter().map(|&(day, factor)| {
+        let dividend = x.dividends.iter().any(|d| d.0 == day);
+        Moved { day, factor, dividend, filed: false }
+    });
+    let rest = x.others.iter().map(|&(day, factor)| Moved { day, factor, dividend: false, filed: true }).chain(ours).collect();
+    let from = Around { splits: &since, rest, close };
+    let mut part = dhan_today(t.dhan.as_ref(), said, on, w.held.dhan.is_some() && (w.trading)(on), &from);
+    if let Some(p) = part.as_mut().filter(|_| t.dhan.is_none()) {
+        // Seen for the first time days after a demerger: as with a split.
+        p.unsure |= x.others.iter().any(|o| o.0 > on - 10 && (1.0 - o.1).abs() > MOVED);
+    }
     if open.is_none() && part.is_none() {
         return match (t.book, &t.dhan) {
             (true, _) if w.held.book.is_none() => Now::Unknown("there is no tradebook here any more"),
@@ -351,19 +436,20 @@ fn holds(key: &str, s: &Stop, t: &Trail, found: &Found, w: &World) -> Now {
             _ => Now::None,
         };
     }
-    let due = w.due(&found.symbol);
     let (mut qty, mut cost) = (0.0, 0.0);
     for l in open.iter().flat_map(|o| &o.lots) {
-        // As the chart's prices of that day are: for a demerger too, once he has seen it.
-        let adjusted = found.events.iter().filter(|e| e.kind == Kind::Other && e.day > l.day).map(|e| e.factor).product::<f64>() * scaled(&t.settled, l.day);
-        qty += l.qty / due;
-        cost += l.qty * l.price * adjusted;
+        // The tradebook's are of the bars' shares, which an ex-date's morning is ahead of.
+        qty += l.qty / x.due;
+        cost += l.qty * l.price * x.paid(l.day);
     }
-    let seen = part.map(|(q, avg, seen, unsure)| {
-        let settled = t.settled.iter().filter(|x| x.dhan.is_some_and(|a| (a / seen.avg - 1.0).abs() < 0.005)).map(|x| x.factor).product::<f64>();
-        qty += q;
-        cost += q * avg * settled;
-        (seen, unsure)
+    let seen = part.map(|p| {
+        // But for a split the file has not and Dhan has.
+        let has: Vec<(i64, f64)> = x.ours.iter().filter(|o| p.seen.has(o.0) && !x.dividends.iter().any(|d| d.0 == o.0)).copied().collect();
+        for l in &p.lots {
+            qty += l.qty;
+            cost += l.qty * l.price * x.paid(l.day) / after(&has, l.day);
+        }
+        (p.seen, p.unsure)
     });
     if qty <= 0.0 {
         return Now::None;
@@ -390,8 +476,10 @@ pub struct State {
     pub avg: f64,
     /// Why it was not held against a close it should have been.
     pub late: Option<String>,
-    /// What is uncertain of the average, in words.
+    /// What is uncertain of the average, or has been done to the level, in words.
     pub note: Option<String>,
+    /// The average is not the one he paid: scaled for more than splits.
+    pub scaled: bool,
 }
 
 fn date(day: i64) -> String {
@@ -404,6 +492,7 @@ fn date(day: i64) -> String {
 /// The crossings and corrections nobody has noted yet, into `t.told` and `t.tell`.
 fn note(t: &mut Trail, w: &Walk, avg: f64, closes: &[(i64, f64)]) {
     let from = parse_day(&t.from).unwrap_or(i64::MIN);
+    let looked = parse_day(&t.checked).unwrap_or(i64::MIN);
     let told: Vec<i64> = t.told.iter().filter_map(|d| parse_day(d)).collect();
     let mut moved: Vec<i64> = told.iter().copied().filter(|d| *d > from && !w.crossed.iter().any(|c| c.day == *d) && closes.iter().any(|c| c.0 == *d)).collect();
     for c in w.crossed.iter().filter(|c| !told.contains(&c.day)) {
@@ -414,18 +503,24 @@ fn note(t: &mut Trail, w: &Walk, avg: f64, closes: &[(i64, f64)]) {
                 let old = day_str(moved.remove(i));
                 t.told.retain(|d| *d != old);
             }
+            // Over by a hair when it was looked at, under by one now that its prices are scaled: nothing has happened.
+            None if c.day <= looked && c.close > c.level * (1.0 - EDGE) => {}
             None => t.tell.push(Note { kind: "under".into(), day: day_str(c.day), close: c.close, level: c.level, words: String::new() }),
         }
     }
     for d in moved {
         let day = day_str(d);
+        let upto: Vec<(i64, f64)> = closes.iter().copied().filter(|c| c.0 <= d).collect();
+        let (close, level) = (upto.last().map_or(0.0, |c| c.1), walk(t, avg, &upto).level);
+        if close <= level * (1.0 + EDGE) {
+            continue;
+        }
         t.told.retain(|x| *x != day);
         // Not said yet: nothing to take back.
         let waiting = t.tell.len();
         t.tell.retain(|n| n.kind != "under" || n.day != day);
         if t.tell.len() == waiting {
-            let upto: Vec<(i64, f64)> = closes.iter().copied().filter(|c| c.0 <= d).collect();
-            t.tell.push(Note { kind: "over".into(), day, close: upto.last().map_or(0.0, |c| c.1), level: walk(t, avg, &upto).level, words: String::new() });
+            t.tell.push(Note { kind: "over".into(), day, close, level, words: String::new() });
         }
     }
 }
@@ -434,37 +529,61 @@ fn note(t: &mut Trail, w: &Walk, avg: f64, closes: &[(i64, f64)]) {
 pub fn update(key: &str, s: &mut Stop, w: &World) -> State {
     let mut out = State::default();
     let Some(mut t) = s.trail.clone() else { return out };
-    let factor = s.factor(w.prices, w.today, w.now);
-    out.avg = t.avg * factor;
     let expected = w.expected();
+    let missed = |last: Option<i64>| last.map_or(0, |l| (l + 1..w.day()).filter(|d| (w.trading)(*d)).count());
+    // Once for each stretch of days without a price.
+    let silent = |t: &mut Trail, last: Option<i64>, why: &str| {
+        let since = last.map(day_str).unwrap_or_default();
+        if !t.gone && missed(last) >= SILENT && t.silent != since {
+            t.tell.push(Note { kind: "silent".into(), day: since.clone(), close: 0.0, level: 0.0, words: why.into() });
+            t.silent = since;
+        }
+    };
     let Some(found) = w.found(s) else {
-        out.late = expected.filter(|e| parse_day(&t.checked).is_none_or(|c| c < *e)).map(|_| "this stock is not among those whose prices are kept here".into());
+        out.avg = t.avg;
+        let why = "this stock is not among those whose prices are kept here";
+        let checked = parse_day(&t.checked);
+        out.late = expected.filter(|e| checked.is_none_or(|c| c < *e)).map(|_| why.into());
+        silent(&mut t, checked, why);
         out.walk = Some(walk(&t, out.avg, &[]));
+        s.trail = Some(t);
         return out;
     };
-    let all = closes(&found.symbol, &t.settled, w);
+    let begun = parse_day(&t.since).unwrap_or(i64::MIN);
+    let (mut x, odd) = scales(&t, &found, w);
+    let all = closes(&found.symbol, &x.ours, w);
     out.last = all.last().copied();
-    let upto = |odd: &Option<Odd>| all.iter().copied().filter(|c| odd.as_ref().is_none_or(|o| c.0 < o.day)).collect::<Vec<_>>();
-    out.odd = odd(&t, &found, w);
-    let mut before = walk(&t, out.avg, &upto(&out.odd));
+    let close = all.last().map_or(0.0, |c| c.1);
+    // The one kept, brought to where the closes are now before the two are held against each other.
+    // One with no word of what is in it: it is of the day it was put down.
+    let on = parse_day(&s.on).unwrap_or(i64::MAX).max(begun);
+    let had = *t.scale.get_or_insert_with(|| x.all(begun) / x.all(on));
+    out.avg = t.avg * x.all(begun) / had;
+    let mut now = walk(&t, out.avg, &all);
     if !t.gone {
-        note(&mut t, &before, out.avg, &upto(&out.odd));
-        if let Some(o) = &out.odd
-            && parse_day(&t.odd).is_none_or(|d| (d - o.day).abs() > SAME)
-        {
-            t.odd = day_str(o.day);
+        note(&mut t, &now, out.avg, &all);
+        // Each new one, though an earlier one still waits for him; and each week the first.
+        let news: Vec<&Odd> = odd.iter().filter(|o| parse_day(&t.odd).is_none_or(|d| o.day > d + SAME)).collect();
+        for o in &news {
+            (t.odd, t.reminded) = (day_str(o.day), day_str(w.day()));
             t.tell.push(Note { kind: "check".into(), day: t.odd.clone(), close: 0.0, level: 0.0, words: o.words.clone() });
+        }
+        if let Some(o) = odd.first().filter(|_| news.is_empty()) {
+            let again = parse_day(&t.reminded).is_none_or(|d| w.day() - d >= REMIND) && !t.tell.iter().any(|n| n.kind == "check");
+            if again {
+                t.reminded = day_str(w.day());
+                t.tell.push(Note { kind: "check".into(), day: day_str(o.day), close: 0.0, level: 1.0, words: o.words.clone() });
+            }
         }
     }
 
-    let held = holds(key, s, &t, &found, w);
+    let held = holds(key, s, &t, &found, &x, close, w);
     match held {
         Now::Unknown(why) => out.note = Some(format!("{why}: it goes by the average it was set with")),
         Now::None if t.gone => {}
         Now::None => (t.gone, t.gone_on) = (true, day_str(w.day())),
         Now::Held { avg, since, entry, book, dhan, unsure } => {
-            let begun = parse_day(&t.since);
-            let another = entry.zip(begun).is_some_and(|(e, s)| e > s);
+            let another = entry.is_some_and(|e| e > begun);
             let same = !another
                 && (entry.is_some() || dhan.as_ref().zip(t.dhan.as_ref()).is_some_and(|(a, b)| {
                     let f = parse_day(&b.day).zip(parse_day(&a.day)).map_or(1.0, |(b, a)| w.since(&found.symbol, b) / w.since(&found.symbol, a));
@@ -475,37 +594,62 @@ pub fn update(key: &str, s: &mut Stop, w: &World) -> State {
             } else if another {
                 (t.gone, t.gone_on) = (true, day_str(w.day()));
             } else {
-                let earlier = since.filter(|d| begun.is_none_or(|s| *d < s));
-                if t.gone || earlier.is_some() || (avg / out.avg - 1.0).abs() > ALIKE {
+                let earlier = since.filter(|d| *d < begun);
+                let woken = t.gone;
+                if woken || earlier.is_some() || (avg / out.avg - 1.0).abs() > ALIKE {
                     // From here on by the new one: what was crossed by the old is noted above.
                     if let Some(d) = earlier {
                         t.since = day_str(d);
+                        x = scales(&t, &found, w).0;
                     }
-                    (t.gone, t.gone_on, t.avg) = (false, String::new(), avg);
-                    (s.on, s.base) = terms(&found.symbol, avg, w);
-                    (t.from, t.known) = (last_held(&all, w), before.under);
+                    (t.gone, t.gone_on) = (false, String::new());
+                    (t.avg, t.scale) = (avg, Some(x.all(earlier.unwrap_or(begun))));
+                    (s.on, s.base) = terms(&found.symbol, w);
                     out.avg = avg;
+                    // Under by both, or the next close under the new level is one he has not heard of.
+                    let known = now.under && walk(&t, avg, &all).under;
+                    (t.from, t.known) = (last_held(&all, w), known);
+                    if woken {
+                        // Nobody told him while it slept.
+                        now = walk(&t, avg, &all);
+                        t.known = now.under;
+                        if let Some(l) = out.last.filter(|l| now.under && !t.told.contains(&day_str(l.0))) {
+                            t.told.push(day_str(l.0));
+                            t.tell.push(Note { kind: "under".into(), day: day_str(l.0), close: l.1, level: now.level, words: "woken".into() });
+                        }
+                    }
+                }
+                if t.dhan.as_ref().zip(dhan.as_ref()).is_some_and(|(a, b)| (a.avg / b.avg - 1.0).abs() > 0.005) {
+                    t.unsure = String::new();
                 }
                 (t.book, t.dhan) = (book, dhan);
-                if unsure {
-                    out.note = Some("it split in the last days, and Dhan’s average may still be of before it: check it".into());
+                if unsure || parse_day(&t.unsure).is_some_and(|d| w.day() - d <= 10) {
+                    out.note = Some("it split or was adjusted in the days before you set this, and Dhan’s average may still be of before that: check it".into());
                 }
             }
         }
     }
 
-    before = walk(&t, out.avg, &upto(&out.odd));
+    now = walk(&t, out.avg, &all);
     if let Some(l) = out.last {
         t.checked = day_str(l.0);
+        silent(&mut t, Some(l.0), "its prices have not come");
     }
     if let Some(e) = expected.filter(|e| out.last.is_none_or(|l| l.0 < *e)) {
         out.late = Some(out.last.map_or("there are no prices of it here".into(), |l| format!("its prices of {} have not come: the last here are of {}", date(e), date(l.0))));
     }
+    let begun = parse_day(&t.since).unwrap_or(i64::MIN);
+    if let Some((d, share)) = x.dividends.iter().rfind(|d| d.0 > begun) {
+        let said = format!("the level is {:.0}% lower for the dividend of {}, which you were paid", share * 100.0, date(*d));
+        out.note = Some(out.note.map_or(said.clone(), |n| format!("{n}; {said}")));
+    }
+    out.scaled = (x.paid(begun) - 1.0).abs() > ALIKE;
     let factor = Stop { trail: None, ..s.clone() }.factor(w.prices, w.today, w.now);
     if factor > 0.0 {
-        s.price = before.level / factor;
+        s.price = now.level / factor;
     }
-    out.walk = Some(before);
+    out.odd = odd.into_iter().next();
+    out.walk = Some(now);
     s.trail = Some(t);
     out
 }
@@ -516,48 +660,67 @@ fn last_held(closes: &[(i64, f64)], w: &World) -> String {
 }
 
 /// How a price of today's shares is put down.
-fn terms(symbol: &str, price: f64, w: &World) -> (String, Vec<splits::Action>) {
+fn terms(symbol: &str, w: &World) -> (String, Vec<splits::Action>) {
     (w.today)(symbol).map_or((day_str(w.day()), Vec::new()), |(a, own)| {
-        let put = splits::today_s(&a, own, w.day(), price, None);
+        let put = splits::today_s(&a, own, w.day(), 1.0, None);
         (day_str(put.basis), put.base)
     })
 }
 
 /// A trailing stop as it is set. His average is the server's own where it can tell; else the page's, in the shares of the day
 /// the page says it is of. An error where that cannot be told and a split lately could make it five times what it is.
-pub fn begin(key: &str, s: &mut Stop, w: &World) -> Result<(), String> {
+/// `before`: the stop it is put in the place of, whose odd days he has settled and whose shares are the same.
+pub fn begin(key: &str, s: &mut Stop, before: Option<&Stop>, w: &World) -> Result<(), String> {
     let Some(asked) = s.trail.take() else { return Ok(()) };
     let day = w.day();
-    let mut t = Trail { first: asked.first, trail: asked.trail, avg: asked.avg, since: asked.since.clone(), ..Trail::default() };
+    let old = before.and_then(|b| b.trail.as_ref()).filter(|t| !t.gone);
+    let mut t = Trail { first: asked.first, trail: asked.trail, avg: asked.avg, since: asked.since.clone(), settled: old.map(|t| t.settled.clone()).unwrap_or_default(), dhan: old.and_then(|t| t.dhan.clone()), ..Trail::default() };
     if parse_day(&t.since).is_none_or(|d| d > day) {
         t.since = day_str(day);
     }
     (s.on, s.base) = (day_str(day), Vec::new());
     if let Some(found) = w.found(s) {
         t.from = last_held(&closes(&found.symbol, &[], w), w);
-        match holds(key, s, &t, &found, w) {
-            Now::Held { avg, since, book, dhan, .. } => {
+        // What is odd by now he has seen.
+        t.kept = t.from.clone();
+        let (mut x, _) = scales(&t, &found, w);
+        let close = closes(&found.symbol, &x.ours, w).last().map_or(0.0, |c| c.1);
+        match holds(key, s, &t, &found, &x, close, w) {
+            Now::Held { avg, since, book, dhan, unsure, .. } => {
                 (t.avg, t.book, t.dhan) = (avg, book, dhan);
+                if unsure {
+                    t.unsure = day_str(day);
+                }
                 if let Some(d) = since {
                     t.since = day_str(d);
+                    x = scales(&t, &found, w).0;
                 }
+                t.scale = Some(x.all(parse_day(&t.since).unwrap_or(i64::MIN)));
             }
             _ => {
+                t.dhan = None;
+                // The page's: the splits of up to the day it is of are in it, and nothing else.
                 let said = asked.terms.as_deref().and_then(parse_day);
-                match (said, (w.today)(&found.symbol)) {
-                    (Some(d), _) => t.avg = asked.avg * w.since(&found.symbol, d),
-                    (None, Some((a, _))) if splits::may_be_stale(&a, day) => return Err("this page does not say whether its average is of before the split: load it again".into()),
-                    _ => {}
+                if said.is_none() && (w.today)(&found.symbol).is_some_and(|(a, _)| splits::may_be_stale(&a, day)) {
+                    return Err("this page does not say whether its average is of before the split: load it again".into());
                 }
+                let since = parse_day(&t.since).unwrap_or(i64::MIN);
+                t.scale = Some(match said {
+                    Some(d) => after(&x.splits, since) / after(&x.splits, d.max(since)),
+                    None => after(&x.splits, since) * x.due,
+                });
             }
         }
-        (s.on, s.base) = terms(&found.symbol, t.avg, w);
-        t.known = walk(&t, t.avg, &closes(&found.symbol, &[], w)).under;
+        (s.on, s.base) = terms(&found.symbol, w);
+        s.trail = Some(t);
+        // What it says of itself in the box he knows.
+        let under = update(key, &mut s.clone(), w).walk.is_some_and(|w| w.under);
+        s.trail.as_mut().expect("it has one").known = under;
     } else {
         t.from = day_str(day - 1);
+        t.kept = t.from.clone();
+        s.trail = Some(t);
     }
-    t.kept = t.from.clone();
-    s.trail = Some(t);
     update(key, s, w);
     Ok(())
 }
@@ -566,21 +729,15 @@ pub fn begin(key: &str, s: &mut Stop, w: &World) -> Result<(), String> {
 pub fn settle(key: &str, s: &mut Stop, real: bool, w: &World) {
     let Some(found) = w.found(s) else { return };
     let Some(t) = s.trail.as_mut() else { return };
-    let Some(o) = odd(t, &found, w) else { return };
-    let factor = o.factor.filter(|_| !real).unwrap_or(1.0);
-    t.settled.push(Settled { day: day_str(o.day), factor, dhan: t.dhan.as_ref().map(|d| d.avg) });
-    t.avg *= factor;
-    t.odd = String::new();
-    t.tell.retain(|n| n.kind != "check");
+    let Some(o) = scales(t, &found, w).1.into_iter().next() else { return };
+    t.settled.push(Settled { day: day_str(o.day), factor: o.factor.filter(|_| !real).unwrap_or(1.0) });
+    t.tell.retain(|n| n.kind != "check" || n.day != day_str(o.day));
     // What he has just looked at is known; the next odd day, if there is one, is not.
-    let all = closes(&found.symbol, &t.settled, w);
-    t.from = last_held(&all, w);
+    t.from = last_held(&closes(&found.symbol, &[], w), w);
     t.known = false;
+    let under = update(key, &mut s.clone(), w).walk.is_some_and(|w| w.under);
+    s.trail.as_mut().expect("it has one").known = under;
     update(key, s, w);
-    let factor = Stop { trail: None, ..s.clone() }.factor(w.prices, w.today, w.now);
-    let t = s.trail.as_mut().expect("it has one");
-    let under = walk(t, t.avg * factor, &all).under;
-    (t.from, t.known) = (last_held(&all, w), under);
 }
 
 // ---------------------------------------------------------------- the telling
@@ -594,6 +751,8 @@ pub struct Say {
     pub last: Option<(i64, f64)>,
     pub level: f64,
     pub under: bool,
+    /// It is on hold for an odd price.
+    pub held: bool,
     /// The tradebook its average is of, where it is behind.
     pub behind: Option<i64>,
 }
@@ -609,7 +768,8 @@ pub fn look(all: &mut All, w: &World) -> Vec<Say> {
             key: key.clone(),
             symbol: if s.symbol.is_empty() { key.clone() } else { s.symbol.clone() },
             notes: t.tell.clone(),
-            last: state.last.filter(|_| state.odd.is_none()),
+            last: state.last,
+            held: state.odd.is_some(),
             level: walk.map_or(0.0, |w| w.level),
             under: walk.is_some_and(|w| w.under),
             behind: w.behind().filter(|_| t.book),
@@ -633,10 +793,14 @@ pub fn words(list: &[Say]) -> String {
     for x in list {
         let day = |n: &Note| parse_day(&n.day).map_or(n.day.clone(), date);
         for n in x.notes.iter().filter(|n| n.kind == "check") {
-            lines.push(format!("🟠 {}: price adjusted or unusual on {} ({}). Check this stop: it is on hold, and says nothing of closes under it, until you keep it again.", x.symbol, day(n), n.words));
+            let what = if n.level > 0.0 { "Still on hold" } else { "Check this stop: it is on hold" };
+            lines.push(format!("🟠 {}: price adjusted or unusual on {} ({}). {what}, reckoned as an adjustment, until you keep it again.", x.symbol, day(n), n.words));
         }
         for n in x.notes.iter().filter(|n| n.kind == "over") {
             lines.push(format!("🟢 Correction: {} closed at {:.2} on {} by the final figures, over your trailing stop of {:.2}, not under it.", x.symbol, n.close, day(n), n.level));
+        }
+        for n in x.notes.iter().filter(|n| n.kind == "silent") {
+            lines.push(format!("🟠 {}: your trailing stop is not being checked since {}: {}.", x.symbol, day(n), n.words));
         }
         let under: Vec<&Note> = x.notes.iter().filter(|n| n.kind == "under").collect();
         let Some(n) = under.last() else { continue };
@@ -646,6 +810,12 @@ pub fn words(list: &[Say]) -> String {
         }
         if let Some((d, c)) = x.last.filter(|l| parse_day(&n.day).is_some_and(|d| l.0 > d)) {
             s.push_str(&format!(" Its last close, {c:.2} on {}, is {} it ({:.2}).", date(d), if x.under { "still under" } else { "back over" }, x.level));
+        }
+        if n.words == "woken" {
+            s.push_str(" It was asleep, and is at work again now that the shares are back.");
+        }
+        if x.held {
+            s.push_str(" That is under it whether its odd price was an adjustment or a real fall.");
         }
         if let Some(d) = x.behind {
             s.push_str(&format!(" By your tradebook up to {}: what you sold after it is not known here.", date(d)));

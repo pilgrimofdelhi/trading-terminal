@@ -40,7 +40,9 @@ export interface PlannedStop {
     odd: { day: string; words: string; asks: boolean } | null;
     /** Why it was not held against a close it should have been. */
     late: string;
-    /** What is uncertain of its average. */
+    /** Its average and earlier closes are brought down for a demerger, a rights issue or a large dividend: not what he paid. */
+    scaled: boolean;
+    /** What is uncertain of its average, or was done to its level. */
     note: string;
     /** Something is to be said of it that nothing has taken yet. */
     waits: boolean;
@@ -84,7 +86,7 @@ export function readStops(raw: unknown): Record<string, PlannedStop> {
     const [t, c] = [v.trail, v.close];
     if (t && Number(t.first) > 0 && Number(t.trail) > 0 && Number(t.avg) > 0) {
       const odd = t.odd && typeof t.odd.day === 'string' ? { day: t.odd.day, words: text(t.odd.words), asks: t.odd.asks === true } : null;
-      out[key]!.trail = { first: Number(t.first), trail: Number(t.trail), avg: Number(t.avg), since: text(t.since), gone: t.gone === true, goneOn: text(t.goneOn), high: dayOf(t.high), sold: dayOf(t.sold), checked: text(t.checked), odd, late: text(t.late), note: text(t.note), waits: t.waits === true, ...(Array.isArray(t.settled) && { settled: t.settled }) };
+      out[key]!.trail = { first: Number(t.first), trail: Number(t.trail), avg: Number(t.avg), since: text(t.since), gone: t.gone === true, goneOn: text(t.goneOn), high: dayOf(t.high), sold: dayOf(t.sold), checked: text(t.checked), odd, scaled: t.scaled === true, late: text(t.late), note: text(t.note), waits: t.waits === true, ...(Array.isArray(t.settled) && { settled: t.settled }) };
     }
     if (typeof v.made === 'number') out[key]!.made = v.made;
     if (dayOf(c)) out[key]!.close = { ...dayOf(c)!, under: c!.under === true };
@@ -150,7 +152,7 @@ export async function keepStops(puts: Record<string, StopPut | null>): Promise<s
   return null;
 }
 
-const own = (p: StopPut): PlannedStop => ({ price: p.price, how: p.how, symbol: p.symbol, isin: p.isin, alert: p.alert, on: today(), now: p.price, moved: false, made: Date.now(), ...(p.trail && { trail: { ...p.trail, gone: false, goneOn: '', high: null, sold: null, checked: '', odd: null, late: '', note: '', waits: false } }) });
+const own = (p: StopPut): PlannedStop => ({ price: p.price, how: p.how, symbol: p.symbol, isin: p.isin, alert: p.alert, on: today(), now: p.price, moved: false, made: Date.now(), ...(p.trail && { trail: { ...p.trail, gone: false, goneOn: '', high: null, sold: null, checked: '', odd: null, scaled: false, late: '', note: '', waits: false } }) });
 
 /** Stops set only where there is none yet: one set in another tab meanwhile stands. Which were, each with its name for `undoStops`. */
 export async function keepNew(puts: Record<string, StopPut>): Promise<{ wrong: string } | { made: Record<string, number> }> {

@@ -94,7 +94,7 @@ fn row(t: Trail) -> Stop {
 /// Set now, as a page would, with an average of its own.
 fn set(avg: f64, since: &str, terms: Option<&str>, prices: &Days, today: &Today, held: &Holdings, now: i64) -> All {
     let mut s = row(Trail { since: since.into(), terms: terms.map(Into::into), ..trail(avg) });
-    by(prices, today, held, now, |w| begin(KEY, &mut s, w)).unwrap();
+    by(prices, today, held, now, |w| begin(KEY, &mut s, None, w)).unwrap();
     BTreeMap::from([(KEY.to_string(), s)])
 }
 fn state(all: &All, prices: &Days, today: &Today, held: &Holdings, now: i64) -> State {
@@ -369,10 +369,12 @@ fn where_only_the_page_knows_it_says_of_which_day_s_shares() {
     let (ex, _, built) = over(0.2, 1400.0);
     let after = Days(week(&[240.0, 260.0, 280.0, 270.0]), bonus(0.2), Vec::new());
     let none = Holdings::default();
-    assert_eq!(mine(&set(1200.0, "2026-11-02", Some("2026-11-04"), &after, &built, &none, evening(ex))).avg, 240.0);
-    assert_eq!(mine(&set(240.0, "2026-11-02", Some("2026-11-05"), &after, &built, &none, evening(ex))).avg, 240.0);
+    for (avg, of) in [(1200.0, "2026-11-04"), (240.0, "2026-11-05")] {
+        let st = state(&set(avg, "2026-11-02", Some(of), &after, &built, &none, evening(ex)), &after, &built, &none, evening(ex));
+        assert_eq!((st.avg, st.walk.unwrap().level), (240.0, 224.0));
+    }
     let mut s = row(trail(1200.0));
-    let got = by(&after, &built, &none, evening(ex), |w| begin(KEY, &mut s, w));
+    let got = by(&after, &built, &none, evening(ex), |w| begin(KEY, &mut s, None, w));
     assert!(got.unwrap_err().contains("load it again"), "a page of before says nothing of the day");
 }
 
@@ -408,9 +410,12 @@ fn a_demerger_the_exchange_adjusts_for_holds_the_word_back() {
     let text = words(&told);
     assert!(text.contains("AAA: price adjusted or unusual on 5 Nov 2026 (a demerger). Check this stop: it is on hold"), "{text}");
     said(&mut all, &told);
-    // It falls under any level: still nothing, however many days, until he keeps it.
+    // It falls under the adjusted level, the lower of the two: told, on hold or not, and once.
     let fell = Days(week(&[174.0, 179.8, 176.9, 175.0, 120.0, 118.0]), events, notice);
-    assert!(seen(&mut all, &fell, &unlisted(), &held, evening(day("2026-11-09"))).is_empty());
+    let told = seen(&mut all, &fell, &unlisted(), &held, evening(day("2026-11-09")));
+    assert_eq!((kinds(&told), told[0].notes[0].level), (vec![("under", "2026-11-06")], 147.9));
+    assert!(words(&told).contains("whether its odd price was an adjustment or a real fall"), "{}", words(&told));
+    said(&mut all, &told);
     assert!(state(&all, &fell, &unlisted(), &held, evening(day("2026-11-09"))).odd.is_some());
     by(&fell, &unlisted(), &held, evening(day("2026-11-09")), |w| settle(KEY, all.get_mut(KEY).unwrap(), false, w));
     // 174 less 15% is 147.90; 179.80 less 20% is 143.84. Under it as he kept it, and that he saw.
@@ -449,17 +454,181 @@ fn a_fall_nobody_explains_is_asked_about_and_settled_either_way() {
 }
 
 #[test]
-fn a_large_dividend_is_said_and_a_small_one_not() {
+fn a_large_dividend_takes_the_level_down_and_a_small_one_not() {
     let held = book(&[("2026-11-02", 50.0, 300.0)], "2026-11-02");
     let start = || set(300.0, "2026-11-02", None, &days(week(&[300.0, 300.0])), &unlisted(), &held, evening(day("2026-11-03")));
     let with = |purpose: &str| Days(week(&[300.0, 300.0, 240.0]), Vec::new(), vec![(day("2026-11-04"), purpose.to_string())]);
     let mut all = start();
-    let told = seen(&mut all, &with("SPL DIV - RS 45 PER SH / INTDIV RS 9.50 PER SHARE"), &unlisted(), &held, evening(day("2026-11-04")));
-    assert_eq!(kinds(&told), [("check", "2026-11-04")]);
-    assert!(words(&told).contains("a dividend of 18% of its price"), "{}", words(&told));
+    // 54.50 of 300 paid out: 255 and 240 become 208.67, and 240 is over it. No hold, and the page says why.
+    let large = with("SPL DIV - RS 45 PER SH / INTDIV RS 9.50 PER SHARE");
+    let now = evening(day("2026-11-04"));
+    assert!(seen(&mut all, &large, &unlisted(), &held, now).is_empty());
+    let st = state(&all, &large, &unlisted(), &held, now);
+    assert_eq!((st.odd, st.walk.unwrap().level, st.scaled), (None, 208.68, true));
+    assert_eq!(st.note.unwrap(), "the level is 18% lower for the dividend of 4 Nov 2026, which you were paid");
+    // Worded twice, a day apart: one dividend.
+    let twice = Days(large.0.clone(), Vec::new(), vec![(day("2026-11-04"), "INTDIV - RS 30 PER SH".into()), (day("2026-11-05"), "INTERIM DIVIDEND - RS 30 PER SHARE".into())]);
+    assert_eq!(at(&all, &twice, &unlisted(), &held, evening(day("2026-11-05"))), 229.5);
     let mut all = start();
     assert_eq!(kinds(&seen(&mut all, &with("INTDIV - RS 3 PER SH"), &unlisted(), &held, evening(day("2026-11-04")))), [("under", "2026-11-04")], "240 is 20% under 300");
     assert_eq!(dividend("BONUS 1:1"), 0.0);
+}
+
+/// The reviewer's: 1,000 paid, 0.6 goes with a business on Monday the 9th, and it falls on under its level later.
+fn demerged(closes: &[f64]) -> Days {
+    let ex = day("2026-11-09");
+    Days(week(closes), vec![Event { day: ex, factor: 0.6, kind: Kind::Other }], vec![(ex, "DEMERGER".into())])
+}
+
+#[test]
+fn a_demerger_is_no_close_under_a_stop_set_days_or_weeks_before() {
+    let in_book = || book(&[("2026-11-02", 50.0, 1000.0)], "2026-11-02");
+    let held = in_book();
+    let mine_at_dhan = |d: &str| dhan(d, 50.0, 1000.0);
+    let raw = [1000.0, 1030.0, 1040.0, 1020.0, 1010.0];
+    let after: Vec<f64> = raw.iter().map(|c| c * 0.6).chain([610.0]).collect();
+    for on in ["2026-11-03", "2026-11-04", "2026-11-06"] {
+        for by_dhan in [false, true] {
+            let at_set = if by_dhan { mine_at_dhan(on) } else { in_book() };
+            let n = week(&raw).iter().filter(|c| c.0 <= day(on)).count();
+            let mut all = set(1000.0, "2026-11-02", None, &days(week(&raw[..n])), &unlisted(), &at_set, evening(day(on)));
+            let now = evening(day("2026-11-09"));
+            let holds = if by_dhan { mine_at_dhan("2026-11-09") } else { in_book() };
+            let told = seen(&mut all, &demerged(&after), &unlisted(), &holds, now);
+            assert_eq!(kinds(&told), [("check", "2026-11-09")], "set on {on}, by Dhan {by_dhan}");
+            assert_eq!(at(&all, &demerged(&after), &unlisted(), &holds, now), 510.0);
+        }
+    }
+    // Weeks before: set on 3 November, the demerger on the 30th.
+    let ex = day("2026-11-30");
+    let mut long: Vec<f64> = vec![1000.0; 20];
+    let mut all = set(1000.0, "2026-11-02", None, &days(week(&long[..2])), &unlisted(), &held, evening(day("2026-11-03")));
+    assert!(look(&mut all, &days(week(&long)), &unlisted(), evening(ex - 3)).is_empty());
+    long = vec![600.0; 21];
+    let prices = Days(week(&long), vec![Event { day: ex, factor: 0.6, kind: Kind::Other }], Vec::new());
+    assert_eq!(kinds(&seen(&mut all, &prices, &unlisted(), &held, evening(ex))), [("check", "2026-11-30")]);
+}
+
+#[test]
+fn after_a_demerger_dhan_s_shares_and_a_page_s_go_by_the_exchange_until_dhan_says_another() {
+    let raw = [1000.0, 1030.0, 1040.0, 1020.0, 1010.0];
+    let mut closes: Vec<f64> = raw.iter().map(|c| c * 0.6).chain([610.0]).collect();
+    let monday = evening(day("2026-11-09"));
+    for by_dhan in [true, false] {
+        let mine_at = |d: &str, avg: f64| if by_dhan { dhan(d, 50.0, avg) } else { Holdings::default() };
+        let mut all = set(1000.0, "2026-11-02", Some("2026-11-03"), &days(week(&raw[..2])), &unlisted(), &mine_at("2026-11-03", 1000.0), evening(day("2026-11-03")));
+        let first = seen(&mut all, &demerged(&closes), &unlisted(), &mine_at("2026-11-09", 1000.0), monday);
+        said(&mut all, &first);
+        by(&demerged(&closes), &unlisted(), &mine_at("2026-11-09", 1000.0), monday, |w| settle(KEY, all.get_mut(KEY).unwrap(), false, w));
+        let st = state(&all, &demerged(&closes), &unlisted(), &mine_at("2026-11-09", 1000.0), monday);
+        assert_eq!((st.avg, st.walk.as_ref().unwrap().level, st.walk.unwrap().under, mine(&all).known), (600.0, 510.0, false, false), "by Dhan {by_dhan}");
+        // Kept again in the box as well: Dhan's shares are the ones of before.
+        if by_dhan {
+            let mut s = row(Trail { since: "2026-11-02".into(), ..trail(1000.0) });
+            by(&demerged(&closes), &unlisted(), &mine_at("2026-11-09", 1000.0), monday, |w| begin(KEY, &mut s, Some(&all[KEY]), w)).unwrap();
+            assert_eq!(s.trail.unwrap().avg, 600.0);
+        }
+        closes.push(400.0);
+        let mut fell = all.clone();
+        assert_eq!(kinds(&seen(&mut fell, &demerged(&closes), &unlisted(), &mine_at("2026-11-10", 1000.0), evening(day("2026-11-10")))), [("under", "2026-11-10")]);
+        closes.pop();
+        if by_dhan {
+            // Dhan gets to it, by a figure of its own.
+            seen(&mut all, &demerged(&closes), &unlisted(), &dhan("2026-11-11", 50.0, 620.0), evening(day("2026-11-11")));
+            assert_eq!(state(&all, &demerged(&closes), &unlisted(), &dhan("2026-11-12", 50.0, 620.0), evening(day("2026-11-12"))).avg, 620.0);
+        }
+    }
+}
+
+#[test]
+fn a_split_recorded_a_day_late_is_applied_once() {
+    let ex = day("2026-11-05");
+    let old = book(&[("2026-11-02", 10.0, 1000.0)], "2026-11-02");
+    let new = book(&[("2026-11-02", 50.0, 200.0)], "2026-11-02");
+    let mut all = set(1000.0, "2026-11-02", None, &days(week(&[1000.0, 1010.0])), &unlisted(), &old, evening(ex - 2));
+    let bare = days(week(&[1000.0, 1010.0, 1005.0, 201.0]));
+    let told = seen(&mut all, &bare, &unlisted(), &old, evening(ex));
+    assert_eq!(kinds(&told), [("check", "2026-11-05")]);
+    said(&mut all, &told);
+    by(&bare, &unlisted(), &old, evening(ex), |w| settle(KEY, all.get_mut(KEY).unwrap(), false, w));
+    assert_eq!(at(&all, &bare, &unlisted(), &old, evening(ex)), 170.0);
+    // The exchange's file has it the evening after.
+    let (_, _, built) = over(0.2, 1005.0);
+    let file = Days(week(&[200.0, 202.0, 201.0, 201.0, 199.0]), bonus(0.2), Vec::new());
+    assert!(seen(&mut all, &file, &built, &new, evening(ex + 1)).is_empty());
+    let st = state(&all, &file, &built, &new, evening(ex + 1));
+    assert_eq!((st.avg, st.walk.unwrap().level, st.odd), (200.0, 170.0, None));
+}
+
+#[test]
+fn on_hold_it_is_said_again_each_week_and_a_fall_under_both_is_told() {
+    let held = book(&[("2026-11-02", 50.0, 300.0)], "2026-11-02");
+    let mut closes = vec![300.0, 300.0, 150.0];
+    let mut all = set(300.0, "2026-11-02", None, &days(week(&closes[..2])), &unlisted(), &held, evening(day("2026-11-03")));
+    let mut told = Vec::new();
+    // 255 by a real fall, 127.50 by an adjustment: 140 is under the one, 120 under both.
+    for (i, c) in [150.0, 140.0, 140.0, 140.0, 140.0, 140.0, 140.0, 140.0, 140.0, 120.0, 119.0].into_iter().enumerate() {
+        closes.truncate(2 + i);
+        closes.push(c);
+        let prices = days(week(&closes));
+        let now = evening(prices.0.last().unwrap().0);
+        let out = seen(&mut all, &prices, &unlisted(), &held, now);
+        told.extend(out.iter().flat_map(|x| &x.notes).map(|n| (n.kind.clone(), day_str(day_of_ms(now)))));
+        if i == 5 {
+            assert!(words(&out).contains("Still on hold"), "{}", words(&out));
+        }
+        said(&mut all, &out);
+    }
+    let told: Vec<(&str, &str)> = told.iter().map(|(k, d)| (k.as_str(), d.as_str())).collect();
+    assert_eq!(told, [("check", "2026-11-04"), ("check", "2026-11-11"), ("under", "2026-11-17"), ("check", "2026-11-18")]);
+}
+
+#[test]
+fn woken_under_its_level_it_says_so_once() {
+    let held = book(&[("2026-11-02", 50.0, 100.0)], "2026-11-02");
+    let none = Holdings { book: Some(day("2026-11-04")), ..Holdings::default() };
+    let c = [100.0, 100.0, 100.0, 84.0, 83.0, 82.0];
+    let prices = |n: usize| days(week(&c[..n]));
+    let mut all = set(100.0, "2026-11-02", None, &prices(2), &unlisted(), &held, evening(day("2026-11-03")));
+    seen(&mut all, &prices(3), &unlisted(), &none, evening(day("2026-11-04")));
+    assert!(mine(&all).gone);
+    assert!(seen(&mut all, &prices(4), &unlisted(), &none, evening(day("2026-11-05"))).is_empty());
+    let told = seen(&mut all, &prices(5), &unlisted(), &held, evening(day("2026-11-06")));
+    assert_eq!(kinds(&told), [("under", "2026-11-06")]);
+    assert!(words(&told).contains("It was asleep, and is at work again"), "{}", words(&told));
+    said(&mut all, &told);
+    assert!(seen(&mut all, &prices(6), &unlisted(), &held, evening(day("2026-11-09"))).is_empty());
+}
+
+#[test]
+fn a_stop_set_on_dhan_s_shares_days_after_a_split_asks_him_to_look() {
+    let (ex, _, built) = over(0.2, 1400.0);
+    let after = Days(week(&[240.0, 260.0, 280.0, 270.0, 271.0, 272.0]), bonus(0.2), Vec::new());
+    let mine_at = dhan("2026-11-06", 10.0, 1200.0);
+    let mut all = set(1200.0, "2026-11-02", Some("2026-11-06"), &after, &built, &mine_at, evening(ex + 1));
+    let asks = |all: &All, held: &Holdings, d: &str| state(all, &after, &built, held, evening(day(d))).note.is_some_and(|n| n.contains("check it"));
+    assert!(asks(&all, &mine_at, "2026-11-06"));
+    seen(&mut all, &after, &built, &dhan("2026-11-09", 10.0, 1200.0), evening(day("2026-11-09")));
+    assert!(asks(&all, &dhan("2026-11-09", 10.0, 1200.0), "2026-11-09"), "still, the day after");
+    // Dhan's figure moves: it is of now.
+    seen(&mut all, &after, &built, &dhan("2026-11-10", 50.0, 240.0), evening(day("2026-11-10")));
+    assert!(!asks(&all, &dhan("2026-11-10", 50.0, 240.0), "2026-11-10"));
+}
+
+#[test]
+fn prices_that_stop_are_told_of_once_on_the_third_trading_day() {
+    let held = book(&[("2026-11-02", 50.0, 100.0)], "2026-11-02");
+    let prices = days(week(&[100.0, 101.0, 102.0]));
+    let mut all = set(100.0, "2026-11-02", None, &prices, &unlisted(), &held, evening(day("2026-11-04")));
+    let mut told = Vec::new();
+    // Missing: 5, 6, 9, (the 10th is a holiday), 11.
+    for d in day("2026-11-05")..day("2026-11-20") {
+        let out = seen(&mut all, &prices, &unlisted(), &held, evening(d));
+        told.extend(out.iter().flat_map(|x| &x.notes).map(|n| (n.kind.clone(), day_str(d))));
+        assert!(out.is_empty() || words(&out).contains("AAA: your trailing stop is not being checked since 4 Nov 2026"), "{}", words(&out));
+        said(&mut all, &out);
+    }
+    assert_eq!(told, [("silent".to_string(), "2026-11-10".to_string())]);
 }
 
 // ---------------------------------------------------------------- when it does not work, and the telling
@@ -520,7 +689,9 @@ async fn a_message_nobody_took_is_sent_again_after_a_restart_too() {
     let stops = Stops::new(&d);
     let mut kept_all = stops.all().unwrap();
     let waiting = seen(&mut kept_all, &prices, &unlisted(), &Holdings::default(), now + 7 * 86_400_000);
-    assert_eq!(kinds(&waiting), [("under", "2026-11-04")]);
+    // And that no price has come for the week.
+    assert_eq!(kinds(&waiting), [("under", "2026-11-04"), ("silent", "2026-11-04")]);
+    stops.change(|x| *x = kept_all.clone()).unwrap();
     tried.lock().unwrap().1 = true;
     send(&stops, waiting, &sender, &mut Tries::default(), now + 7 * 86_400_000).await;
     let mut after = stops.all().unwrap();
@@ -545,3 +716,5 @@ fn rows_of_before_read_as_they_did_and_a_server_of_before_reads_the_new() {
     let read: BTreeMap<String, Before> = serde_json::from_str(&new).unwrap();
     assert_eq!((read["INE111A01"].price, read["INE111A01"].on.as_str()), (85.0, "2026-11-02"));
 }
+
+mod histories;

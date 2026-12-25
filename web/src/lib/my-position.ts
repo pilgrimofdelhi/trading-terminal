@@ -102,13 +102,13 @@ export interface Added {
   stop: StopFacts | null;
 }
 /** The position with more bought at `price`: a number of shares, or as many whole ones as `rupees` buys. Null for none. `stop`: a price, or where a trailing one goes with the new average. */
-export function ifAdded(p: MyPosition, by: { shares: number } | { rupees: number }, price: number, stop: number | null | ((avg: number) => number)): Added | null {
+export function ifAdded(p: MyPosition, by: { shares: number } | { rupees: number }, price: number, stop: number | null | ((avg: number, qty: number) => number)): Added | null {
   if (!(price > 0)) return null;
   const shares = Math.floor('shares' in by ? by.shares : by.rupees / price + 1e-9);
   if (!(shares > 0) || !Number.isFinite(shares)) return null;
   const [qty, cost] = [p.qty + shares, p.cost + shares * price];
   const after = { qty, cost, avg: cost / qty };
-  const at = typeof stop === 'function' ? stop(after.avg) : stop;
+  const at = typeof stop === 'function' ? stop(after.avg, qty) : stop;
   return { shares, spent: shares * price, ...after, stop: at === null ? null : stopFacts(after, at, price) };
 }
 

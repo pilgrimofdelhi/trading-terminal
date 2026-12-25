@@ -229,7 +229,16 @@ export async function trailOf(market: string, first: number, trail: number, sinc
   const closes = await closesOf(market);
   // Which day's shares the average is of: the tradebook's prices may have been read before a split.
   rule.terms = Object.values(tradebookContext()?.stocks ?? {}).find((s) => s.market === market)?.last?.[0] ?? closes.at(-1)?.[0];
-  return { rule, walk: walkTrail(rule, closes), known: day !== undefined, odd: oddFall(closes, rule.since) };
+  const kept = plannedStop(stopKey(market, isins()))?.trail;
+  const walk = walkTrail(rule, closes);
+  if (kept?.scaled && !kept.gone) {
+    // A demerger or a large dividend since: only the server has his average and the highest close as they are after it.
+    walk.level = levelOf({ ...rule, avg: kept.avg }, kept.high?.price ?? 0);
+    walk.high = kept.high;
+    walk.sold = first === kept.first && trail === kept.trail ? kept.sold : null;
+    if (walk.close) walk.close.under = walk.close.price <= walk.level;
+  }
+  return { rule, walk, known: day !== undefined, odd: oddFall(closes, rule.since) };
 }
 
 const nameOf = (market: string) => ({ symbol: market.replace(/^index:/, '').replace(/_(NS|BO)$/, ''), isin: isins().of.get(market) ?? '' });
@@ -244,7 +253,7 @@ export async function planTrail(x: { market: string; rule: TrailRule; level: num
   if (wrong) return wrong;
   if (old !== null && alertState.alerts.some((a) => a.id === old)) await deleteAlert(old).catch(() => toast({ tone: 'warn', title: 'The old stop’s alert is still there', body: 'Delete it in Alerts.' }, 8_000));
   const got = plannedStop(key);
-  if (got?.trail && Math.abs(got.trail.avg / x.rule.avg - 1) > 0.005)
+  if (got?.trail && !got.trail.scaled && Math.abs(got.trail.avg / x.rule.avg - 1) > 0.005)
     toast({ tone: 'info', title: `Kept at ₹${got.now.toFixed(2)}`, body: `Your server has your average as ₹${got.trail.avg.toFixed(2)}, not the ₹${x.rule.avg.toFixed(2)} this page had: it goes by its own.` }, 12_000);
   return null;
 }
@@ -252,7 +261,11 @@ export async function planTrail(x: { market: string; rule: TrailRule; level: num
 export const planTrails = (list: { market: string; rule: TrailRule; level: number }[]): ReturnType<typeof keepNew> => keepNew(Object.fromEntries(list.map((x) => [stopKey(x.market, isins()), put(x)])));
 
 /** Where a kept trailing stop would stand with another average: what adding does to it. */
-export const trailWith = (s: PlannedStop, avg: number): number => levelOf({ ...s.trail!, avg }, s.trail!.high?.price ?? 0);
+export const trailWith = (s: PlannedStop, p: MyPosition, avg: number, qty: number): number => {
+  // What he paid for those held now counts as the server has it, brought down for a demerger or a large dividend.
+  const less = s.trail!.scaled ? ((p.avg - s.trail!.avg) * p.qty) / qty : 0;
+  return levelOf({ ...s.trail!, avg: avg - less }, s.trail!.high?.price ?? 0);
+};
 
 export async function clearStop(market: string): Promise<void> {
   const key = stopKey(market, isins());

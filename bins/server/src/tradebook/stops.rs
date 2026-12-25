@@ -242,12 +242,12 @@ fn told(key: &str, s: &Stop, w: &World) -> Value {
             "sold": walk.sold.map(|u| json!({ "day": day(u.day), "price": u.close })),
             // On hold: an odd price he has not looked at; `asks`, whether it may have been a real fall.
             "odd": state.odd.as_ref().map(|o| json!({ "day": day(o.day), "words": o.words, "asks": o.factor.is_some() })),
-            "late": state.late, "note": state.note, "waits": !t.tell.is_empty(),
+            "scaled": state.scaled, "late": state.late, "note": state.note, "waits": !t.tell.is_empty(),
         });
     }
     v["now"] = json!(level);
     v["moved"] = json!(moved);
-    v["close"] = json!(last.map(|(d, c)| json!({ "day": day(d), "price": c, "under": c <= level && state.odd.is_none() })));
+    v["close"] = json!(last.map(|(d, c)| json!({ "day": day(d), "price": c, "under": c <= level })));
     v
 }
 
@@ -337,7 +337,7 @@ async fn put_all(api: StopsApi, headers: HeaderMap, list: BTreeMap<String, Optio
             match stop {
                 Some((mut stop, said)) => {
                     if stop.trail.is_some() {
-                        trail::begin(&key, &mut stop, w)?;
+                        trail::begin(&key, &mut stop, all.get(&key), w)?;
                     } else {
                         stop = put_down(stop, &said, all.get(&key), w.prices, w.today, w.now);
                     }

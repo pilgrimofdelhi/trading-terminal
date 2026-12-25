@@ -139,7 +139,7 @@ function OddPrice(props: { market: string; stop: PlannedStop; onDone?(): void })
   return (
     <div class="mypos-warn mypos-odd" role="alert">
       <p>
-        <b>{tl('Price adjusted or unusual: check this stop.')}</b> {tlf('On {0}: {1}. It is on hold, and no word of a close under it comes, until you keep it again.', dayWords(odd().day), odd().words)}
+        <b>{tl('Price adjusted or unusual: check this stop.')}</b> {tlf('On {0}: {1}. It is on hold until you keep it again, and you are reminded each week. Meanwhile only a close under the lower level is told: the one you would have were it an adjustment.', dayWords(odd().day), odd().words)}
       </p>
       <div class="mypos-picks">
         <Show
@@ -151,7 +151,7 @@ function OddPrice(props: { market: string; stop: PlannedStop; onDone?(): void })
           }
         >
           <button class="mypos-b" disabled={busy()} data-tip="Your average and the earlier closes are taken down by as much as the price was" onClick={() => void say(false)}>
-            {tl('It was a split, demerger or dividend')}
+            {tl('It was a split or demerger')}
           </button>
           <button class="mypos-b" disabled={busy()} data-tip="Nothing is adjusted: the stop stays where it was" onClick={() => void say(true)}>
             {tl('It was a real fall')}
@@ -299,7 +299,8 @@ function TrailingStop(props: MyPositionProps & { hide: boolean; onClose(): void 
         </Show>
       </Show>
       <p class="mypos-note">
-        {tl('Decided once a day, on the close. It rises with the highest close and never falls, but for a split or bonus. If you buy more, or sell a part, the first stop follows your new average; past it, only the highest close since your first buy counts.')}
+        {tl('Decided once a day, on the close. It rises with the highest close and never falls, but for a split or bonus. If you buy more, or sell a part, the first stop follows your new average; past it, only the highest close since your first buy counts.')}{' '}
+        <Show when={stopsKept().where === 'server'}>{tl('A dividend of 5% of the price or more takes it down by as much, as that money was paid to you; a smaller one leaves it where it is.')}</Show>
       </p>
       <p class="mypos-note">
         {stopsKept().where === 'browser'
@@ -420,7 +421,7 @@ function AddBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
   const [price, setPrice] = createSignal(props.last === null ? '' : props.last.toFixed(2));
   const after = () => {
     const v = num(amount());
-    return v > 0 ? ifAdded(p(), by() === 'shares' ? { shares: v } : { rupees: v }, num(price()), mine().stop?.trail ? (avg) => trailWith(mine().stop!, avg) : (mine().stop?.now ?? null)) : null;
+    return v > 0 ? ifAdded(p(), by() === 'shares' ? { shares: v } : { rupees: v }, num(price()), mine().stop?.trail ? (avg, qty) => trailWith(mine().stop!, p(), avg, qty) : (mine().stop?.now ?? null)) : null;
   };
   return (
     <Pop label={tl('If I add…')} onClose={props.onClose}>
@@ -454,7 +455,7 @@ function AddBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
                 {tlf('{0} shares', shareCount(a().qty))} <span class="dim">{tlf('+{0} for {1}', shareCount(a().shares), rs(a().spent).slice(1))}</span>
               </Show>
             </dd>
-            <dt>{mine().stop?.trail ? tlf('At my trail, ₹{0}', trailWith(mine().stop!, a().avg).toFixed(2)) : tl('At my stop')}</dt>
+            <dt>{mine().stop?.trail ? tlf('At my trail, ₹{0}', trailWith(mine().stop!, p(), a().avg, a().qty).toFixed(2)) : tl('At my stop')}</dt>
             <dd>
               <Show when={a().stop} fallback={<span class="dim">{tl('no stop set')}</span>}>
                 {(s) => (
