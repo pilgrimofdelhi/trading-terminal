@@ -238,6 +238,9 @@ fn split_by(was: (f64, f64), now: (f64, f64)) -> Option<f64> {
     (plain && near(now.1, was.1 * by, 0.003)).then_some(by)
 }
 
+/// A buy or a sale is of a whole share, however many he has: a daily SIP of one into five hundred counts. Less is a split's rounding.
+const ONE: f64 = 0.5;
+
 /// Dhan's lots after it has gone from `was` to `now` shares and average, both in the shares of the lots, and the days of what is in
 /// its average by now (`had`, before). `close`, the stock's price in the same shares.
 fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64, close: f64, x: &Around) -> (Vec<Lot>, Vec<i64>) {
@@ -246,7 +249,7 @@ fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64
     // The average of lots, each less by some of what came after it: the true one with all, Dhan's with those it has taken off.
     let average = |l: &[Lot], of: &[Moved]| l.iter().map(|x| x.qty * x.price * since(of, x.day)).sum::<f64>() / l.iter().map(|x| x.qty).sum::<f64>();
     let more = now.0 - was.0;
-    if near(now.0, was.0, 0.002) && near(now.1, was.1, 0.005) {
+    if more.abs() <= ONE && near(now.1, was.1, 0.005) {
         return (lots, had.to_vec());
     }
     let (taken, mut open): (Vec<Moved>, Vec<Moved>) = x.rest.iter().filter(|m| !m.dividend && lots.iter().any(|l| l.day < m.day)).partition(|m| had.iter().any(|d| (d - m.day).abs() <= 5));
@@ -261,7 +264,7 @@ fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64
     open.truncate(4);
     let paid = |old: f64| (now.0 * now.1 - was.0 * old) / more;
     // How far an answer is from what it would be: by the price of the new ones, or by the average.
-    let far = |old: f64| if more > now.0 * 0.002 { off(paid(old), close) } else { off(old, now.1) };
+    let far = |old: f64| if more > ONE { off(paid(old), close) } else { off(old, now.1) };
     let mut best: Option<(f64, f64, Vec<Moved>)> = None;
     for set in (1..1usize << open.len()).rev() {
         let some: Vec<Moved> = open.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1).map(|(_, m)| *m).collect();
@@ -272,10 +275,10 @@ fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64
     }
     let rather = best.as_ref().map_or(f64::INFINITY, |b| b.0);
 
-    if more > now.0 * 0.002 && far(was.1) <= 0.5 && far(was.1) <= rather + 0.01 {
+    if more > ONE && far(was.1) <= 0.5 && far(was.1) <= rather + 0.01 {
         return (lots.into_iter().chain([Lot { day, qty: more, price: paid(was.1) }]).collect(), had.to_vec());
     }
-    if more < -now.0 * 0.002 {
+    if more < -ONE {
         // Sold: of all alike where the average stayed, the first ones first where it moved so.
         if near(now.1, was.1, 0.005) {
             return (lots.iter().map(|l| Lot { qty: l.qty * now.0 / was.0, ..*l }).collect(), had.to_vec());
@@ -296,9 +299,9 @@ fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64
         }
     }
     // Dhan's own adjustment. As the exchange has it, or nearly: the same buys, by its figure; what it has not taken off still counts.
-    let allowed = if more > now.0 * 0.002 { 0.5 } else { 0.05 };
+    let allowed = if more > ONE { 0.5 } else { 0.05 };
     if let Some((_, old, some)) = best.filter(|b| b.0 <= allowed) {
-        let buys = more > now.0 * 0.002;
+        let buys = more > ONE;
         let by = if buys { 1.0 } else { now.1 / old };
         let qty = if buys { 1.0 } else { now.0 / was.0 };
         let mut lots: Vec<Lot> = lots.iter().map(|l| Lot { day: l.day, qty: l.qty * qty, price: l.price * by }).collect();

@@ -134,6 +134,40 @@ fn dhan_s_buys_keep_their_days_until_it_changes_the_average_itself() {
     assert_eq!((own.seen.taken.len(), true_avg(&own).round()), (1, 610.0));
 }
 
+/// The owner's way of buying: a share a day into many. A demerger comes along that Dhan never takes off its average.
+#[test]
+fn a_daily_sip_of_one_share_into_many_is_counted() {
+    for start in [500.0, 499.0, 2_000.0] {
+        let (first, ex) = (day("2026-01-05"), day("2026-03-02"));
+        let close = |d: i64| if d < ex { 2_000.0 + (d - first) as f64 * 4.0 } else { 1_350.0 + (d - ex) as f64 * 4.0 };
+        let gone = Moved { day: ex, factor: 0.6, dividend: false, filed: false };
+        // As Dhan says it, and as it is.
+        let (mut qty, mut paid, mut cost) = (start, start * 1_600.0, start * 1_600.0);
+        let mut seen: Option<Seen> = None;
+        for d in first..first + 170 {
+            if matches!(d.rem_euclid(7), 2 | 3) {
+                continue;
+            }
+            if d == ex {
+                cost *= 0.6;
+            }
+            if d > first {
+                qty += 1.0;
+                paid += close(d);
+                cost += close(d);
+            }
+            let rest = if d >= ex { vec![gone] } else { Vec::new() };
+            // To the paisa, as Dhan gives it.
+            let said = (qty, (paid / qty * 100.0).round() / 100.0);
+            let p = dhan_today(seen.as_ref(), Some(said), d, true, &Around { splits: &|_| 1.0, rest, close: close(d) }).unwrap();
+            let held = p.lots.iter().map(|l| l.qty).sum::<f64>();
+            let avg = p.lots.iter().map(|l| l.qty * l.price * if d >= ex && l.day < ex { 0.6 } else { 1.0 }).sum::<f64>() / held;
+            assert!((held - qty).abs() < 1e-6 && (avg / (cost / qty) - 1.0).abs() < 0.005, "{} on {}: {held} at {avg:.2}, for {qty} at {:.2}", start, day_str(d), cost / qty);
+            seen = Some(p.seen);
+        }
+    }
+}
+
 #[test]
 fn an_empty_answer_is_believed_on_the_second_trading_day() {
     let one = |_: i64| 1.0;
