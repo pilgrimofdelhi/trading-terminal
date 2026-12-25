@@ -62,6 +62,7 @@ use crate::trade::api::Auth;
 
 pub mod context;
 pub mod stops;
+pub mod trail;
 pub mod exits;
 
 /// Some 150,000 trades: many more than one file holds.

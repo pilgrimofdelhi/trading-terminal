@@ -1089,7 +1089,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-span b { font-weight: 600; color: var(--text); }
 .hd-alloc { display: flex; height: 5px; margin: 0; background: var(--surface-2); }
 .hd-alloc span { height: 100%; min-width: 1px; }
-.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 72px 86px 14ch minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 72px 92px 52px 14ch minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
 .hd-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
 .hd-head > :nth-child(n+2):not(.sc-note-h) { text-align: right; }
 .hd-row { cursor: pointer; color: var(--muted); }
@@ -1112,7 +1112,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-trend.up { color: var(--bull); }
 .hd-trend.weak { color: var(--bear); }
 .hd-trend.flat, .hd-trend.unknown { color: var(--dim); }
-@container (max-width: 740px) { .hd-head, .hd-row { grid-template-columns: minmax(90px, 1fr) 50px 58px 54px 54px 30px 52px 64px; } .hd-head > :nth-child(n+9), .hd-row > :nth-child(n+9) { display: none; } }
+@container (max-width: 800px) { .hd-head, .hd-row { grid-template-columns: minmax(90px, 1fr) 50px 58px 54px 54px 30px 52px 64px; } .hd-head > :nth-child(n+9), .hd-row > :nth-child(n+9) { display: none; } }
 /* Account (Dhan): the owner's broker account, read-only. Tables scroll sideways on a narrow panel rather than squeeze. */
 .acct { container-type: inline-size; }
 .acct-bar { gap: 6px; padding: 0 8px; }

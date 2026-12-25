@@ -821,11 +821,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const openTicket = (side: 'buy' | 'sell', type?: 'limit' | 'stop', at?: number, quick?: boolean) => tradable() && setTicket({ side, type, price: at, n: Date.now(), quick });
   createEffect(on(market, () => setTicket(null), { defer: true }));
   const [overPaper, setOverPaper] = createSignal<{ id: number; y: number } | null>(null);
-  const paperShape = (shapeId: number) => (paperShapes()[market()] ?? [])[-5_000_000 - shapeId];
+  const paperShape = (shapeId: number) => (shapeId <= -6_000_000 ? mineLines()[-6_000_000 - shapeId] : (paperShapes()[market()] ?? [])[-5_000_000 - shapeId]);
   /** A working paper order's line under the pointer: its × to cancel it (or a line's tip, a ladder's stop orders). */
   const hoveredPaper = () => {
     const h = overPaper() ?? legend()?.live ?? null;
-    const st = h && h.id <= -5_000_000 && h.id > -6_000_000 ? paperShape(h.id)?.style : undefined;
+    const st = h && h.id <= -5_000_000 && h.id > -7_000_000 ? paperShape(h.id)?.style : undefined;
     return h && (st?.cancel || st?.tip) ? h : null;
   };
   const hoveredAlert = () => {

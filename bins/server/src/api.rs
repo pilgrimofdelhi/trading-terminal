@@ -191,7 +191,19 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     // A stop is carried over a split as its alert is: by the same actions, seen in the same trades.
     let (splits_of, live, intraday) = (state.indices.clone(), state.live.clone(), state.intraday.clone());
     let today: crate::tradebook::stops::Today = Arc::new(move |symbol| Some((splits_of.actions_of(symbol)?, crate::splits::own_of(live.as_ref(), &intraday, &format!("index:{symbol}"), tradoor_store::now_ms()))));
-    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), today, auth: auth.clone() });
+    let notify = state.notify.clone();
+    let linked: crate::tradebook::stops::Linked = Arc::new(move |owner| {
+        let n = notify.clone();
+        Box::pin(async move { match n { Some(n) => n.linked(&owner).await.unwrap_or(false), None => false } })
+    });
+    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), today: today.clone(), auth: auth.clone(), linked });
+    // Each day's closes, held against the trailing stops: told the ways an alert is, never an order.
+    let asks = state.clone();
+    let owner: Arc<dyn Fn() -> tradoor_brokers::BoxFuture<'static, Option<String>> + Send + Sync> = Arc::new(move || {
+        let s = asks.clone();
+        Box::pin(async move { if s.local.is_some() { crate::local::owner_id(&s.pool).await.ok() } else { s.brokers.owner() } })
+    });
+    tokio::spawn(crate::tradebook::trail::watch(state.stops.clone(), prices.clone(), today, crate::tradebook::trail::Teller { notify: state.notify.clone(), owner }));
     let tradebook_context = crate::tradebook::context::router(crate::tradebook::context::ContextApi { book: state.tradebook.clone(), prices: prices.clone(), auth: auth.clone(), kept: Default::default() });
     let tradebook_exits = crate::tradebook::exits::router(crate::tradebook::exits::ExitsApi { book: state.tradebook.clone(), prices, auth: auth.clone(), kept: Default::default(), weekly: Default::default(), trends: Default::default() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
