@@ -112,6 +112,11 @@
 .sp .el-table tr.sp-control th, .sp .el-table tr.sp-control td { background: var(--surface-2); }
 .sp .el-field { flex-wrap: wrap; max-width: 100%; }
 .sp .sp-checked { width: auto; }
+/* Tracking */
+.tk-band { fill: color-mix(in oklab, var(--muted) 18%, transparent); }
+.tk .el-row { flex-wrap: wrap; }
+.el-line.tk-500 { stroke: var(--text); stroke-dasharray: 2 3; }
+.el-sw2.tk-500 { background: var(--text); }
 
 .el-notes { color: var(--muted); }
 .el-notes summary { cursor: pointer; }

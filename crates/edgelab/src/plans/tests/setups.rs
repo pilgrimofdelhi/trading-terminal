@@ -210,7 +210,7 @@ fn a_breakout_s_day_counts_for_the_stop_and_the_setup_s_low_is_one() {
 
 /// Stocks in steady uptrends that go quiet for twelve days in every thirty and run for the ten after: by `edge` a day more
 /// than the rest of the time. `lean`: how far good years and bad ones of a stock are apart; at 0 its strength is chance.
-fn coiled(seed: u64, edge: f64, lean: f64, stocks: usize, days: usize) -> Made_ {
+pub(super) fn coiled(seed: u64, edge: f64, lean: f64, stocks: usize, days: usize) -> Made_ {
     let far = lean;
     let mut m = random_market(seed, 0.0, 0, days);
     let mut s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;

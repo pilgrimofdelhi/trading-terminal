@@ -536,7 +536,16 @@ async fn main() -> anyhow::Result<()> {
                 let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_delivery(delivery.clone()).with_companies(companies.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
                 let (trade_settings, charges_path) = (trade.clone(), cli.data_dir.join("journal").join("charges.json"));
                 let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
-                edgelab::EdgeLab::open(&cli.data_dir, sources, defaults)
+                let lab = edgelab::EdgeLab::open(&cli.data_dir, sources, defaults);
+                // Paper tracking goes on when a day's own files, the stocks' and the indices', are built.
+                let of_settled = indices.clone();
+                let settled: edgelab::tracking::Settled = Arc::new(move || {
+                    let of = |e| of_settled.exchange(e).and_then(|b| b.settled());
+                    let (stocks, index) = (of(bhavcopy::Exch::Nse)?, of(bhavcopy::Exch::NseIndex)?);
+                    Some(([stocks.0, index.0], stocks.1.min(index.1)))
+                });
+                lab.tracks.follow(settled, brokers.clock.clone());
+                lab
             };
             // Volatility forecasts after each daily build, under {data}/vol (private).
             let vol = {

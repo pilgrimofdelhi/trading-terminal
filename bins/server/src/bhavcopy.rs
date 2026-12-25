@@ -1115,6 +1115,20 @@ impl Bhavcopy {
         self.kept_days().last().copied()
     }
 
+    /// The build the stocks are of, and its newest day read from the exchange's own file and not the broker's.
+    pub fn settled(&self) -> Option<(u64, i64)> {
+        let build = self.generation.load(Ordering::Relaxed);
+        let (newest, provisional) = {
+            let l = self.listing.read().unwrap_or_else(|e| e.into_inner());
+            (l.newest, l.provisional.iter().map(|p| p.0).collect::<Vec<_>>())
+        };
+        if newest <= 0 {
+            return None;
+        }
+        let day = if provisional.contains(&newest) { self.kept_days().into_iter().rev().find(|d| *d < newest && !provisional.contains(d))? } else { newest };
+        Some((build, day))
+    }
+
     /// The symbols the broker is asked to quote for a provisional `day`: every one
     /// the last day kept before it has (`RELIANCE_NS`, `NIFTY_50_NSEI`).
     pub fn eod_symbols(&self, day: i64) -> Vec<String> {
