@@ -121,6 +121,9 @@ pub struct Trail {
     /// The last close held when it was told that no more come.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub silent: String,
+    /// The large dividends counted at the last look, by ex-date and share of the price: one read otherwise since is no fall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid: Option<Vec<(String, f64)>>,
     /// Set on Dhan's shares days after a split, whose average may be of before it: since when.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub unsure: String,
@@ -326,33 +329,133 @@ enum Named {
     Special,
 }
 
-/// A notice's dividends, in rupees a share: each amount after the name before it (`SPL DIV - RS 45 / INTDIV RS 9.50`), or
-/// after the names all together (`INT DIV+SPL DIV RS 10+RS 5`). None of a split's face values, which are rupees too.
-fn dividends(purpose: &str) -> Vec<(Named, f64)> {
-    let p = purpose.to_ascii_uppercase().replace("SUB-DIV", "SPLT").replace("SUB DIV", "SPLT").replace("SUBDIV", "SPLT");
-    let mut out = Vec::new();
-    let mut names = std::collections::VecDeque::new();
-    let (mut from, mut at, mut ours) = (0, 0, false);
-    while let Some(i) = ["RS", "RE "].iter().filter_map(|m| p[at..].find(m).map(|i| at + i)).min() {
-        let rest = p[i + 2..].trim_start_matches([' ', '.', '-', ':']);
-        let n: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        at = i + 2;
-        let Some(amount) = n.trim_end_matches('.').parse::<f64>().ok().filter(|a| *a > 0.0) else { continue };
-        let before = &p[from..i];
-        at = p.len() - rest.len() + n.len();
-        from = at;
-        let other = ["SPLT", "SPLIT", "FACE", "BONUS", "RIGHT", "RGHT", "PRM", "PREM", "CONSOL"].iter().any(|w| before.contains(w));
-        // "FROM RS 10 TO RS 2", "RS 5 PER SHARE OF RS 10": a face value.
-        let face = [" TO", "FROM", "FRM", " OF", "FV"].iter().any(|w| before.trim_end().ends_with(w));
-        ours = if before.contains("DIV") { !face } else { ours && !other && !face };
-        if !ours {
-            continue;
+/// A notice in its parts: words of letters alone, numbers (whether a dot stands right before one, and a space before that), signs.
+#[derive(Debug)]
+enum Part {
+    Word(String),
+    Number { v: f64, digits: i32, dot: bool, apart: bool },
+    Sign(char),
+}
+
+fn parts_of(purpose: &str) -> Vec<Part> {
+    let c: Vec<char> = purpose.to_ascii_uppercase().chars().collect();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < c.len() {
+        let from = i;
+        if c[i].is_ascii_alphabetic() {
+            while i < c.len() && c[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            out.push(Part::Word(c[from..i].iter().collect()));
+        } else if c[i].is_ascii_digit() {
+            while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.' && c.get(i + 1).is_some_and(char::is_ascii_digit) && !c[from..i].contains(&'.')) {
+                i += 1;
+            }
+            let dot = from > 0 && c[from - 1] == '.';
+            let v = c[from..i].iter().collect::<String>().parse().unwrap_or(0.0);
+            out.push(Part::Number { v, digits: (i - from) as i32, dot, apart: dot && from > 1 && c[from - 2] == ' ' });
+        } else {
+            if c[i] != ' ' {
+                out.push(Part::Sign(c[i]));
+            }
+            i += 1;
         }
-        let mut found: Vec<(usize, Named)> = [("INT", Named::Interim), ("FIN", Named::Final), ("SPL ", Named::Special), ("SPL-", Named::Special), ("SPLDIV", Named::Special), ("SPEC", Named::Special)].iter().flat_map(|(w, n)| before.match_indices(w).map(|(i, _)| (i, *n))).collect();
-        found.sort();
-        names.extend(found.into_iter().map(|x| x.1));
-        out.push((names.pop_front().unwrap_or(Named::Plain), amount));
     }
+    out
+}
+
+/// A dividend's word, with its name where that is in it: `DIVIDEND`, `DIV`, `DV`, `INTDIV`, `INTDV`, `SPDV`, `FNLDIV`.
+fn dividend_word(w: &str) -> Option<Named> {
+    let name = ["DIVIDENDS", "DIVIDEND", "DIVD", "DIV", "DV"].iter().find_map(|end| w.strip_suffix(end))?;
+    match name {
+        "" => Some(Named::Plain),
+        "INT" | "INTR" | "INTERIM" | "IN" => Some(Named::Interim),
+        "F" | "FN" | "FNL" | "FIN" | "FINAL" => Some(Named::Final),
+        "S" | "SP" | "SPL" | "SPC" | "SPCL" | "SPEC" | "SPECIAL" => Some(Named::Special),
+        _ => None,
+    }
+}
+
+/// A notice's dividends, in rupees a share. The names come first and then as many amounts, one after the other or all
+/// together: `SPL DIV - RS 45 / INTDIV RS 9.50`, `INTDV/SPDV RS 19 & RS 10`, `AGM/DIV/SPDV - RS 4 & 8`. None of the rupees
+/// of a split, a bonus or a rights issue.
+fn dividends(purpose: &str) -> Vec<(Named, f64)> {
+    let parts = parts_of(purpose);
+    let word = |i: usize| match parts.get(i) { Some(Part::Word(w)) => w.as_str(), _ => "" };
+    let mut out = Vec::new();
+    // The names since the last amount, and the amounts since the last name.
+    let (mut names, mut amounts): (Vec<Named>, Vec<f64>) = (Vec::new(), Vec::new());
+    let mut close = |names: &mut Vec<Named>, amounts: &mut Vec<f64>| {
+        // `DIVIDEND - FINAL RS 5`: one, by its name.
+        if names.len() > amounts.len() && names.iter().any(|n| *n != Named::Plain) {
+            names.retain(|n| *n != Named::Plain);
+        }
+        let last = names.last().copied().unwrap_or(Named::Plain);
+        out.extend(amounts.drain(..).enumerate().map(|(i, a)| (names.get(i).copied().unwrap_or(last), a)));
+        names.clear();
+    };
+    // Whether what is being named is a dividend; a name without its word yet (`FINAL + SPL DIV`); the last amount's place.
+    let (mut ours, mut named, mut after) = (false, false, None::<usize>);
+    for (i, part) in parts.iter().enumerate() {
+        match part {
+            Part::Word(w) => {
+                let name = match w.as_str() {
+                    "INT" | "INTERIM" => Some(Named::Interim),
+                    "FIN" | "FNL" | "FINAL" => Some(Named::Final),
+                    "SPL" | "SPEC" | "SPCL" | "SPECIAL" => Some(Named::Special),
+                    _ => None,
+                };
+                let stem = w.strip_suffix("RS").filter(|s| dividend_word(s).is_some()).unwrap_or(w);
+                let split = i > 0 && (word(i - 1) == "SUB" || i > 1 && word(i - 2) == "SUB" && matches!(parts[i - 1], Part::Sign('-')));
+                if let Some(kind) = name.or_else(|| dividend_word(stem).filter(|_| !split)) {
+                    if !amounts.is_empty() {
+                        close(&mut names, &mut amounts);
+                    }
+                    if name.is_some() || kind != Named::Plain || !named {
+                        names.push(kind);
+                    }
+                    named = name.is_some();
+                    ours |= name.is_none();
+                } else if ["SPLT", "SPLIT", "SUBDIV", "FACE", "RIGHT", "RGHT", "PRM", "PREM", "CONSOL", "CNSL"].iter().any(|x| w.contains(x)) || split || w == "SUB" || w.starts_with("BONUS") && names.is_empty() | !amounts.is_empty() {
+                    close(&mut names, &mut amounts);
+                    (ours, named) = (false, false);
+                }
+            }
+            Part::Number { v, digits, dot, apart } => {
+                if !ours || *v <= 0.0 || matches!(parts.get(i + 1), Some(Part::Sign(':' | '%'))) {
+                    continue;
+                }
+                // `RS 5`, `RS. - 5`, `RE.1`; or, after an amount, `& 8`.
+                let mut at = i;
+                while at > 0 && matches!(parts[at - 1], Part::Sign('.' | '-' | ':')) {
+                    at -= 1;
+                }
+                let coin = at.checked_sub(1).map_or("", word);
+                let rupees = matches!(coin, "RS" | "RE" | "INR") || coin.strip_suffix("RS").is_some_and(|s| dividend_word(s).is_some());
+                if rupees {
+                    let of = at.checked_sub(2).map_or("", word);
+                    let face = matches!(of, "TO" | "FROM" | "FRM" | "FV" | "VALUE") || of == "OF" && (amounts.len() == names.len() || at > 2 && matches!(word(at - 3), "SHARE" | "SHARES" | "SH" | "VALUE" | "FV" | "EACH"));
+                    if face {
+                        continue;
+                    }
+                } else {
+                    let between = |a: usize| parts[a + 1..i].iter().filter(|p| !matches!(p, Part::Sign('/' | '-' | '.')) && !matches!(p, Part::Word(w) if matches!(w.as_str(), "PER" | "SH" | "SHARE" | "PS" | "PERSH" | "PERSHARE"))).collect::<Vec<_>>();
+                    let joined = after.is_some_and(|a| matches!(between(a)[..], [Part::Sign('&' | '+')]) || matches!(between(a)[..], [Part::Word(w)] if w == "AND"));
+                    let ends = match parts.get(i + 1) { None | Some(Part::Sign(_)) => true, Some(Part::Word(w)) => matches!(w.as_str(), "PER" | "PS" | "SH" | "PERSH" | "PERSHARE" | "AND"), _ => false };
+                    if amounts.is_empty() || !joined || !ends {
+                        continue;
+                    }
+                }
+                // `RS .50` is half a rupee, and so is `RE.50`: `RE` is said of no more than one. `RE.1` is one.
+                let small = *dot && (*apart || coin == "RE" && *v > 1.0);
+                amounts.push(if small { v / 10f64.powi(*digits) } else { *v });
+                after = Some(i);
+                named = false;
+            }
+            Part::Sign(_) => {}
+        }
+    }
+    close(&mut names, &mut amounts);
     out
 }
 
@@ -580,7 +683,8 @@ fn date(day: i64) -> String {
 }
 
 /// The crossings and corrections nobody has noted yet, into `t.told` and `t.tell`.
-fn note(t: &mut Trail, w: &Walk, avg: f64, closes: &[(i64, f64)]) {
+/// `quiet`: the days looked at before whose crossing comes of a dividend read otherwise since, and of nothing else.
+fn note(t: &mut Trail, w: &Walk, avg: f64, closes: &[(i64, f64)], quiet: &dyn Fn(i64) -> bool) {
     let from = parse_day(&t.from).unwrap_or(i64::MIN);
     let looked = parse_day(&t.checked).unwrap_or(i64::MIN);
     let told: Vec<i64> = t.told.iter().filter_map(|d| parse_day(d)).collect();
@@ -595,6 +699,8 @@ fn note(t: &mut Trail, w: &Walk, avg: f64, closes: &[(i64, f64)]) {
             }
             // Over by a hair when it was looked at, under by one now that its prices are scaled: nothing has happened.
             None if c.day <= looked && c.close > c.level * (1.0 - EDGE) => {}
+            // The notice changed, not the price: noted, as where a stop is set.
+            None if quiet(c.day) => {}
             None => t.tell.push(Note { kind: "under".into(), day: day_str(c.day), close: c.close, level: c.level, words: String::new() }),
         }
     }
@@ -651,7 +757,25 @@ pub fn update(key: &str, s: &mut Stop, w: &World) -> State {
     out.avg = t.avg * x.all(begun) / had;
     let mut now = walk(&t, out.avg, &all);
     if !t.gone {
-        note(&mut t, &now, out.avg, &all);
+        // As it would be with the dividends of the last look: what is under only without them, he is not told of as a fall.
+        let looked = parse_day(&t.checked).unwrap_or(i64::MIN);
+        let was: Option<Vec<(i64, f64)>> = t.paid.as_ref().map(|p| p.iter().filter_map(|(d, s)| Some((parse_day(d)?, *s))).collect());
+        let upto = |l: &[(i64, f64)]| l.iter().filter(|d| d.0 <= looked).copied().collect::<Vec<_>>();
+        let before = was.filter(|p| { let (a, b) = (upto(p), upto(&x.dividends)); a.len() != b.len() || a.iter().zip(&b).any(|(a, b)| a.0 != b.0 || (a.1 - b.1).abs() > 1e-6) }).map(|p| {
+            let mut y = x.clone();
+            y.ours.retain(|o| !x.dividends.iter().any(|d| d.0 == o.0 && 1.0 - d.1 == o.1));
+            y.ours.extend(p.iter().map(|d| (d.0, 1.0 - d.1)));
+            walk(&t, t.avg * y.all(begun) / had, &closes(&found.symbol, &y.ours, w)).crossed
+        });
+        note(&mut t, &now, out.avg, &all, &|d| d <= looked && before.as_ref().is_some_and(|b| !b.iter().any(|c| c.day == d)));
+        // A fall under it by either reading is one, though by the new one it was under already.
+        for c in before.unwrap_or_default().iter().filter(|c| !now.crossed.iter().any(|n| n.day == c.day)) {
+            let level = walk(&t, out.avg, &all.iter().filter(|x| x.0 <= c.day).copied().collect::<Vec<_>>()).level;
+            if !t.told.contains(&day_str(c.day)) && c.close <= level {
+                t.told.push(day_str(c.day));
+                t.tell.push(Note { kind: "under".into(), day: day_str(c.day), close: c.close, level, words: String::new() });
+            }
+        }
         // Each new one, though an earlier one still waits for him; and each week the first.
         let news: Vec<&Odd> = odd.iter().filter(|o| parse_day(&t.odd).is_none_or(|d| o.day > d + SAME)).collect();
         for o in &news {
@@ -721,6 +845,7 @@ pub fn update(key: &str, s: &mut Stop, w: &World) -> State {
     }
 
     now = walk(&t, out.avg, &all);
+    t.paid = (!x.dividends.is_empty() || t.paid.is_some()).then(|| x.dividends.iter().map(|d| (day_str(d.0), d.1)).collect());
     if let Some(l) = out.last {
         t.checked = day_str(l.0);
         silent(&mut t, Some(l.0), "its prices have not come");

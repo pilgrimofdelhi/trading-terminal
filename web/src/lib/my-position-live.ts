@@ -220,8 +220,18 @@ export async function planStop(market: string, price: number, how: string, last:
   return true;
 }
 
-/** What a trailing stop on a position would be: its rule with the average he has, and its level by the closes so far. */
-export async function trailOf(market: string, first: number, trail: number, since?: string): Promise<{ rule: TrailRule; walk: TrailWalk; known: boolean; odd: { day: string; factor: number } | null; note: string } | null> {
+/** A trailing stop on a position as it would be: its rule with the average he has, its level, and what brought that down. */
+export interface Trailed {
+  market: string;
+  rule: TrailRule;
+  walk: TrailWalk;
+  known: boolean;
+  odd: { day: string; factor: number } | null;
+  note: string;
+}
+
+/** One by this page's own average and closes; `asServer` then has the last word. */
+export async function trailHere(market: string, first: number, trail: number, since?: string): Promise<Trailed | null> {
   const p = mineOf(market).position;
   if (!p) return null;
   const day = p.lots[0]?.date;
@@ -229,10 +239,21 @@ export async function trailOf(market: string, first: number, trail: number, sinc
   const closes = await closesOf(market);
   // Which day's shares the average is of: the tradebook's prices may have been read before a split.
   rule.terms = Object.values(tradebookContext()?.stocks ?? {}).find((s) => s.market === market)?.last?.[0] ?? closes.at(-1)?.[0];
-  const walk = walkTrail(rule, closes);
-  const would = await wouldBe(stopKey(market, isins()), put({ market, rule, level: walk.level }));
-  if (would?.trail) Object.assign(walk, { level: would.now, high: would.trail.high, sold: would.trail.sold, close: would.close ?? walk.close });
-  return { rule, walk, known: day !== undefined, odd: oddFall(closes, rule.since), note: would?.trail?.scaled ? would.trail.note : '' };
+  return { market, rule, walk: walkTrail(rule, closes), known: day !== undefined, odd: oddFall(closes, rule.since), note: '' };
+}
+
+/** These as the server would keep them, all asked for together. */
+export async function asServer(list: Trailed[]): Promise<Trailed[]> {
+  const would = await wouldBe(Object.fromEntries(list.map((x) => [stopKey(x.market, isins()), put({ ...x, level: x.walk.level })])));
+  return list.map((x) => {
+    const s = would[stopKey(x.market, isins())];
+    return s?.trail ? { ...x, walk: { level: s.now, high: s.trail.high, sold: s.trail.sold, close: s.close ?? x.walk.close }, note: s.trail.scaled ? s.trail.note : '' } : x;
+  });
+}
+
+export async function trailOf(market: string, first: number, trail: number, since?: string): Promise<Trailed | null> {
+  const x = await trailHere(market, first, trail, since);
+  return x && (await asServer([x]))[0]!;
 }
 
 const nameOf = (market: string) => ({ symbol: market.replace(/^index:/, '').replace(/_(NS|BO)$/, ''), isin: isins().of.get(market) ?? '' });
