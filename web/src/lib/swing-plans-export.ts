@@ -4,7 +4,7 @@
  * Nothing of the owner's is in it: the account is a made-up one. Pure.
  */
 import { field } from './analytics-export';
-import { ACCOUNTS, type AccountRow, answers, type BackRow, BUILDS, ENTRIES, type EntryRow, EXITS, type ExitId, FALLS, type Gap, headline, INDICES, notes, type SpanRow, type Step, type Sum, suggestions, type SwingPlans, type Traded, type Tried, type Figures, WORDS } from './swing-plans';
+import { ACCOUNTS, type AccountRow, answers, type BackRow, BUILDS, CHECKED, ENTRIES, type EntryRow, EXITS, type ExitId, FALLS, type Gap, headline, INDICES, notes, type SpanRow, type Step, type Sum, suggestions, type SwingPlans, type Traded, type Tried, type Figures, WORDS } from './swing-plans';
 import type { PlanId } from './exit-trends';
 import type { Finding } from './trade-analytics';
 
@@ -92,7 +92,7 @@ export function plansText(p: SwingPlans, made: string, version: string): string 
     say('', '## The one choice, and what it did afterwards', '', `Chosen: ${ENTRIES[c.entry].name}; ${EXITS[c.exit].name}; ${BUILDS[c.build].name}. ${c.tried} combinations were looked at.`);
     const rows: { when: string; s: Sum | null }[] = [{ when: 'before the split, as chosen', s: c.learnt }, { when: 'after it', s: c.later }, { when: 'random stocks, after it', s: c.control }, { when: 'the years before the main part', s: p.earlier?.chosen ?? null }, { when: 'random stocks, the years before', s: p.earlier?.control ?? null }];
     table('choice', rows.filter((r) => r.s), [{ name: 'time', about: 'which part', get: (r) => r.when }, ...sumCols<{ when: string; s: Sum | null }>((r) => r.s)]);
-    table('choice_checked', [{ against: 'NIFTY 50', g: c.nifty }, { against: 'random stocks', g: c.random }], [{ name: 'against', about: 'what', get: (r: { against: string; g: Gap }) => r.against }, ...gapCols<{ against: string; g: Gap }>('a_year', (r) => r.g)]);
+    table('choice_checked', [{ against: 'NIFTY 50', g: c.nifty }, { against: 'random stocks', g: c.random }], [{ name: 'against', about: 'what', get: (r: { against: string; g: Gap }) => r.against }, ...gapCols<{ against: string; g: Gap }>('a_year', (r) => r.g, CHECKED)]);
   }
   type A = { name: string; part: string; f: Figures; t: Traded | null };
   const accounts: A[] = [...p.accounts.flatMap((a: AccountRow) => (['whole', 'later'] as const).map((k) => ({ name: ACCOUNTS[a.id].name, part: k, f: a[k], t: a[k] }))), ...p.indices.flatMap((i) => (['whole', 'later'] as const).flatMap((k) => (i[k] ? [{ name: INDICES[i.id], part: k, f: i[k]!, t: null }] : [])))];
