@@ -867,40 +867,55 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .replay-bar .tb:disabled { opacity: 0.4; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .replay-bar .label, .replay-bar .when { display: none; } }
 .chartwrap { display: flex; flex: 1; min-height: 0; min-width: 0; }
-.rail { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 0 0 38px; padding: 4px 0; scrollbar-width: none; border-right: 1px solid var(--border); background: var(--surface-2); overflow-y: auto; overflow-x: hidden; }
-.rail button { display: flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; color: var(--muted); }
-.rail button svg { width: 18px; height: 18px; }
-.rail button:hover:not(:disabled) { color: var(--primary); background: var(--surface-3); }
+.rail { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 0 0 48px; padding: 6px 0; scrollbar-width: none; border-right: 1px solid var(--border); background: var(--surface); overflow-y: auto; overflow-x: hidden; }
+.rail button { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; border-radius: 8px; color: var(--muted); transition: background .12s, color .12s; }
+.rail button svg { width: 20px; height: 20px; stroke-width: 1.6; }
+.rail button:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
+.rail button:disabled { opacity: .4; }
+/* The tool in hand, plain to see; what is only switched on, softer. */
 .rail button.on { background: var(--primary); color: var(--bg); }
-.rail button.del:hover:not(:disabled) { color: var(--bear); }
-.rail hr { width: 18px; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.rail button.on:hover:not(:disabled) { background: var(--primary); color: var(--bg); }
+.rail button.soft.on, .rail button.soft.on:hover:not(:disabled) { background: color-mix(in oklab, var(--primary) 16%, transparent); color: var(--primary-ink); }
+.rail button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.rail button.del:hover:not(:disabled) { color: var(--bear); background: color-mix(in oklab, var(--bear) 12%, transparent); }
+.rail hr { flex: none; width: 24px; margin: 5px 0; border: 0; border-top: 1px solid var(--border); }
+/* A low window: the same tools closer together, before they have to scroll. */
+@media (max-height: 860px) { .rail { gap: 1px; padding: 3px 0; } .rail button { height: 30px; } .rail hr { margin: 3px 0; } }
 /* The one rail several charts share, at the workspace's left edge. */
-.workspace > .rail { border: 1px solid var(--border); margin-right: 3px; }
-.rail .count { font-size: .6875rem; color: var(--dim); }
-/* A group of tools: its button, and on its corner a mark that opens the group's list. */
-.rail .rgroup { position: relative; flex: none; }
-.rail .rgroup .rmore { position: absolute; right: -3px; bottom: -1px; width: 10px; height: 10px; padding: 0; background: none; }
-.rail .rgroup .rmore::after { content: ''; position: absolute; right: 3px; bottom: 3px; border-style: solid; border-width: 0 0 4px 4px; border-color: transparent transparent var(--dim) transparent; }
-.rail .rgroup .rmore:hover::after, .rail .rgroup .rmore.open::after { border-bottom-color: var(--primary); }
-.rail .rgroup .rmore:hover { background: none; }
-.menu.rflyout { position: fixed; z-index: 60; min-width: 220px; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); padding: 4px 0; overflow-y: auto; }
-.rflyout .cap { padding: 6px 12px 4px; color: var(--dim); font-size: .625rem; letter-spacing: 0.14em; text-transform: uppercase; }
-.rflyout button { justify-content: flex-start; gap: 10px; padding: 6px 12px; font-size: .75rem; }
+.workspace > .rail { border: 1px solid var(--border); border-radius: 10px; margin-right: 3px; }
+/* How many drawings, on the object tree's button. */
+.rail .count { position: absolute; top: -1px; right: -3px; min-width: 14px; padding: 0 3px; border-radius: 7px; background: var(--surface-3); color: var(--text); font-size: .5625rem; line-height: 14px; text-align: center; }
+/* A group of tools: its button, and at its right edge, as tall as it, an arrow that opens the group's list. */
+.rail .rgroup { position: relative; display: flex; flex: none; justify-content: center; width: 100%; }
+.rail .rgroup .rmore { position: absolute; top: 3px; right: 0; bottom: 3px; width: 8px; height: auto; border-radius: 4px 0 0 4px; }
+.rail .rgroup .rmore::after { content: ''; width: 4px; height: 4px; margin-left: -2px; border: solid var(--dim); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); transition: border-color .12s; }
+.rail .rgroup:hover .rmore::after, .rail .rgroup .rmore.open::after { border-color: var(--text); }
+.menu.rflyout { position: fixed; z-index: 60; min-width: 250px; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); padding: 6px; overflow-y: auto; border-radius: 12px; animation: rfly .12s ease-out; }
+@keyframes rfly { from { opacity: 0; transform: translateX(-4px); } }
+@media (prefers-reduced-motion: reduce) { .menu.rflyout { animation: none; } .rail button, .rail .rgroup .rmore::after { transition: none; } }
+.rflyout .cap { padding: 8px 10px 6px; color: var(--muted); font-size: .625rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+.rflyout button { justify-content: flex-start; gap: 12px; width: 100%; height: auto; min-height: 34px; padding: 0 10px; border-radius: 8px; font-size: .75rem; }
+.rflyout button svg { color: var(--muted); }
+.rflyout button.cur, .rflyout button:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
+.rflyout button:is(.cur, :hover) svg { color: var(--primary-ink); }
+.rflyout button.del:hover, .rflyout button.del:hover svg { color: var(--bear); }
+.rflyout button:disabled { opacity: .45; }
 .rflyout button svg { flex: none; width: 18px; height: 18px; }
 .rflyout button .grow { flex: 1; }
-.rflyout kbd { color: var(--dim); font-size: .625rem; }
+.rflyout kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font-size: .625rem; }
 .rflyout .rrow { display: flex; align-items: center; }
 .rflyout .rrow > button:first-child { flex: 1; width: auto; min-width: 0; }
-.rflyout .rrow .rstar { flex: none; width: 30px; justify-content: center; padding: 6px 0; color: var(--dim); }
-.rflyout .rrow .rstar.on, .rflyout .rrow .rstar.on:hover { color: var(--warn); background: none; }
+.rflyout .rrow .rstar { flex: none; width: 30px; justify-content: center; padding: 0; }
+.rflyout .rrow .rstar svg { width: 14px; height: 14px; }
+.rflyout .rrow .rstar.on, .rflyout .rrow .rstar:is(.on, :hover) svg { color: var(--warn); background: none; }
 .rflyout .rrow .rstar:hover { background: none; color: var(--warn); }
-.rflyout .rfavs { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 7px 12px 5px; border-top: 1px solid var(--border); color: var(--muted); font-size: .6875rem; }
+.rflyout .rfavs { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 9px 10px 5px; border-top: 1px solid var(--border); color: var(--muted); font-size: .6875rem; }
 /* The starred tools over the chart (FavBar), on a wide screen only. */
-.favbar { position: fixed; z-index: 30; display: flex; align-items: center; gap: 1px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 20px var(--shade, #0008); }
+.favbar { position: fixed; z-index: 30; display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 20px var(--shade, #0008); }
 .favbar .grip { width: 10px; height: 26px; margin: 0 2px; cursor: grab; touch-action: none; background: radial-gradient(circle, var(--dim) 1px, transparent 1.5px) 0 0 / 5px 5px; }
 .favbar .grip:active { cursor: grabbing; }
-.favbar button { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 4px; color: var(--muted); }
-.favbar button:hover { color: var(--primary); background: var(--surface-3); }
+.favbar button { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 7px; color: var(--muted); }
+.favbar button:hover { color: var(--text); background: var(--surface-3); }
 .favbar button.on { background: var(--primary); color: var(--bg); }
 .favbar .fx { width: 20px; color: var(--dim); }
 .canvasbox { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -1558,10 +1573,6 @@ table.venues tr.off td { color: var(--dim); }
   .toolbar .tb, .toolbar .symbol { min-height: 28px; }
   .burger { min-width: 30px; color: var(--text); }
   .toolbar .brand { align-self: stretch; margin: 0 6px 0 2px; }
-  /* Drawing tools under a fingertip rather than a pointer. */
-  .rail { flex: 0 0 40px; }
-  .rail button { width: 34px; height: 34px; }
-  .rail button svg { width: 20px; height: 20px; }
   /* The bottom bar is the phone's: the market, its timeframe and the drawing
      tools under the thumb (the rail and the zoom ranges have no room here), and
      the panel's name in the status bar under it only repeats it. */
@@ -1883,9 +1894,9 @@ table.venues tr.off td { color: var(--dim); }
 @media (max-width: 420px) { .ind-settings { --dc: 146px; } }
 
 /* The drawing magnet: lit when on, and marked when strong. */
-.rail button.magnet.on { background: color-mix(in oklab, var(--primary) 22%, transparent); color: var(--primary-ink); }
-.rail button.magnet.strong { background: var(--primary); color: var(--bg); }
-.rail button.favs.on { background: none; color: var(--warn); }
+.rail button.magnet.on, .rail button.magnet.on:hover:not(:disabled) { background: color-mix(in oklab, var(--primary) 16%, transparent); color: var(--primary-ink); }
+.rail button.magnet.strong, .rail button.magnet.strong:hover:not(:disabled) { background: var(--primary); color: var(--bg); }
+.rail button.favs.on, .rail button.favs.on:hover:not(:disabled) { background: none; color: var(--warn); }
 
 /* The app's tooltips (lib/tooltip.ts), in place of the browser's. */
 .tip {

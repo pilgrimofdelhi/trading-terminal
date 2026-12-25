@@ -1982,6 +1982,56 @@ async function settingsWindows(browser) {
   }
 }
 
+/** The rail (owner, 2026-12-25: "more UI/UX friendly, clear icons"): its lists, the one bin, and nothing cut off in a low window. */
+async function railFlow(browser) {
+  const dir = args.includes('--rail-shot') ? args[args.indexOf('--rail-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const list = page.locator('.rflyout');
+  await page.waitForTimeout(1200);
+  await page.locator('[aria-label="Every tool in Fibonacci, Gann and pitchforks"]').click();
+  await list.waitFor({ timeout: 4000 });
+  check('rail: fib, Gann and pitchforks in one list', (await list.locator('.cap').allInnerTexts()).join().toLowerCase() === 'fibonacci,gann,pitchforks' && (await list.locator('.rrow').count()) === 11);
+  await page.keyboard.press('Escape');
+  await page.mouse.click(box.x + 60, box.y + box.height - 90);
+  check('rail: closed by a press elsewhere', (await list.count()) === 0);
+  // A right click on a tool opens its list too.
+  await page.locator('.rail .rgroup').first().locator('button').first().click({ button: 'right' });
+  await list.waitFor({ timeout: 4000 });
+  await list.locator('.rrow > button:first-child', { hasText: /^Horizontal level/ }).click();
+  await page.mouse.click(box.x + 300, box.y + 300);
+  await page.waitForTimeout(600);
+  await page.keyboard.press('Alt+KeyT');
+  await page.mouse.click(box.x + 200, box.y + 500);
+  await page.mouse.click(box.x + 420, box.y + 420);
+  await page.waitForTimeout(700);
+  check('rail: two drawn, counted on the object tree', store.list.length === 2 && (await page.locator('.rail .count').innerText()) === '2', `${store.list.length}`);
+  const bin = page.locator('.rail .rgroup').last().locator('button').first();
+  if ((await page.locator('.dtoolbar').count()) === 0) await page.mouse.click(box.x + 310, box.y + 460);
+  await page.waitForTimeout(400);
+  await bin.click();
+  await page.waitForTimeout(600);
+  const left = () => page.locator('.rail .count').innerText();
+  check('rail: the bin deletes the one picked', (await left()) === '1' && (await list.count()) === 0, await left());
+  await bin.click();
+  await list.waitFor({ timeout: 4000 });
+  check('rail: with none picked it asks, and deletes nothing yet', (await left()) === '1' && (await list.locator('button').first().isDisabled()));
+  if (dir) await page.screenshot({ path: `${dir}/rail-bin.png` });
+  await list.locator('button', { hasText: 'Remove all 1' }).click();
+  await page.waitForTimeout(900);
+  const ask = page.locator('.dialog button', { hasText: /remove|delete|clear/i });
+  if (await ask.count()) await ask.first().click();
+  await page.waitForTimeout(500);
+  check('rail: all removed', (await page.locator('.rail .count').count()) === 0);
+  await page.setViewportSize({ width: 1300, height: 800 });
+  await page.waitForTimeout(400);
+  const fits = await page.evaluate(() => [document.querySelector('.rail').scrollHeight, document.querySelector('.rail').clientHeight]);
+  check('rail: all of it seen in a window 800 high', fits[0] <= fits[1] + 2, fits.join());
+  check('rail: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** The drawings a flow's server keeps: listed, created and changed as the server does. */
 function drawingStore() {
   const list = [];
@@ -6062,7 +6112,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

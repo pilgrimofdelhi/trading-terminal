@@ -9,6 +9,8 @@ export interface ToolGroup {
   /** Headings inside its list, before the tool named. */
   heads?: Record<string, string>;
   fixed?: boolean;
+  /** A line over its button on the rail: another sort of tool begins. */
+  gap?: true;
 }
 
 /** The tools in groups, for the rail's buttons and a phone's sheet (DrawingSheet).
@@ -16,19 +18,23 @@ export interface ToolGroup {
  *  its first tool whenever none of its own is armed, not the one last picked. */
 export const GROUPS: ToolGroup[] = [
   { name: 'Lines', kinds: ['trendline', 'trendray', 'infoline', 'extended', 'angle', 'horizontal', 'ray', 'vertical', 'cross', 'channel', 'regression', 'flat', 'disjoint'], fixed: true },
-  { name: 'Gann and Fibonacci', kinds: ['fib', 'fibext', 'fibchannel', 'fibtime', 'fibfan', 'fibcircles', 'gannbox', 'gannfan'] },
+  {
+    name: 'Fibonacci, Gann and pitchforks',
+    kinds: ['fib', 'fibext', 'fibchannel', 'fibtime', 'fibfan', 'fibcircles', 'gannbox', 'gannfan', 'pitchfork', 'schiff', 'mschiff'],
+    heads: { fib: 'Fibonacci', gannbox: 'Gann', pitchfork: 'Pitchforks' },
+  },
   { name: 'Long and short position', kinds: ['long', 'short'] },
   { name: 'Measure', kinds: ['ruler'] },
-  { name: 'Pitchforks', kinds: ['pitchfork', 'schiff', 'mschiff'] },
+  { name: 'Shapes', gap: true, kinds: ['rect', 'rotrect', 'path', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve'] },
+  { name: 'Arrows', kinds: ['arrow', 'marker', 'markup', 'markdown'] },
+  { name: 'Brushes', kinds: ['brush', 'highlighter'] },
+  { name: 'Text and notes', kinds: ['text', 'callout', 'comment', 'pricenote', 'pricelabel', 'signpost', 'pin', 'flag'] },
   {
     name: 'Patterns',
+    gap: true,
     kinds: ['xabcd', 'cypher', 'headshoulders', 'abcd', 'tripattern', 'threedrives', 'elliott5', 'elliott3', 'elliotttri', 'elliottwxy', 'elliottwxyxz', 'cyclic', 'timecycles', 'sine'],
     heads: { xabcd: 'Chart patterns', elliott5: 'Elliott waves', cyclic: 'Cycles' },
   },
-  { name: 'Brushes', kinds: ['brush', 'highlighter'] },
-  { name: 'Arrows', kinds: ['arrow', 'marker', 'markup', 'markdown'] },
-  { name: 'Shapes', kinds: ['rect', 'rotrect', 'path', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve'] },
-  { name: 'Text and notes', kinds: ['text', 'callout', 'comment', 'pricenote', 'pricelabel', 'signpost', 'pin', 'flag'] },
   { name: 'Volume', kinds: ['avwap', 'vprofile', 'avprofile'] },
   { name: 'Forecasting and ranges', kinds: ['forecast', 'barspattern', 'measure', 'pricerange', 'daterange'] },
 ];
