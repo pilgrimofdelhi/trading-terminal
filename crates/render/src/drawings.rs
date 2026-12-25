@@ -626,6 +626,10 @@ pub struct DrawingStyle {
     pub price_labels: bool,
     /// A level's name at its right end, before its price, not at its left: the trading lines'.
     pub label_right: bool,
+    /// A level drawn from the last bar on, not across the candles; its point's time is not read.
+    pub from_last: bool,
+    /// The page's own line that a drag takes hold of without its being picked first: one whose move is no trade.
+    pub grab: bool,
     pub stats: bool,
     /// A trendline's angle on screen, from a level line at its first end.
     pub angle: bool,
@@ -706,6 +710,8 @@ impl DrawingStyle {
             "middle" => self.middle = flag(),
             "priceLabels" => self.price_labels = flag(),
             "labelRight" => self.label_right = flag(),
+            "fromLast" => self.from_last = flag(),
+            "grab" => self.grab = flag(),
             "stats" => self.stats = flag(),
             "angle" => self.angle = flag(),
             "levels" => self.levels = Some(Level::parse_list(value)),
@@ -2092,7 +2098,8 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         // A level, a time, or both through one point.
         (DrawingKind::Horizontal | DrawingKind::Cross | DrawingKind::Vertical, _, _) => {
             if kind != DrawingKind::Vertical {
-                stroke(frame, (plot.x, a.1), (plot.right(), a.1), width, color, dash);
+                let from = if style.from_last { a.0 } else { plot.x };
+                stroke(frame, (from, a.1), (plot.right(), a.1), width, color, dash);
             }
             if kind != DrawingKind::Horizontal {
                 stroke(frame, (a.0, plot.y), (a.0, plot.bottom()), width, color, dash);
@@ -2851,6 +2858,7 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
     let kind = d.shape.kind;
     let (ext_left, ext_right) = style.extends(kind);
     match kind {
+        DrawingKind::Horizontal if style.from_last => d.points.first().map_or(f32::INFINITY, |a| distance_to_segment(cursor, *a, (plot.right(), a.1))),
         DrawingKind::Long | DrawingKind::Short => match d.position_box() {
             Some((left, right, _, stop, target)) => {
                 let (top, bottom) = (stop.min(target), stop.max(target));

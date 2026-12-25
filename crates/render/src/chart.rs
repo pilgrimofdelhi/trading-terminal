@@ -109,6 +109,8 @@ const CLICK_SLOP: f32 = 5.0;
 const TAP_SLOP: f32 = 12.0;
 /// Shapes at this id and under are the page's own (positions, orders, a pattern), not the reader's drawings.
 const PAGE_SHAPES: i64 = -1_000_000;
+/// What shows at least of a level drawn from the last bar on, however near that is to the axis: enough to take hold of.
+const FROM_LAST_PX: f32 = 72.0;
 /// A drawing over more than this share of its pane is moved only once picked, so the chart can still be panned.
 const GRAB_COVER: f32 = 0.35;
 /// How near an anchor handle counts as grabbing it.
@@ -5139,6 +5141,14 @@ impl Chart {
             }
             points.push((x, y));
         }
+        if shape.style.from_last && shape.kind == DrawingKind::Horizontal {
+            // From the last bar to the axis; none once that bar is scrolled off to the right.
+            let x = self.time.x(self.total_bars().checked_sub(1)? as f64) as f32;
+            if x > pane.plot.right() {
+                return None;
+            }
+            points.first_mut()?.0 = x.min(pane.plot.right() - FROM_LAST_PX).max(pane.plot.x);
+        }
         let bars = match (shape.points.first(), shape.points.get(1)) {
             (Some(a), Some(b)) => (self.drawing_logical(shape, b.time)? - self.drawing_logical(shape, a.time)?).round() as i64,
             _ => 0,
@@ -5546,6 +5556,26 @@ impl Chart {
         Some((id, hit))
     }
 
+    /// What a handle does, as its arrows say it: a box's side goes sideways, its top and foot up and down, a corner
+    /// slantwise; a position's stop and target up and down, its end sideways. Any other is `usual`.
+    fn handle_cursor(&self, id: i64, index: usize, usual: Cursor) -> Cursor {
+        let Some(placed) = self.drawings.iter().find(|d| d.id == Some(id)).and_then(|d| self.place(d, false)) else { return usual };
+        match (placed.shape.kind, index) {
+            (DrawingKind::Rect, 4 | 5) => Cursor::ColResize,
+            (DrawingKind::Rect, 6 | 7) => Cursor::NsResize,
+            (DrawingKind::Rect, _) => {
+                let at = drawings::handles(&placed);
+                match (at.get(index), at.get(index ^ 1)) {
+                    (Some(a), Some(b)) if (a.0 - b.0) * (a.1 - b.1) < 0.0 => Cursor::NeswResize,
+                    _ => Cursor::NwseResize,
+                }
+            }
+            (DrawingKind::Long | DrawingKind::Short, 1 | 2) => Cursor::NsResize,
+            (DrawingKind::Long | DrawingKind::Short, 3) => Cursor::ColResize,
+            _ => usual,
+        }
+    }
+
     /// A side or a corner of the picked note's frame under the pointer, the nearest: a short one's stand close together.
     fn grip_at(&self, x: f32, y: f32) -> Option<(i64, Grip, NoteSize)> {
         let id = self.selected.filter(|_| self.tool.is_none() && self.also.is_empty())?;
@@ -5584,13 +5614,13 @@ impl Chart {
     /// The drawing a drag from here moves without its being picked first, as in TradingView: the one
     /// under the pointer, and the handle of it there. Not for a finger, which pans past drawings
     /// and picks with a tap; not the page's own shapes (an order's or a position's lines, whose move is a
-    /// trade: `PAGE_SHAPES`), nor one covering much of its pane, past which the chart could not be panned.
+    /// trade: `PAGE_SHAPES`) but one that says so (`grab`: a stop only planned), nor one covering much of its pane, past which the chart could not be panned.
     fn grab_at(&self, x: f32, y: f32) -> Option<(i64, Option<usize>)> {
         if self.tool.is_some() || self.touch_input || self.alert_at(x, y).is_some() {
             return None;
         }
-        let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && !self.is_picked(*id))?;
-        let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
+        let id = self.drawing_at(x, y).filter(|id| !self.is_picked(*id))?;
+        let shape = self.drawings.iter().find(|d| d.id == Some(id)).filter(|d| id > PAGE_SHAPES || d.style.grab)?;
         let placed = self.place(shape, false)?;
         let handle = self.nearest_handle(&placed, x, y).filter(|_| !matches!(shape.kind, DrawingKind::Brush | DrawingKind::Text));
         if handle.is_none() {
@@ -5788,6 +5818,24 @@ impl Chart {
         Some((words, Rect { x: placed.plot.x + by, ..placed.plot }))
     }
 
+    /// The box round a drawing as it stands on the page, as much of it as its pane shows: what its toolbar and settings
+    /// open beside. None while none of it is in sight.
+    pub fn drawing_box(&self, id: i64) -> Option<Rect> {
+        let placed = self.place(self.drawings.iter().find(|d| d.id == Some(id))?, false)?;
+        let mut at = drawings::handles(&placed);
+        at.extend(drawings::note_grips(&placed).into_iter().map(|(_, p)| p));
+        if at.is_empty() {
+            at.clone_from(&placed.points);
+        }
+        let over = |pick: fn(&(f32, f32)) -> f32| at.iter().map(pick).fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        let ((left, right), (top, foot), plot) = (over(|p| p.0), over(|p| p.1), placed.plot);
+        if !(right >= plot.x && left <= plot.right() && foot >= plot.y && top <= plot.bottom()) {
+            return None;
+        }
+        let (left, right, top, foot) = (left.max(plot.x), right.min(plot.right()), top.max(plot.y), foot.min(plot.bottom()));
+        Some(Rect { x: left + self.page_x(plot.x) - plot.x, y: top, w: right - left, h: foot - top })
+    }
+
     /// The reader's own drawing under a right-click, a locked one too: its menu unlocks it.
     pub fn drawing_menu_at(&self, x: f32, y: f32) -> Option<i64> {
         if self.tool.is_some() || !matches!(self.zone(x, y), Zone::Plot(_)) {
@@ -5820,7 +5868,8 @@ impl Chart {
         }
         match self.drag {
             Drag::Press { panning: true, .. } => Cursor::Grabbing,
-            Drag::Shape { .. } | Drag::Anchor { .. } => Cursor::Move,
+            Drag::Anchor { id, index, .. } => self.handle_cursor(id, index, Cursor::Move),
+            Drag::Shape { .. } => Cursor::Move,
             Drag::Note { grip, .. } => grip_cursor(grip),
             Drag::Alert { .. } => Cursor::NsResize,
             Drag::Held => Cursor::Crosshair,
@@ -5834,7 +5883,7 @@ impl Chart {
                 Zone::PriceAxis(_) => Cursor::NsResize,
                 Zone::TimeAxis => Cursor::ColResize,
                 Zone::Plot(_) if let Some((_, grip, _)) = self.grip_at(x, y) => grip_cursor(grip),
-                Zone::Plot(_) if self.handle_at(x, y).is_some() => Cursor::Pointer,
+                Zone::Plot(_) if let Some((id, index)) = self.handle_at(x, y) => self.handle_cursor(id, index, Cursor::Pointer),
                 Zone::Plot(0) if let Some((id, _)) = self.alert_at(x, y) => {
                     if self.selected_alert == Some(id) {
                         Cursor::NsResize
@@ -5842,7 +5891,7 @@ impl Chart {
                         Cursor::Pointer
                     }
                 }
-                Zone::Plot(_) if let Some((_, handle)) = self.grab_at(x, y) => if handle.is_some() { Cursor::Pointer } else { Cursor::Move },
+                Zone::Plot(_) if let Some((id, handle)) = self.grab_at(x, y) => handle.map_or(Cursor::Move, |i| self.handle_cursor(id, i, Cursor::Pointer)),
                 Zone::Plot(_) => match self.drawing_at(x, y) {
                     Some(id) if self.is_picked(id) => Cursor::Move,
                     Some(_) => Cursor::Pointer,
@@ -8746,6 +8795,80 @@ mod tests {
         let frame = c.render(1_800_000_000_000).clone();
         let t = frame.texts.iter().find(|t| t.text.starts_with("Long 0.01")).expect("the line's label");
         assert!(t.align == Align::Right && t.text.ends_with(&format_price(price, Some(c.precision()))), "named and priced as one, at the right: {:?}", t.text);
+    }
+
+    #[test]
+    fn a_level_from_the_last_bar_keeps_off_the_candles_and_is_dragged_unpicked_only_if_it_says_so() {
+        let mut c = chart();
+        let price = c.panes[0].scale.price(180.0);
+        let of = |c: &Chart, grab: bool| {
+            let mut line = DrawingShape::new(Some(-6_000_000), DrawingKind::Horizontal, vec![Anchor { time: c.times[10], price }]);
+            line.style = DrawingStyle::from_pairs([("fromLast", "1"), ("color", "#010203"), ("grab", if grab { "1" } else { "0" })]);
+            line
+        };
+        c.set_drawings(vec![of(&c, false)]);
+        c.render(1_800_000_000_000);
+        let (last, right) = (c.time.x((c.total_bars() - 1) as f64) as f32, c.panes[0].plot.right());
+        let from = last.min(right - FROM_LAST_PX);
+        assert_eq!(c.place(&c.drawings[0], false).unwrap().points[0], (from, 180.0));
+        assert!(c.drawing_at(from - 60.0, 180.0).is_none() && c.drawing_at(from + 30.0, 180.0).is_some(), "only where it is drawn");
+        // One whose move is a trade is picked first.
+        assert_eq!(c.grab_at(from + 30.0, 180.0), None);
+        c.set_drawings(vec![of(&c, true)]);
+        c.take_events();
+        c.pointer_down(from + 30.0, 180.0, 0);
+        c.pointer_move(from + 30.0, 195.0);
+        c.pointer_move(from + 30.0, 210.0);
+        c.pointer_up(from + 30.0, 210.0);
+        let want = c.panes[0].scale.price(210.0);
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingChanged { id: -6_000_000, points, .. } if (points[0].price - want).abs() < 1e-6)), "dragged at once, to where it was let go");
+        // Taken by its very start too, where its handle is.
+        c.set_selected(None);
+        c.set_drawings(vec![of(&c, true)]);
+        assert!(c.grab_at(from + 1.0, 180.0).is_some());
+        // The last bar off to the right: no line over older ones.
+        c.time.pan(5_000.0);
+        assert!(c.place(&c.drawings[0], false).is_none());
+    }
+
+    #[test]
+    fn a_boxs_handles_show_the_way_they_go() {
+        let mut c = chart();
+        let at = |c: &Chart, bar: usize, y: f32| Anchor { time: c.times[bar], price: c.panes[0].scale.price(f64::from(y)) };
+        // Drawn up from its lower left corner.
+        let (a, b) = (at(&c, 470, 320.0), at(&c, 490, 200.0));
+        c.set_drawings(vec![DrawingShape::new(Some(4), DrawingKind::Rect, vec![a, b])]);
+        c.render(1_800_000_000_000);
+        let spots = drawings::handles(&c.place(&c.drawings[0], false).unwrap());
+        for picked in [None, Some(4)] {
+            c.set_selected(picked);
+            let seen: Vec<Cursor> = spots.iter().map(|p| c.cursor_for(p.0, p.1)).collect();
+            assert_eq!(seen, [Cursor::NeswResize, Cursor::NeswResize, Cursor::NwseResize, Cursor::NwseResize, Cursor::ColResize, Cursor::ColResize, Cursor::NsResize, Cursor::NsResize]);
+        }
+        // The same while it is dragged; its middle still moves the whole.
+        let (x, y) = spots[5];
+        c.pointer_down(x, y, 0);
+        c.pointer_move(x + 20.0, y + 4.0);
+        assert_eq!(c.cursor_for(x + 20.0, y + 4.0), Cursor::ColResize);
+        c.pointer_up(x + 20.0, y + 4.0);
+    }
+
+    #[test]
+    fn a_drawings_box_is_what_shows_of_it() {
+        let mut c = chart();
+        let at = |c: &Chart, bar: usize, y: f32| Anchor { time: c.times[bar], price: c.panes[0].scale.price(f64::from(y)) };
+        let (a, b) = (at(&c, 470, 300.0), at(&c, 490, 200.0));
+        let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![a]);
+        note.label = Some("Breaking out".into());
+        c.set_drawings(vec![DrawingShape::new(Some(4), DrawingKind::Trendline, vec![a, b]), note]);
+        c.render(1_800_000_000_000);
+        let line = c.drawing_box(4).unwrap();
+        assert!((line.y - 200.0).abs() < 1.0 && (line.h - 100.0).abs() < 1.0 && line.w > 10.0, "{line:?}");
+        let words = c.drawing_box(5).unwrap();
+        assert!(words.w > 40.0 && words.h > 8.0 && words.bottom() <= 312.0, "round its words: {words:?}");
+        assert!(c.drawing_box(9).is_none());
+        c.time.pan(-50_000.0);
+        assert!(c.drawing_box(4).is_none() && c.drawing_box(5).is_none(), "scrolled away");
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { setPicturing } from '../app/ui';
 import { call } from '../engine/client';
 import { errorText } from './api';
 import { heatShots } from './heat-shots';
+import { canWrite, finished, type FrameJob, frameHint, keep, openFrame } from './frame-out';
 import { tl, tlf } from './i18n';
 import { dismiss, notice, toast } from './toasts';
 import { shotScale, workspaceBand } from './workspace-band';
@@ -20,7 +21,20 @@ import { shotScale, workspaceBand } from './workspace-band';
  */
 export async function shootWorkspace(): Promise<void> {
   const making = notice({ tone: 'info', title: tl('Making the picture…') }, 60_000);
-  await saved(drawWorkspace(), making);
+  await saved(taken(), making);
+}
+
+const OF = { kind: 'workspace', symbol: '', detail: '' } as const;
+
+/** The workspace's picture, in the frame kept where one is on; `again` opens the Frame window with the same picture. */
+function taken(): { shot: Promise<Shot>; again(): void } {
+  const job: FrameJob = { of: OF, picture: drawWorkspace(), name: fileName() };
+  return { shot: job.picture.then((c) => finished(c, OF)), again: () => openFrame(job) };
+}
+
+/** The Frame window at once, the picture in it when it is made. */
+export function frameWorkspace(): void {
+  openFrame({ of: OF, picture: drawWorkspace(), name: fileName() });
 }
 
 /**
@@ -29,25 +43,25 @@ export async function shootWorkspace(): Promise<void> {
  * (lib/capture does the same). Refused, the file is saved instead.
  */
 export async function copyWorkspace(): Promise<void> {
-  if (typeof ClipboardItem !== 'function' || typeof navigator.clipboard?.write !== 'function') return shootWorkspace();
+  if (!canWrite()) return shootWorkspace();
   const making = notice({ tone: 'info', title: tl('Making the picture…') }, 60_000);
-  const shot = drawWorkspace();
+  const got = taken();
   try {
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': shot.then((s) => s.blob) })]);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': got.shot.then((s) => s.blob) })]);
   } catch {
-    return saved(shot, making);
+    return saved(got, making);
   }
   dismiss(making);
-  const { width, height } = await shot;
-  toast({ tone: 'info', title: tl('Workspace picture copied'), body: tlf('{0} × {1} pixels: paste it anywhere', width, height) }, 5_000);
+  const { width, height } = await got.shot;
+  toast({ tone: 'info', title: tl('Workspace picture copied'), body: `${tlf('{0} × {1} pixels: paste it anywhere', width, height)}. ${tl(frameHint())}`, action: got.again }, 8_000);
 }
 
 /** The picture saved as a file and said so, or why there is none. */
-async function saved(shot: Promise<Shot>, making: number): Promise<void> {
+async function saved({ shot, again }: ReturnType<typeof taken>, making: number): Promise<void> {
   try {
     const { blob, width, height } = await shot;
-    save(blob);
-    toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', width, height) }, 5_000);
+    keep(blob, fileName());
+    toast({ tone: 'info', title: tl('Workspace picture saved'), body: `${tlf('{0} × {1} pixels', width, height)}. ${tl(frameHint())}`, action: again }, 8_000);
   } catch (e) {
     console.error('workspace picture failed', e);
     toast({
@@ -68,7 +82,7 @@ interface Shot {
 }
 
 /** The workspace drawn again larger, with its size in pixels. */
-async function drawWorkspace(): Promise<Shot> {
+async function drawWorkspace(): Promise<HTMLCanvasElement> {
   const root = document.querySelector<HTMLElement>('.shell > main') ?? document.querySelector<HTMLElement>('main');
   if (!root) throw new Error(tl('no workspace on this page'));
   const r = root.getBoundingClientRect();
@@ -94,7 +108,7 @@ async function drawWorkspace(): Promise<Shot> {
   for (const [slot, p] of charts) pictures.set(slot, await p);
 
   const { domToCanvas } = await import('modern-screenshot');
-  const canvas = await domToCanvas(root, {
+  return await domToCanvas(root, {
     scale,
     backgroundColor: backgroundOf(root),
     // What a worker draws cannot be read: those canvases are left out and their pictures put in.
@@ -118,9 +132,6 @@ async function drawWorkspace(): Promise<Shot> {
       }));
     },
   });
-  const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
-  if (!blob) throw new Error(tl('the picture could not be made'));
-  return { blob, width: canvas.width, height: canvas.height };
 }
 
 /** The first colour behind `el`, so the picture has no see-through corners. */
@@ -147,14 +158,10 @@ async function dataUrl(picture: ImageBitmap): Promise<string> {
   });
 }
 
-function save(blob: Blob): void {
-  const a = document.createElement('a');
+function fileName(): string {
   const at = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
-  a.href = URL.createObjectURL(blob);
-  a.download = `stonky-workspace-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.png`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  return `stonky-workspace-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.png`;
 }
 
 /**
@@ -175,6 +182,8 @@ async function captureTab(): Promise<void> {
   try {
     // Markup's toolbar and handles out of the way (markup.css).
     document.documentElement.toggleAttribute('data-shooting', true);
+    // The charts' own lines that are not for pictures too: drawn without them for as long as it takes.
+    setPicturing(true);
     const video = document.createElement('video');
     video.srcObject = stream;
     video.muted = true;
@@ -190,12 +199,12 @@ async function captureTab(): Promise<void> {
     canvas.width = w;
     canvas.height = Math.max(1, y1 - y0);
     canvas.getContext('2d')!.drawImage(video, 0, y0, w, canvas.height, 0, 0, w, canvas.height);
-    const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
-    if (!blob) throw new Error(tl('the picture could not be made'));
-    save(blob);
-    toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', canvas.width, canvas.height) }, 5_000);
+    const { blob, width, height } = await finished(canvas, OF);
+    keep(blob, fileName());
+    toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', width, height) }, 5_000);
   } finally {
     document.documentElement.removeAttribute('data-shooting');
+    setPicturing(false);
     for (const t of stream.getTracks()) t.stop();
   }
 }

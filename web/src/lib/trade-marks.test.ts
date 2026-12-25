@@ -50,8 +50,9 @@ Deno.test('real and paper have their own switches, under the one for all', () =>
 
 Deno.test('neither price nor quantity unless asked; colours the theme’s until chosen', () => {
   const style = (look: Record<string, string>) => marksSent([], 'index:AAA_NS', isins, look, null).style;
-  assertEquals(style({}), [0, 0, 0, 0, 0]);
-  assertEquals(style({ [TRADES.style]: 'arrow', [TRADES.price]: '1', [TRADES.qty]: '1', [TRADES.buy]: '#0000ff', [TRADES.sell]: 'red' }), [1, 1, 1, 0xffff, 0]);
+  assertEquals(style({}), [0, 0, 0, 0, 0, 0]);
+  assertEquals(style({ [TRADES.style]: 'arrow', [TRADES.price]: '1', [TRADES.qty]: '1', [TRADES.buy]: '#0000ff', [TRADES.sell]: 'red' }), [1, 1, 1, 0xffff, 0, 0]);
+  assertEquals(style({ [TRADES.amount]: '1' })[5], 1);
 });
 
 Deno.test('a replay shows only what had been done by then', () => {

@@ -412,6 +412,9 @@ const SCENES = [
   // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
   // The swing plans' results, every table unfolded; and the form of a mode with settings (the first has none).
   ['edgelab-plans-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }, unfold],
+  ['edgelab-my-exit-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-101500-a7b8c9' }, unfold],
+  ['edgelab-tracking-open', '.tk .el-chart', { type: 'edgelab', tab: 'tracking' }, unfold],
+  ['edgelab-my-entry-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }, unfold],
   ['edgelab-universe', '.el-run', { type: 'edgelab', tab: 'run' }, click('.el-modes button:nth-child(2)', 600)],
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
   ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
@@ -490,6 +493,9 @@ const SCENES = [
     await page.locator('.mypos-box input').first().fill('10');
     await page.waitForTimeout(400);
   }],
+  // The Frame window with a frame on and its words, and with none (the rest greyed).
+  ['frame-window', '.fr-dialog', { type: 'chart', _prefs: { frame: JSON.stringify({ on: true, bg: 'aurora', title: true, name: true, bar: true }) } }, click('.chartcol [data-tip^="Frame a picture of this chart"]', 2500)],
+  ['frame-none', '.fr-dialog', { type: 'chart' }, click('.chartcol [data-tip^="Frame a picture of this chart"]', 2500)],
   // The colour picker (components/ColorPopover) over a chart's settings: the palette, My colours with a colour
   // being added, the colour in use outlined; then an indicator's line colour, which keeps an opacity.
   ['colour-picker', '.cpop', { type: 'chart', _doc: { colours: SAVED_COLOURS } }, async (page) => {
@@ -632,12 +638,12 @@ function install(chartBg) {
     }
     return rgba(chartBg);
   };
-  /** The colour behind a point of `el`: its own and its ancestors' backgrounds, the chart's where a canvas is between. */
-  const backdrop = (el, x, y) => {
+  /** The colour behind a point of `el`: its own and its ancestors' backgrounds, the chart's where a canvas is between (but none within `not`: a tile's own picture is not what its focus ring stands on). */
+  const backdrop = (el, x, y, not) => {
     const layers = [];
     let canvasBase = false;
     const stack = document.elementsFromPoint(x, y);
-    const canvas = stack.find((e) => e.tagName === 'CANVAS' && !e.contains(el));
+    const canvas = stack.find((e) => e.tagName === 'CANVAS' && !e.contains(el) && !not?.contains(e));
     for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
       const cs = getComputedStyle(e);
       if (canvas && e.contains(canvas) && e !== el) {
@@ -835,7 +841,7 @@ function install(chartBg) {
     const now = Object.fromEntries(FOCUS_PROPS.map((p) => [p, cs[p]]));
     const changed = FOCUS_PROPS.filter((p) => was[p] !== now[p]);
     const fill = backdrop(el, cx, cy);
-    const around = el.parentElement ? backdrop(el.parentElement, cx, cy) : page();
+    const around = el.parentElement ? backdrop(el.parentElement, cx, cy, el) : page();
     const scores = [];
     if (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) {
       // Inside the box (offset below 0): against the box's own colour; outside, against what is around it.

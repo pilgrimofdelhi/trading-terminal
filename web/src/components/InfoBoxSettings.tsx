@@ -6,7 +6,7 @@
  */
 import { For, onMount, Show, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { defaultInfoPrefs, isShown, type InfoPrefs } from '../lib/info-fields';
+import { defaultInfoPrefs, INFO_PLACES, isShown, type InfoPlace, type InfoPrefs } from '../lib/info-fields';
 import { allOff, FIELDS, HEAD, isDefault, moveField, rowOrder, setShown, settingsOrder, showAll } from '../lib/info-field-edits';
 import { floatWindow } from '../lib/float-window';
 import { tl, tlf } from '../lib/i18n';
@@ -19,7 +19,7 @@ const WIDTH = 330;
 
 export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose(): void }) {
   const prefs = (): InfoPrefs => doc.infoBox ?? defaultInfoPrefs();
-  const opened = untrack((): InfoPrefs => ({ hidden: [...prefs().hidden], order: [...prefs().order] }));
+  const opened = untrack((): InfoPrefs => ({ hidden: [...prefs().hidden], order: [...prefs().order], at: prefs().at }));
   const start = untrack(() => {
     const r = props.anchor.getBoundingClientRect();
     // Beside the box, not over it: each change shows in it at once.
@@ -62,6 +62,13 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
           </button>
         </header>
         <div class="dbody">
+          <label class="dplot info-at" data-tip="Where on the price pane it stands, on every chart">
+            <span class="dplot-name">{tl('Position')}</span>
+            <span class="spacer" />
+            <select class="box" aria-label={tl('Position')} onChange={(e) => setInfoBox({ ...prefs(), at: e.currentTarget.value === 'tr' ? undefined : (e.currentTarget.value as InfoPlace) })}>
+              <For each={INFO_PLACES}>{(p) => <option value={p.value} selected={(prefs().at ?? 'tr') === p.value}>{tl(p.label)}</option>}</For>
+            </select>
+          </label>
           <p class="dnote">{tl('The fields every chart’s info box shows. A field with nothing known for a stock is left out anyway.')}</p>
           <For each={settingsOrder(prefs())}>
             {(key) => {
@@ -98,7 +105,7 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
           <button class="dbtn" disabled={!prefs().hidden.length} data-tip="Every field on, in the order set here" onClick={() => setInfoBox(showAll(prefs()))}>
             {tl('Show all')}
           </button>
-          <button class="dbtn" disabled={isDefault(prefs())} data-tip="Every field on, in the box’s own order" onClick={() => setInfoBox(defaultInfoPrefs())}>
+          <button class="dbtn" disabled={isDefault(prefs())} data-tip="Every field on, in the box’s own order" onClick={() => setInfoBox({ ...defaultInfoPrefs(), at: prefs().at })}>
             {tl('Reset to default')}
           </button>
           {/* Together, on the right: on a narrow screen they wrap as a pair. */}

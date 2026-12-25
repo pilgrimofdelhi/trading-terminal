@@ -1,7 +1,7 @@
-/** The strip over the chart while a drawing is selected: its colour and width
+/** The strip beside a drawing while it is selected: its colour and width
  *  at hand, its saved styles, its lock, its settings, and delete. A locked one
  *  keeps only the lock and delete: it is not moved or edited until unlocked. */
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { useDismiss } from '../lib/dismiss';
 import { StyleMenu } from './StyleMenu';
 import type { Drawing } from '../lib/api';
@@ -11,13 +11,34 @@ import { Icon } from '../lib/icons';
 import { ColorField } from './ColorField';
 import { tl } from '../lib/i18n';
 
-export function DrawingToolbar(props: { drawing: Drawing; onRestyle(patch: Style): void; onSettings(): void; onDelete(): void }) {
+/** Clear of the drawing, and of the chart's edges. */
+const GAP = 12;
+const EDGE = 6;
+
+export function DrawingToolbar(props: { drawing: Drawing; near: number[]; onRestyle(patch: Style): void; onType(): void; onSettings(): void; onDelete(): void }) {
   const d = () => props.drawing;
   const locked = () => d().style.locked === true;
   const [styles, setStyles] = createSignal(false);
   useDismiss(styles, () => setStyles(false));
+  let strip!: HTMLDivElement;
+  const [size, setSize] = createSignal([0, 0]);
+  onMount(() => {
+    const seen = new ResizeObserver(() => setSize([strip.offsetWidth, strip.offsetHeight]));
+    seen.observe(strip);
+    onCleanup(() => seen.disconnect());
+  });
+  /** Over the drawing, or under it where there is no room; at the chart's top for one out of sight or as wide as the chart. */
+  const at = () => {
+    const [x, y, w, h] = props.near;
+    const [sw = 0, sh = 0] = size();
+    const { clientWidth: cw = 0, clientHeight: ch = 0 } = strip?.offsetParent ?? {};
+    if (x === undefined || !sw || !cw || w! > cw * 0.7) return undefined;
+    const over = y! - sh - GAP;
+    const top = over >= EDGE ? over : Math.min(y! + h! + GAP, ch - sh - 30);
+    return { left: `${Math.max(EDGE, Math.min(x + w! / 2 - sw / 2, cw - sw - EDGE))}px`, top: `${top}px`, transform: 'none' };
+  };
   return (
-    <div class="dtoolbar" onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
+    <div class="dtoolbar" ref={strip} style={at()} onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
       <span class="name">{tl(KIND_NAMES[String(d().style.tool)] ?? KIND_NAMES[d().kind] ?? d().kind)}</span>
       <Show when={!locked() && !['long', 'short', 'text', 'measure'].includes(d().kind)}>
         <ColorField value={String(d().style.color ?? defaultStyle(d().kind).color ?? '#2962ff')} onChange={(v) => props.onRestyle({ color: v })} title={tl('Line colour')} />
@@ -48,7 +69,12 @@ export function DrawingToolbar(props: { drawing: Drawing; onRestyle(patch: Style
           <Icon name={locked() ? 'lock' : 'unlock'} size={13} />
         </button>
       </Show>
-      <button data-tip={NOTE_KINDS.has(d().kind) ? 'Settings (double-click the drawing to type in it)' : 'Settings (double-click the drawing)'} disabled={d().id < 0 || locked()} onClick={() => props.onSettings()}>
+      <Show when={NOTE_KINDS.has(d().kind)}>
+        <button data-tip="Type in it on the chart (Enter)" disabled={d().id < 0 || locked()} onClick={() => props.onType()}>
+          <Icon name="pencil" size={13} />
+        </button>
+      </Show>
+      <button data-tip="Settings (double-click the drawing)" disabled={d().id < 0 || locked()} onClick={() => props.onSettings()}>
         <Icon name="settings" size={13} />
       </button>
       <button class="del" data-tip="Delete (Delete)" onClick={() => props.onDelete()}>

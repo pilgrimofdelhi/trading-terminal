@@ -6,44 +6,13 @@
 import { createSignal, For, type JSX, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { BUILDS } from '../lib/swing-plans';
-import { ACCOUNTS, answers, ENTRIES, type EntryId, type EntryRow, EXITS, type ExitId, FALLS, type Figures, type Gap, headline, INDICES, notes, points, type Step, type Sum, suggestions, type SwingPlans as Answer, type Traded, WORDS } from '../lib/swing-plans';
+import { ACCOUNTS, answers, CHECKED, ENTRIES, type EntryId, type EntryRow, EXITS, type ExitId, FALLS, type Figures, headline, INDICES, notes, points, type Step, type Sum, suggestions, type SwingPlans as Answer, type Traded } from '../lib/swing-plans';
 import { plansFileName, plansText } from '../lib/swing-plans-export';
 import type { PlanId } from '../lib/exit-trends';
 import { tl, tlf } from '../lib/i18n';
 import { signedPct } from '../lib/trade-analytics';
 import { say } from './exit-test-bits';
-
-const whole = (v: number | null | undefined) => (v === null || v === undefined ? '–' : `${Math.round(v)}%`);
-const one = (v: number | null | undefined) => (v === null || v === undefined ? '–' : `${v.toFixed(1)}%`);
-const tone = (v: number | null | undefined) => (v === null || v === undefined || Math.abs(v) < 0.05 ? '' : v > 0 ? 'pos' : 'neg');
-
-function Th(props: { tip: string; children: JSX.Element }) {
-  return (
-    <th scope="col" data-tip={props.tip}>
-      {props.children}
-    </th>
-  );
-}
-function Fold(props: { title: string; open?: boolean; children: JSX.Element }) {
-  return (
-    <details class="el-box el-fold" open={props.open}>
-      <summary>{tl(props.title)}</summary>
-      {props.children}
-    </details>
-  );
-}
-/** A difference and whether it is clear. */
-function Against(props: { g: Gap | null | undefined; words?: typeof WORDS; good?: 'up' | 'down' }) {
-  const good = () => props.good ?? 'up';
-  return (
-    <td
-      class={props.g?.verdict === 'up' || props.g?.verdict === 'down' ? (props.g.verdict === good() ? 'pos' : 'neg') : ''}
-      data-tip={props.g?.ci90 ? tlf('In keeping with anything from {0} to {1} points (90 times in 100)', points(props.g.ci90[0]), points(props.g.ci90[1])) : undefined}
-    >
-      {props.g ? `${props.g.verdict === 'few' && !props.g.ci90 ? '' : `${points(props.g.gap)} · `}${tl((props.words ?? WORDS)[props.g.verdict])}` : '–'}
-    </td>
-  );
-}
+import { Against, Fold, one, saveText, Th, tone, whole } from './swing-bits';
 
 const EntryTable = (props: { rows: EntryRow[]; judged: boolean }) => {
   const [span, setSpan] = createSignal(1);
@@ -151,12 +120,7 @@ export function SwingPlans(props: { p: Answer }) {
   const [part, setPart] = createSignal<'later' | 'whole'>('later');
   const [saved, setSaved] = createSignal(false);
   const save = () => {
-    const url = URL.createObjectURL(new Blob([plansText(p(), new Date(Date.now() + 19_800_000).toISOString().slice(0, 16).replace('T', ' '), import.meta.env.VERSION ?? '')], { type: 'text/markdown;charset=utf-8' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = plansFileName(p());
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    saveText(plansFileName(p()), (made, version) => plansText(p(), made, version));
     setSaved(true);
   };
   const lines = (): { name: string; about: string; f: Figures; t: Traded | null }[] => [
@@ -323,11 +287,11 @@ export function SwingPlans(props: { p: Answer }) {
                 <tbody>
                   <tr>
                     <th scope="row">{tl('After, against NIFTY 50, a year in the market')}</th>
-                    <Against g={c().nifty} />
+                    <Against g={c().nifty} words={CHECKED} />
                   </tr>
                   <tr>
                     <th scope="row">{tl('After, against random stocks')}</th>
-                    <Against g={c().random} />
+                    <Against g={c().random} words={CHECKED} />
                   </tr>
                 </tbody>
               </table>

@@ -157,6 +157,8 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .show-bar:hover { color: var(--primary); }
 @media (hover: none) { .show-bar { opacity: .7; pointer-events: auto; } .show-bar span { display: none; } }
 :root[data-shooting] .show-bar { display: none; }
+/* What is not for pictures (a position held, Markup's handles), while the tab itself is captured. */
+:root[data-shooting] [data-noshot] { visibility: hidden; }
 /* Stonky's letters (a white cut-out) in the theme's text colour, so they read on any theme. */
 .brand-logo, .chart-logo { display: block; background: var(--text); -webkit-mask: url(/stonky-logo.png) center / contain no-repeat; mask: url(/stonky-logo.png) center / contain no-repeat; }
 .brand-logo { width: 62px; height: 20px; }
@@ -559,6 +561,12 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .cs-finds { margin: 0; padding: 0; list-style: none; }
 .cs-finds button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 7px 8px; color: var(--text); text-align: left; }
 .cs-finds button:is(:hover, :focus-visible) { background: var(--surface-3); }
+/* What "Apply to all charts" gives, over the footer. */
+.cs-apply { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--surface-2); }
+.cs-apply .set-inline { flex-wrap: wrap; }
+.cs-apply select { max-width: 100%; }
+.cs-apply .dnote { margin: 0; }
+.cs-apply-go { display: flex; justify-content: flex-end; gap: 8px; }
 .cs-scope { flex: 1 1 130px; color: var(--muted); font-size: .6875rem; }
 /* Chart settings → My trades: the tradebooks kept, a chip a year, a line a file read. */
 .trs { display: flex; flex-direction: column; gap: 4px; border-radius: 4px; }
@@ -859,40 +867,54 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .replay-bar .tb:disabled { opacity: 0.4; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .replay-bar .label, .replay-bar .when { display: none; } }
 .chartwrap { display: flex; flex: 1; min-height: 0; min-width: 0; }
-.rail { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 0 0 38px; padding: 4px 0; scrollbar-width: none; border-right: 1px solid var(--border); background: var(--surface-2); overflow-y: auto; overflow-x: hidden; }
-.rail button { display: flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; color: var(--muted); }
-.rail button svg { width: 18px; height: 18px; }
-.rail button:hover:not(:disabled) { color: var(--primary); background: var(--surface-3); }
+.rail { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 0 0 48px; padding: 6px 0; scrollbar-width: none; border-right: 1px solid var(--border); background: var(--surface); overflow-y: auto; overflow-x: hidden; }
+.rail button { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; border-radius: 8px; color: var(--muted); transition: background .12s, color .12s; }
+.rail button svg { width: 20px; height: 20px; stroke-width: 1.6; }
+.rail button:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
+.rail button:disabled { opacity: .4; }
+/* The tool in hand, plain to see; what is only switched on, softer. */
 .rail button.on { background: var(--primary); color: var(--bg); }
-.rail button.del:hover:not(:disabled) { color: var(--bear); }
-.rail hr { width: 18px; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.rail button.on:hover:not(:disabled) { background: var(--primary); color: var(--bg); }
+.rail button.soft.on, .rail button.soft.on:hover:not(:disabled) { background: color-mix(in oklab, var(--primary) 16%, transparent); color: var(--primary-ink); }
+.rail button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.rail button.del:hover:not(:disabled) { color: var(--bear); background: color-mix(in oklab, var(--bear) 12%, transparent); }
+.rail hr { flex: none; width: 24px; margin: 5px 0; border: 0; border-top: 1px solid var(--border); }
+/* A low window: the same tools closer together, before they have to scroll. */
+@media (max-height: 860px) { .rail { gap: 1px; padding: 3px 0; } .rail button { height: 30px; } .rail hr { margin: 3px 0; } }
 /* The one rail several charts share, at the workspace's left edge. */
-.workspace > .rail { border: 1px solid var(--border); margin-right: 3px; }
-.rail .count { font-size: .6875rem; color: var(--dim); }
-/* A group of tools: its button, and on its corner a mark that opens the group's list. */
-.rail .rgroup { position: relative; flex: none; }
-.rail .rgroup .rmore { position: absolute; right: -3px; bottom: -1px; width: 10px; height: 10px; padding: 0; background: none; }
-.rail .rgroup .rmore::after { content: ''; position: absolute; right: 3px; bottom: 3px; border-style: solid; border-width: 0 0 4px 4px; border-color: transparent transparent var(--dim) transparent; }
-.rail .rgroup .rmore:hover::after, .rail .rgroup .rmore.open::after { border-bottom-color: var(--primary); }
-.rail .rgroup .rmore:hover { background: none; }
-.menu.rflyout { position: fixed; z-index: 60; min-width: 220px; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); padding: 4px 0; overflow-y: auto; }
-.rflyout .cap { padding: 6px 12px 4px; color: var(--dim); font-size: .625rem; letter-spacing: 0.14em; text-transform: uppercase; }
-.rflyout button { justify-content: flex-start; gap: 10px; padding: 6px 12px; font-size: .75rem; }
+.workspace > .rail { border: 1px solid var(--border); border-radius: 10px; margin-right: 3px; }
+/* How many drawings, on the object tree's button. */
+.rail .count { position: absolute; top: -1px; right: -3px; min-width: 14px; padding: 0 3px; border-radius: 7px; background: var(--surface-3); color: var(--text); font-size: .5625rem; line-height: 14px; text-align: center; }
+/* A group of tools: its button, and at its right edge, as tall as it, an arrow that opens the group's list. */
+.rail .rgroup { position: relative; display: flex; flex: none; justify-content: center; width: 100%; }
+.rail .rgroup .rmore { position: absolute; top: 3px; right: 0; bottom: 3px; width: 8px; height: auto; border-radius: 4px 0 0 4px; }
+.rail .rgroup .rmore::after { content: ''; width: 4px; height: 4px; margin-left: -2px; border: solid var(--dim); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); transition: border-color .12s; }
+.rail .rgroup:hover .rmore::after, .rail .rgroup .rmore.open::after { border-color: var(--text); }
+.menu.rflyout { position: fixed; z-index: 60; min-width: 250px; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); padding: 6px; overflow-y: auto; border-radius: 12px; animation: rfly .12s ease-out; }
+@keyframes rfly { from { opacity: 0; transform: translateX(-4px); } }
+@media (prefers-reduced-motion: reduce) { .menu.rflyout { animation: none; } .rail button, .rail .rgroup .rmore::after { transition: none; } }
+.rflyout .cap { padding: 8px 10px 6px; color: var(--muted); font-size: .625rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+.rflyout button { justify-content: flex-start; gap: 12px; width: 100%; height: auto; min-height: 34px; padding: 0 10px; border-radius: 8px; font-size: .75rem; }
+.rflyout button svg { color: var(--muted); }
+.rflyout button.cur, .rflyout button:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
+.rflyout button:is(.cur, :hover) svg { color: var(--primary-ink); }
+.rflyout button.del:hover, .rflyout button.del:hover svg { color: var(--bear); }
+.rflyout button:disabled { opacity: .45; }
 .rflyout button svg { flex: none; width: 18px; height: 18px; }
 .rflyout button .grow { flex: 1; }
-.rflyout kbd { color: var(--dim); font-size: .625rem; }
+.rflyout kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font-size: .625rem; }
 .rflyout .rrow { display: flex; align-items: center; }
 .rflyout .rrow > button:first-child { flex: 1; width: auto; min-width: 0; }
-.rflyout .rrow .rstar { flex: none; width: 30px; justify-content: center; padding: 6px 0; color: var(--dim); }
-.rflyout .rrow .rstar.on, .rflyout .rrow .rstar.on:hover { color: var(--warn); background: none; }
+.rflyout .rrow .rstar { flex: none; width: 30px; justify-content: center; padding: 0; }
+.rflyout .rrow .rstar svg { width: 14px; height: 14px; }
+.rflyout .rrow .rstar.on, .rflyout .rrow .rstar:is(.on, :hover) svg { color: var(--warn); background: none; }
 .rflyout .rrow .rstar:hover { background: none; color: var(--warn); }
-.rflyout .rfavs { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 7px 12px 5px; border-top: 1px solid var(--border); color: var(--muted); font-size: .6875rem; }
 /* The starred tools over the chart (FavBar), on a wide screen only. */
-.favbar { position: fixed; z-index: 30; display: flex; align-items: center; gap: 1px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 20px var(--shade, #0008); }
+.favbar { position: fixed; z-index: 30; display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 20px var(--shade, #0008); }
 .favbar .grip { width: 10px; height: 26px; margin: 0 2px; cursor: grab; touch-action: none; background: radial-gradient(circle, var(--dim) 1px, transparent 1.5px) 0 0 / 5px 5px; }
 .favbar .grip:active { cursor: grabbing; }
-.favbar button { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 4px; color: var(--muted); }
-.favbar button:hover { color: var(--primary); background: var(--surface-3); }
+.favbar button { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 7px; color: var(--muted); }
+.favbar button:hover { color: var(--text); background: var(--surface-3); }
 .favbar button.on { background: var(--primary); color: var(--bg); }
 .favbar .fx { width: 20px; color: var(--dim); }
 .canvasbox { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -1550,10 +1572,6 @@ table.venues tr.off td { color: var(--dim); }
   .toolbar .tb, .toolbar .symbol { min-height: 28px; }
   .burger { min-width: 30px; color: var(--text); }
   .toolbar .brand { align-self: stretch; margin: 0 6px 0 2px; }
-  /* Drawing tools under a fingertip rather than a pointer. */
-  .rail { flex: 0 0 40px; }
-  .rail button { width: 34px; height: 34px; }
-  .rail button svg { width: 20px; height: 20px; }
   /* The bottom bar is the phone's: the market, its timeframe and the drawing
      tools under the thumb (the rail and the zoom ranges have no room here), and
      the panel's name in the status bar under it only repeats it. */
@@ -1774,6 +1792,7 @@ table.venues tr.off td { color: var(--dim); }
 .dpick select option { color: var(--text); background: var(--surface); }
 /* The info box's fields (components/InfoBoxSettings): a box each, the rows moved with the arrows. */
 .info-settings .dplot { min-height: 26px; }
+.info-settings .info-at { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .info-settings .dplot .dim { margin-left: 4px; font-size: .6875rem; }
 .info-settings .dplot .iconbtn { min-width: 26px; min-height: 24px; color: var(--muted); }
 .info-settings .dplot .iconbtn.up svg { transform: rotate(180deg); }
@@ -1874,9 +1893,9 @@ table.venues tr.off td { color: var(--dim); }
 @media (max-width: 420px) { .ind-settings { --dc: 146px; } }
 
 /* The drawing magnet: lit when on, and marked when strong. */
-.rail button.magnet.on { background: color-mix(in oklab, var(--primary) 22%, transparent); color: var(--primary-ink); }
-.rail button.magnet.strong { background: var(--primary); color: var(--bg); }
-.rail button.favs.on { background: none; color: var(--warn); }
+.rail button.magnet.on, .rail button.magnet.on:hover:not(:disabled) { background: color-mix(in oklab, var(--primary) 16%, transparent); color: var(--primary-ink); }
+.rail button.magnet.strong, .rail button.magnet.strong:hover:not(:disabled) { background: var(--primary); color: var(--bg); }
+.rail button.favs.on, .rail button.favs.on:hover:not(:disabled) { background: none; color: var(--warn); }
 
 /* The app's tooltips (lib/tooltip.ts), in place of the browser's. */
 .tip {
@@ -2474,8 +2493,8 @@ table.venues tr.off td { color: var(--dim); }
 .fp-split .down { background: var(--bear); }
 
 /* An Indian stock's info box on the chart (ChartPanel, lib/stock-info). */
-/* Never wider than the plot left of the price axis (`--si-right`, set beside `right`), nor taller than the chart: it scrolls. */
-.stock-info { position: absolute; top: 34px; z-index: 4; min-width: min(200px, calc(100% - var(--si-right, 8px) - 8px)); max-width: min(290px, calc(100% - var(--si-right, 8px) - 8px)); max-height: calc(100% - 44px); overflow-y: auto; scrollbar-width: thin; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface) 90%, transparent); font-size: 0.6875rem; line-height: 1.5; backdrop-filter: blur(4px); }
+/* Never wider than the plot left of the price axis (`--si-side`, how far in it stands), nor taller than the chart: it scrolls. */
+.stock-info { position: absolute; top: 34px; z-index: 4; min-width: min(200px, calc(100% - var(--si-side, 8px) - 8px)); max-width: min(290px, calc(100% - var(--si-side, 8px) - 8px)); max-height: calc(100% - 44px); overflow-y: auto; scrollbar-width: thin; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface) 90%, transparent); font-size: 0.6875rem; line-height: 1.5; backdrop-filter: blur(4px); }
 .stock-info .si-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
 .stock-info .si-class { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stock-info .si-row { display: flex; justify-content: space-between; gap: 10px; }
@@ -2691,10 +2710,21 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .s3-filing a:hover { text-decoration: underline; }
 
 /* Breadth charts (components/BreadthCharts), above the breadth table. */
-.bc { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+/* Six of them: two, three or six across, so no row is left short. */
+.bc-wrap { position: relative; container-type: inline-size; border-bottom: 1px solid var(--border); }
+.bc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px 8px; }
+@container (min-width: 520px) { .bc { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (min-width: 1100px) { .bc { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.bc-plot { position: relative; cursor: crosshair; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.bc-plot.panning { cursor: grabbing; }
+.bc-cross { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--muted); pointer-events: none; }
+.bc-dot { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border: 1px solid var(--surface); border-radius: 50%; pointer-events: none; }
+.bc-date { position: absolute; bottom: 2px; padding: 0 4px; border-radius: 3px; background: var(--surface-3); color: var(--text); font-size: .625rem; line-height: 1.5; white-space: nowrap; pointer-events: none; }
+.bc-back { position: absolute; right: 14px; bottom: 12px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-3); color: var(--text); font-size: .625rem; }
 .bc-card { border: 1px solid var(--border); background: var(--surface); padding: 4px 6px; min-width: 0; }
-.bc-head { display: flex; justify-content: space-between; align-items: baseline; font-size: .6875rem; color: var(--muted); margin-bottom: 2px; }
-.bc-head b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.bc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; white-space: nowrap; font-size: .6875rem; color: var(--muted); margin-bottom: 2px; }
+.bc-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bc-head b { flex: none; color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .bc-head b.bull, .bc-head .bull { color: var(--bull); }
 .bc-head b.bear, .bc-head .bear { color: var(--bear); }
 .bc-svg { width: 100%; height: 64px; display: block; }
@@ -2738,7 +2768,7 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .bk-bar > span { display: block; height: 100%; background: var(--bull-fill); transition: width .4s ease; }
 .bk-nudge { margin: 0; padding: 5px 8px; border: 1px solid currentColor; line-height: 1.45; }
 .bk-nudge.warn { background: color-mix(in oklab, var(--warn) 8%, transparent); }
-.bk-nudge.bear { background: color-mix(in oklab, var(--bear) 8%, transparent); }
+.bk-nudge.bear { background: transparent; }
 .bk-paste { display: flex; flex-direction: column; gap: 5px; padding-top: 7px; border-top: 1px solid var(--border); }
 .bk-box { width: 100%; min-height: 54px; padding: 5px 7px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: .6875rem; line-height: 1.4; resize: vertical; word-break: break-all; }
 .bk-box:focus { border-color: var(--primary); outline: 0; }

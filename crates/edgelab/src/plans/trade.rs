@@ -231,11 +231,25 @@ pub struct Trade {
     pub back: bool,
 }
 
+/// Two closes and opens this far apart are not a market's: no stock here may open a tenth so far from its last close
+/// under NSE's price bands, and splits and bonuses the exchange told of are already in the prices.
+const TORN: f64 = 0.6;
+
+/// The bars that opened over 40% under the close before, or as far over it (two thirds up): a split, bonus or demerger
+/// nobody told of, another company under the same name, or a wrong price. What it changed by, a part.
+pub fn torn(bars: &[DayBar]) -> Vec<(usize, f64)> {
+    bars.windows(2).enumerate().filter_map(|(i, w)| Some((i + 1, w[1].open / w[0].close)).filter(|(_, r)| *r < TORN || *r > 1.0 / TORN)).collect()
+}
+
 /// `plan` begun on bar `buy`, sold by `exit`, read no further than bar `last`. `back`: bought once more at the open after a
 /// close over the first price, within [`BACK`] sessions of a stop's sale.
 pub fn run(p: &Path, buy: usize, plan: Plan, exit: Exit, back: bool, last: usize) -> Trade {
+    run_at(p, buy, p.bars[buy].open * (1.0 + p.slip(buy)), plan, exit, back, last)
+}
+
+/// The same, the first buy at `first`: at the open, or during that day.
+pub fn run_at(p: &Path, buy: usize, first: f64, plan: Plan, exit: Exit, back: bool, last: usize) -> Trade {
     let bars = p.bars;
-    let first = bars[buy].open * (1.0 + p.slip(buy));
     let mut t = Trade { end: buy, ..Trade::default() };
     // What is held: units and what they cost; the highest close since; whether a close was over the average.
     let (mut units, mut put, mut high, mut above, mut halved) = (0.0f64, 0.0f64, first, false, false);
@@ -292,7 +306,7 @@ pub fn run(p: &Path, buy: usize, plan: Plan, exit: Exit, back: bool, last: usize
                 _ => 0.0,
             };
             if due > 0.0 && (k == 0 || buyable(b, before)) {
-                let price = b.open * (1.0 + p.slip(j));
+                let price = if k == 0 { first } else { b.open * (1.0 + p.slip(j)) };
                 t.fills.push(Fill { bar: j, units: due / price, price });
                 (units, put, due) = (units + due / price, put + due, 0.0);
             }
@@ -360,6 +374,11 @@ pub struct Made {
     pub back: bool,
 }
 
+/// The charges on an order of `rs` of a plan of ₹1.
+pub(super) fn charge(model: &ChargesModel, buy: bool, rs: f64, day: Day) -> f64 {
+    model.estimate(&[OrderFill { buy, qty: 1.0, price: rs * MONEY, day: day_str(day) }], true).total / MONEY
+}
+
 /// A trade's figures after charges; none where NIFTY has no price for its days.
 pub fn made(p: &Path, t: &Trade, market: &Calendar, model: &ChargesModel) -> Option<Made> {
     let mut m = Made { open: t.left > 0.0, stopped: t.stopped, back: t.back, ..Made::default() };
@@ -372,7 +391,7 @@ pub fn made(p: &Path, t: &Trade, market: &Calendar, model: &ChargesModel) -> Opt
         while let Some(f) = t.fills.get(next).filter(|f| f.bar == j) {
             next += 1;
             let rs = f.units.abs() * f.price;
-            let charge = model.estimate(&[OrderFill { buy: f.units > 0.0, qty: 1.0, price: rs * MONEY, day: day_str(b.day) }], true).total / MONEY;
+            let charge = charge(model, f.units > 0.0, rs, b.day);
             let nifty = market.opened(b.day)?;
             if f.units > 0.0 {
                 since.get_or_insert(b.day);

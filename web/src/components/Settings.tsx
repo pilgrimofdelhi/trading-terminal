@@ -1,4 +1,5 @@
 import { openChartSettings, setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
+import './settings-look.css';
 import { createMemo, createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { api, type DiscordStatus, errorText, json, type PushStatus, type TelegramStatus } from '../lib/api';
 import { authHeaders, OWNER_PATTERN, ownerId, session, switchOwner } from '../lib/owner';
@@ -1727,8 +1728,8 @@ export function Settings(props: { onClose(): void }) {
         <header class="grab" onPointerDown={drag} onDblClick={(e) => !(e.target as Element).closest('button') && setMoved({ x: 0, y: 0 })}>
           <span class="title caps">{tl('Settings')}</span>
           <span class="spacer" />
-          <button class="x" onClick={() => props.onClose()}>
-            {tl('esc ✕')}
+          <button class="x" aria-label={tl('Close')} onClick={() => props.onClose()}>
+            <Icon name="close" size={16} />
           </button>
         </header>
         <div class="set">

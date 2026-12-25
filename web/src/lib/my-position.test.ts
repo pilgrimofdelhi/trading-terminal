@@ -55,17 +55,23 @@ Deno.test('my position: a stop above the average locks a gain in', () => {
   const p = { qty: 50, cost: 6_500, avg: 130 };
   const s = stopFacts(p, 143, 160);
   assertEquals([s.rs, s.locks], [650, true]);
-  assertEquals(stopLabel(p as never, 143, 160, false), 'My stop, a plan · locks in +₹650 · +10.0% from average · −10.6% from now');
-  assertEquals(stopLabel(p as never, 117, 130, false), 'My stop, a plan · −₹650 if hit · −10.0% from average · −10.0% from now');
+  assertEquals(stopLabel(p as never, 143, 160, false), 'Stop · +₹650 · +10.0%');
+  assertEquals(stopLabel(p as never, 117, 130, false), 'Stop · −₹650 · −10.0%');
   // The price under it already.
   assert(stopLabel(p as never, 117, 110, false).endsWith('price is under it'));
 });
 
 Deno.test('my position: amounts hidden, no rupees and no shares are written', () => {
   const p = positionOf(open([t('2026-10-20', true, 50, 130)]), null).position!;
-  assertEquals(averageLabel(p, 143, false), 'My average · 50 shares · +₹650 (+10.0%)');
+  assertEquals(averageLabel(p, 143, false), 'Avg · ₹6,500 · +10.0%');
   const said = [averageLabel(p, 143, true), stopLabel(p, 117, 143, true), stopLabel(p, 140, 143, true), ...mineShapes(p, 117, 143, { mineHide: '1', mineBuys: '1' }, INKS).map((s) => s.label ?? '')];
   for (const s of said) assert(!/₹|\b50\b/.test(s), s);
+});
+
+Deno.test('my position: its lines run from the last candle on, and only the stop is dragged unpicked', () => {
+  const p = positionOf(open([t('2026-10-20', true, 50, 130)]), null).position!;
+  const lines = mineShapes(p, 117, 143, { mineBuys: '1' }, INKS);
+  assertEquals(lines.map((l) => [l.style.fromLast, l.style.grab === '1']), [[true, false], [true, false], [true, true]]);
 });
 
 Deno.test('my position: adding, in shares or rupees', () => {
@@ -82,11 +88,11 @@ Deno.test('my position: adding, in shares or rupees', () => {
 Deno.test('my position: its lines, each with a switch', () => {
   const p = positionOf(open([t('2026-10-20', true, 50, 130)]), null).position!;
   const names = (look: Record<string, string>, stop: number | null = 117) => mineShapes(p, stop, 143, look, INKS).map((s) => s.label!.split(' · ')[0]);
-  assertEquals(names({}), ['My average', 'My stop, a plan'], 'the buys are not drawn until asked for');
+  assertEquals(names({}), ['Avg', 'Stop'], 'the buys are not drawn until asked for');
   assertEquals(names({ mineBuys: '1' }).length, 3);
-  assertEquals(names({ mineAvg: '0' }), ['My stop, a plan']);
-  assertEquals(names({ mineStop: '0' }), ['My average']);
-  assertEquals(names({}, null), ['My average']);
+  assertEquals(names({ mineAvg: '0' }), ['Stop']);
+  assertEquals(names({ mineStop: '0' }), ['Avg']);
+  assertEquals(names({}, null), ['Avg']);
   assertEquals(names({ mine: '0', mineBuys: '1' }), []);
   assertEquals(mineShapes(null, 117, 143, {}, INKS), [], 'gone once nothing is held');
   assertEquals(MINE_DEFAULTS.minePics, '0');

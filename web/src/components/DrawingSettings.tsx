@@ -3,7 +3,7 @@
  * shows on the chart at once; Ok, or a press anywhere outside, saves it; Cancel puts the drawing back.
  */
 import { StyleMenu } from './StyleMenu';
-import { byChart, floatWindow } from '../lib/float-window';
+import { beside, floatWindow } from '../lib/float-window';
 import { Portal } from 'solid-js/web';
 import { batch, createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import type { DrawingPoint } from '../engine/protocol';
@@ -64,8 +64,12 @@ const textPlace = (kind: string): [string, string] | null =>
 const SHAPE_KINDS = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'gannbox', 'xabcd', 'cypher', 'headshoulders', 'abcd', 'tripattern', 'threedrives', 'timecycles']);
 
 export function DrawingSettings(props: {
-  /** The chart's box: the dialog opens over it. */
+  /** The chart's box: the dialog opens over it, beside the drawing. */
   anchor: HTMLElement;
+  /** Where the drawing is in it, `[x, y, width, height]`; empty out of sight. */
+  near: number[];
+  /** The caret in its words as it opens. */
+  words: boolean;
   drawing: Drawing;
   /** Where the chart has it now: dragged there while the dialog is open. */
   points(): DrawingPoint[] | undefined;
@@ -171,7 +175,7 @@ export function DrawingSettings(props: {
   // A press outside keeps what was changed, as Ok does; with nothing changed there is nothing to save.
   const asOpened = JSON.stringify([style(), label()]);
   const changed = () => JSON.stringify([style(), label()]) !== asOpened || JSON.stringify(points()) !== JSON.stringify(original.points);
-  const win = floatWindow({ width, start: untrack(() => byChart(props.anchor, width)), box: () => panel, keep: () => (changed() ? ok() : cancel()) });
+  const win = floatWindow({ width, start: untrack(() => beside(props.anchor, props.near, width)), box: () => panel, keep: () => (changed() ? ok() : cancel()) });
 
   onMount(() => {
     // The dialog keeps the keyboard: a letter typed here must not open the symbol search.
@@ -186,7 +190,11 @@ export function DrawingSettings(props: {
     };
     panel.addEventListener('keydown', onKey);
     onCleanup(() => panel.removeEventListener('keydown', onKey));
-    queueMicrotask(() => panel.focus());
+    queueMicrotask(() => {
+      const field = props.words ? panel.querySelector('textarea') : null;
+      (field ?? panel).focus();
+      field?.setSelectionRange(field.value.length, field.value.length);
+    });
   });
 
   return (

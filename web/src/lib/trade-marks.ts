@@ -107,9 +107,9 @@ export class Isins {
 }
 
 /** The chart settings' keys (Chart settings → My trades), kept with the chart's look: `1` or `0`, or as named. */
-export const TRADES = { on: 'trades', real: 'tradesReal', paper: 'tradesPaper', style: 'tradesStyle', price: 'tradesPrice', qty: 'tradesQty', buy: 'tradesBuy', sell: 'tradesSell' } as const;
+export const TRADES = { on: 'trades', real: 'tradesReal', paper: 'tradesPaper', style: 'tradesStyle', price: 'tradesPrice', qty: 'tradesQty', amount: 'tradesAmount', buy: 'tradesBuy', sell: 'tradesSell' } as const;
 /** What each is until set: marks on, of both kinds, with neither price nor quantity. */
-export const TRADE_DEFAULTS: Record<string, string> = { [TRADES.on]: '1', [TRADES.real]: '1', [TRADES.paper]: '1', [TRADES.style]: 'label', [TRADES.price]: '0', [TRADES.qty]: '0' };
+export const TRADE_DEFAULTS: Record<string, string> = { [TRADES.on]: '1', [TRADES.real]: '1', [TRADES.paper]: '1', [TRADES.style]: 'label', [TRADES.price]: '0', [TRADES.qty]: '0', [TRADES.amount]: '0' };
 
 type Look = Record<string, string | undefined>;
 const setTo = (look: Look, key: string): boolean => (look[key] ?? TRADE_DEFAULTS[key]) === '1';
@@ -122,7 +122,7 @@ const ink = (v: string | undefined): number => (/^#[0-9a-f]{6}$/i.test(v ?? '') 
  * them. In a replay (`replayAt`) only what had been done by then; a day's with no time, once it is over.
  */
 export function marksSent(fills: readonly Fill[], market: string, isins: Isins, look: Look, replayAt: number | null): { fills: number[]; style: number[] } {
-  const style = [look[TRADES.style] === 'arrow' ? 1 : 0, +setTo(look, TRADES.price), +setTo(look, TRADES.qty), ink(look[TRADES.buy]), ink(look[TRADES.sell])];
+  const style = [look[TRADES.style] === 'arrow' ? 1 : 0, +setTo(look, TRADES.price), +setTo(look, TRADES.qty), ink(look[TRADES.buy]), ink(look[TRADES.sell]), +setTo(look, TRADES.amount)];
   if (!setTo(look, TRADES.on)) return { fills: [], style };
   const [real, paper] = [setTo(look, TRADES.real), setTo(look, TRADES.paper)];
   const orders = new Map<string, number>();

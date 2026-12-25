@@ -1,7 +1,7 @@
 /* My position on a chart (components/MyPosition): loaded with its chunk. */
 .mypos { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; margin: 3px 0 2px 3px; pointer-events: auto; font-size: .6875rem; }
 /* Beside an Indian stock's info box, not under it. */
-.canvasbox:has(.stock-info) .mypos { max-width: max(190px, calc(100cqw - 420px)); }
+.canvasbox:has(.stock-info[data-at="tr"]) .mypos { max-width: max(190px, calc(100cqw - 420px)); }
 .mypos-say { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; padding: 1px 5px; color: var(--text); background: var(--surface-2); border-left: 2px solid var(--info); border-radius: 2px; }
 .mypos-say b { font-weight: 600; }
 .mypos .dim { color: var(--muted); }

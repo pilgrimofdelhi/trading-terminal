@@ -328,6 +328,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const [typing, setTyping] = createSignal<TypedNote | null>(null);
   const typingId = createMemo(() => typing()?.drawing.id ?? null);
   /** Where the engine has its words. */
+  /** Where the drawing picked is, as the engine last drew it: its toolbar and its settings open beside it. */
+  const [pickedBox, setPickedBox] = createSignal<number[]>([]);
+  /** Its settings opened by a double click, with the caret in its words. */
+  let toWords = false;
   const [noteSpot, setNoteSpot] = createSignal<NoteSpot | null>(null);
   /** The chart's menu, the TPO profile it was opened on, if any, and the bar with no footprint it may fill. */
   const [menu, setMenu] = createSignal<{ x: number; y: number; tpo?: TpoHover; fill?: number; axis?: boolean; trade?: number } | null>(null);
@@ -1007,6 +1011,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           void call('key', { id: sid, key });
           return Promise.resolve(true);
         }
+        // A note picked: Enter types in it where it stands.
+        const note = key === 'Enter' && !tool() && editing() === null ? selectedDrawing() : null;
+        if (note && NOTE_KINDS.has(note.kind) && note.style.locked !== true) {
+          typeIn(note, false);
+          return Promise.resolve(true);
+        }
         // Escape the engine had no use for (no drawing being placed, nothing selected) restores a
         // maximized pane, on the chart in focus, with no menu open and no tool in hand.
         if (key === 'Escape' && maxed() && !tool() && focusedPanelId() === id && !document.querySelector('.menu')) {
@@ -1605,8 +1615,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     }
   }
 
-  /** A picture of this chart, to the clipboard — or to a file when `save`. */
-  const capture = (save: boolean) => {
+  /** A picture of this chart, to the clipboard — or to a file when `save`, or to the Frame window. */
+  const capture = (save: boolean, frame = false) => {
     const l = legend();
     const at = replayAt();
     const tpo = split() ? ` · TPO ${tl(TPO_SPLITS.find((t) => t.value === split())?.label)}` : '';
@@ -1624,7 +1634,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     void import('../lib/capture').then((m) => {
       // Asked for in the order sent: drawn without what is not for pictures, which the chart has back at once.
       setPicturing(true);
-      m.captureChart(sid, name, title, save);
+      if (frame) m.frameChart(sid, name, title);
+      else m.captureChart(sid, name, title, save);
       setPicturing(false);
     });
   };
@@ -1883,12 +1894,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       }
       case 'editRequested': {
         editAskedAt = Date.now();
-        // A note's words are typed in place, its settings the toolbar's gear and the right-click menu's.
-        const d = drawings().find((x) => x.id === e.id);
-        if (d && NOTE_KINDS.has(d.kind)) typeIn(d, false);
-        else if (e.id >= 0) setEditing(e.id);
+        toWords = NOTE_KINDS.has(drawings().find((x) => x.id === e.id)?.kind ?? '');
+        if (e.id >= 0) setEditing(e.id);
         break;
       }
+      case 'pickedBox':
+        setPickedBox(e.at);
+        break;
       case 'noteSpot':
         if (e.id === typingId()) setNoteSpot(e.spot);
         break;
@@ -2019,21 +2031,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** The panes besides the price pane, each with its own legend and buttons. */
   const paneGroups = createMemo(() => paneStack().filter((g) => g !== 'price'), [], { equals: (a, b) => a.join() === b.join() });
   const priceTop = () => paneTops().get('price') ?? 0;
-  /**
-   * Where the info box sits: right of the plot, under the price legend when the
-   * plot is too narrow for both side by side, and never past the price pane's
-   * foot (it scrolls instead). `--si-right` lets the stylesheet keep its width
-   * inside the plot.
-   */
   const [legendBox, setLegendBox] = createSignal({ height: 0, rows: 0 });
-  const infoBoxPlace = (right: string): Record<string, string> => {
-    // Side by side while the legend's rows end left of where the box begins.
-    const narrow = axisX() > 0 && legendBox().rows + 8 > axisX() - 8 - Math.min(290, axisX() - 16);
-    // Under a script's table in the same corner (DPZ's, the engine's `table`), never over it.
-    const table = legend()?.table;
-    const top = Math.max(narrow ? priceTop() + legendBox().height + 10 : Math.max(34, priceTop() + 34), table != null ? table + 6 : 0);
-    const room = priceBottom() - top - 6;
-    return { right, '--si-right': right, top: `${top}px`, ...(room > 0 ? { 'max-height': `${Math.max(90, room)}px` } : {}) };
+  /** What the info box is placed by (lib/info-place). */
+  const infoRoom = () => {
+    const [w, h, m] = [box?.clientWidth ?? 0, box?.clientHeight ?? 0, legend()?.mark];
+    const events = eventList().length ? 22 : 0;
+    return { width: w, height: h, left: plotLeft(), right: props.panel.axisLeft || axisX() <= 0 ? w : axisX(), top: priceTop(), bottom: priceBottom(), legend: legendBox(), table: legend()?.table ?? null, foot: { left: m ? priceBottom() - m.y : events, right: events } };
   };
   /** Where the price pane ends: the next pane's top, or the time axis. */
   const priceBottom = () => Math.min(...[...paneTops().values()].filter((t) => t > priceTop() + 1), (box?.clientHeight ?? 0) - 26);
@@ -2426,12 +2429,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <button
           class="tb"
           data-tip="Copy a 4K picture of this chart · alt K — hold shift to save the file"
-          aria-label={tl('Copy a picture of this chart')}
           onClick={(e) => capture(e.shiftKey)}
         >
           <Icon name="camera" size={13} />
         </button>
-        <button class="tb" data-tip="Download a 4K picture of this chart (PNG)" aria-label={tl('Download a picture of this chart')} onClick={() => capture(true)}>
+        <button class="tb" data-tip="Frame a picture of this chart, then copy or save it" onClick={() => capture(false, true)}>
+          <Icon name="frame" size={13} />
+        </button>
+        <button class="tb" data-tip="Download a 4K picture of this chart (PNG)" onClick={() => capture(true)}>
           <Icon name="download" size={13} />
         </button>
         {/* With more than one thing on screen: this chart alone, and back (or double-click the chart). */}
@@ -2785,9 +2790,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               />
             )}
           </Show>
-          <Show when={typing() || toolHint() || selected() !== null || drawError() || replayPicking()}>
+          <Show when={typing() || toolHint() || (selected() ?? -9e6) > -5_000_000 || drawError() || replayPicking()}>
             <div class="hint" classList={{ 'over-replay': replayOpen() && !(footprintOn() && props.panel.footprintStats === true) }}>
-              {typing() ? tl(mobile() ? 'Tap outside to finish · select words to colour only those' : 'Enter starts a new line · select words to colour only those · esc or a click outside finishes') : replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl(NOTE_KINDS.has(selectedDrawing()?.kind ?? '') ? 'Drawing selected · double-click to type in it · Delete removes it, esc deselects' : 'Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
+              {typing() ? tl(mobile() ? 'Tap outside to finish · select words to colour only those' : 'Enter starts a new line · select words to colour only those · esc or a click outside finishes') : replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl(NOTE_KINDS.has(selectedDrawing()?.kind ?? '') ? 'Drawing selected · Enter to type in it · double-click for settings · Delete removes it, esc deselects' : 'Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
             </div>
           </Show>
@@ -2824,11 +2829,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </Show>
           {/* One drawing's: with several picked, they are moved, copied and deleted together, by hand and keys. */}
           <Show when={editing() === null && !typing() && also().length === 0 && selectedDrawing()}>
-            {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
+            {(d) => <DrawingToolbar drawing={d()} near={pickedBox()} onRestyle={(patch) => restyle(d(), patch)} onType={() => typeIn(d(), false)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
-          {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
+          {/* An Indian stock's info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
           <Show when={infoAdded() && !props.panel.infoShut && stockExchange(market())}>
-            <ChartInfo market={market()} last={price()?.price} events={eventList()} style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
+            <ChartInfo market={market()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>
@@ -3421,6 +3426,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               {(drawing) => (
                 <DrawingSettings
                   anchor={box}
+                  near={untrack(pickedBox)}
+                  words={toWords && !(toWords = false)}
                   drawing={drawing()}
                   points={() => drawings().find((x) => x.id === editId)?.points}
                   precision={untrack(() => price()?.precision ?? 2)}

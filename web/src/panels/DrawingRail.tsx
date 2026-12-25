@@ -6,7 +6,7 @@
  * for all of them: the tool armed there draws on whichever
  * chart is clicked next, and the rest act on the chart in use.
  */
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, lazy, Show, Suspense } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { useDismiss } from '../lib/dismiss';
 import { armedTool, chartView, cycleMagnet, layersOpen, magnet, setArmedTool, setChartView, setLayersOpen, toolKey, type ChartController, type ChartView, type MagnetMode } from '../app/ui';
@@ -14,6 +14,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { tl, tlf } from '../lib/i18n';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { LOCAL_TOOLS } from '../lib/drawing-style';
+import type { RailListProps } from './RailLists';
 import { GROUPS, SHEET_GROUPS, shownKind, type ToolGroup } from '../lib/drawing-tools';
 
 export { GROUPS, LOCAL_TOOLS, SHEET_GROUPS };
@@ -106,7 +107,7 @@ const toolTip = (t: { kind: string; title: string }): string => {
 const savedShown = readJson('railShown');
 const [shown, setShown] = createSignal<Record<string, string>>(savedShown && typeof savedShown === 'object' ? (savedShown as Record<string, string>) : {});
 const shownIn = (g: ToolGroup): string => shownKind(g, armedTool(), shown()[g.name]);
-const showIn = (group: string, kind: string) => {
+export const showIn = (group: string, kind: string) => {
   const next = { ...shown(), [group]: kind };
   setShown(next);
   writePref('railShown', JSON.stringify(next));
@@ -147,15 +148,28 @@ export function DrawingRail(props: { target: () => ChartController | undefined }
       <button classList={{ on: armedTool() === '' }} data-tip={toolTip(TOOLS[0]!)} onClick={() => setArmedTool('')}>
         <Icon name="pointer" />
       </button>
-      <For each={GROUPS}>{(g) => <RailGroup rail={rail} group={g} offline={offline} />}</For>
+      <For each={GROUPS}>
+        {(g) => (
+          <>
+            <Show when={g.gap}>
+              <hr />
+            </Show>
+            <RailGroup rail={rail} group={g} offline={offline} />
+          </>
+        )}
+      </For>
       <hr />
       <button
+        class="soft"
         classList={{ on: !!layersOpen() && layersOpen() === props.target()?.id }}
         aria-label={tl('Object tree')}
         data-tip="Object tree — every drawing on this market: hide, clone, delete, group"
         onClick={() => setLayersOpen(layersOpen() === props.target()?.id ? null : (props.target()?.id ?? null))}
       >
         <Icon name="layers" />
+        <Show when={count() > 0}>
+          <span class="count num">{count()}</span>
+        </Show>
       </button>
       <button
         class="favs"
@@ -180,30 +194,55 @@ export function DrawingRail(props: { target: () => ChartController | undefined }
         <Icon name="redo" />
       </button>
       <hr />
+      <DeleteButton rail={rail} target={props.target} count={count()} />
+    </div>
+  );
+}
+
+const RailList = lazy(() => import('./RailLists'));
+/** The list a button has open; nothing while it has none. */
+const List = (props: { at: { x: number; y: number } | null } & Omit<RailListProps, 'at' | 'onClose'>) => (
+  <Show when={props.at}>
+    {(at) => (
+      <Suspense>
+        <RailList {...props} at={at()} onClose={() => setFlyout(null)} />
+      </Suspense>
+    )}
+  </Show>
+);
+
+/** Where a list opens: beside its button, lifted where a long one would run off the bottom. */
+const beside = (box: HTMLElement, rows: number, caps: number) => {
+  const r = box.getBoundingClientRect();
+  return { x: r.right + 6, y: Math.max(8, Math.min(r.top - 6, innerHeight - rows * 34 - caps * 30 - 24)) };
+};
+
+/** One bin: its click deletes the drawing picked, or opens its list: that one, all of them, and those cleared today put back. */
+function DeleteButton(props: { rail: object; target: () => ChartController | undefined; count: number }) {
+  const open = () => (flyout()?.group === 'delete' && flyout()?.rail === props.rail ? flyout() : null);
+  const picked = () => props.target()?.selected() != null;
+  const cleared = () => (props.count === 0 ? (props.target()?.clearedCount() ?? 0) : 0);
+  const show = () => setFlyout(open() ? null : { rail: props.rail, group: 'delete', ...beside(box, 3, 0) });
+  let box!: HTMLDivElement;
+  return (
+    <div class="rgroup" ref={box}>
       <button
         class="del"
-        disabled={props.target()?.selected() == null}
-        data-tip={props.target()?.selected() == null ? 'Select a drawing on the chart first' : 'Delete the selected drawing (Delete)'}
-        onClick={() => props.target()?.deleteSelected()}
+        disabled={!picked() && !props.count && !cleared()}
+        data-tip={picked() ? 'Delete the selected drawing (Delete)' : 'Delete drawings'}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => (picked() ? (setFlyout(null), props.target()?.deleteSelected()) : show())}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          show();
+        }}
       >
         <Icon name="trash" />
       </button>
-      {/* Nothing left to clear, and a set cleared within the day: the same place puts it back. */}
-      <Show
-        when={count() === 0 && (props.target()?.clearedCount() ?? 0) > 0}
-        fallback={
-          <button class="del" disabled={count() === 0} data-tip={tlf('Remove all {0} drawings on this market, on every timeframe', count())} onClick={() => props.target()?.clearDrawings()}>
-            <Icon name="eraser" />
-          </button>
-        }
-      >
-        <button data-tip={tlf('Bring back the {0} drawings cleared here today', props.target()?.clearedCount() ?? 0)} onClick={() => props.target()?.restoreCleared()}>
-          <Icon name="undo" />
-        </button>
+      <Show when={props.count || cleared()}>
+        <button class="rmore" classList={{ open: open() !== null }} aria-label={tl('Delete drawings')} aria-expanded={open() !== null} onPointerDown={(e) => e.stopPropagation()} onClick={show} />
       </Show>
-      <Show when={count() > 0}>
-        <span class="count num">{count()}</span>
-      </Show>
+      <Show when={props.target()}>{(c) => <List at={open()} bin={c()} />}</Show>
     </div>
   );
 }
@@ -247,25 +286,19 @@ function ViewButton(props: { rail: object; menu: ViewMenu }) {
   const main = () => chartView()[props.menu.main];
   /** Anything of its menu on, which the button shows too. */
   const any = () => props.menu.rows.some((r) => r.keys.some((k) => chartView()[k]));
-  const all = (keys: (keyof ChartView)[]) => keys.every((k) => chartView()[k]);
-  const turn = (keys: (keyof ChartView)[]) => {
-    const to = !all(keys);
-    setChartView(Object.fromEntries(keys.map((k) => [k, to])));
-    setFlyout(null);
-  };
   const show = () => {
     if (open()) return setFlyout(null);
-    const r = box.getBoundingClientRect();
-    setFlyout({ rail: props.rail, group: props.menu.name, x: r.right + 4, y: Math.max(8, Math.min(r.top, innerHeight - props.menu.rows.length * 31 - 24)) });
+    setFlyout({ rail: props.rail, group: props.menu.name, ...beside(box, props.menu.rows.length, 0) });
   };
   let box!: HTMLDivElement;
   return (
     <div class="rgroup" ref={box}>
       <button
+        class="soft"
         classList={{ on: any() }}
         aria-pressed={main()}
         data-tip={props.menu.tip(main())}
-        onClick={() => turn([props.menu.main])}
+        onClick={() => setChartView({ [props.menu.main]: !main() })}
         onContextMenu={(e) => {
           e.preventDefault();
           show();
@@ -281,19 +314,7 @@ function ViewButton(props: { rail: object; menu: ViewMenu }) {
         onPointerDown={(e) => e.stopPropagation()}
         onClick={show}
       />
-      <Show when={open()}>
-        {(at) => (
-          <div class="menu rflyout" style={{ left: `${at().x}px`, top: `${at().y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-            <For each={props.menu.rows}>
-              {(row) => (
-                <button classList={{ cur: all(row.keys) }} onClick={() => turn(row.keys)}>
-                  <span class="grow">{tl(all(row.keys) ? row.on : row.off)}</span>
-                </button>
-              )}
-            </For>
-          </div>
-        )}
-      </Show>
+      <List at={open()} view={props.menu} />
     </div>
   );
 }
@@ -307,11 +328,8 @@ function RailGroup(props: { rail: object; group: ToolGroup; offline: () => strin
   const setOpen = (v: { x: number; y: number } | null) => setFlyout(v && { rail: props.rail, group: props.group.name, ...v });
   const kind = () => shownIn(props.group);
   const tool = () => TOOLS.find((t) => t.kind === kind())!;
-  const pick = (k: string) => {
-    showIn(props.group.name, k);
-    setArmedTool(k);
-    setOpen(null);
-  };
+  /** Its list, from the mark at its edge or a right click. */
+  const list = () => setOpen(open() ? null : beside(box, props.group.kinds.length, Object.keys(props.group.heads ?? { one: 1 }).length));
   let box!: HTMLDivElement;
   return (
     <div class="rgroup" ref={box}>
@@ -320,6 +338,10 @@ function RailGroup(props: { rail: object; group: ToolGroup; offline: () => strin
         disabled={props.offline() !== null && !LOCAL_TOOLS.has(kind())}
         data-tip={props.offline() && !LOCAL_TOOLS.has(kind()) ? tlf('{0} — unavailable: drawings are saved on the Stonky server ({1})', toolName(kind()), props.offline()) : toolTip(tool())}
         onClick={() => setArmedTool(armedTool() === kind() ? '' : kind())}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (props.group.kinds.length > 1) list();
+        }}
       >
         <Icon name={tool().icon} />
       </button>
@@ -330,44 +352,10 @@ function RailGroup(props: { rail: object; group: ToolGroup; offline: () => strin
           aria-label={tlf('Every tool in {0}', tl(props.group.name))}
           aria-expanded={open() !== null}
           onPointerDown={(e) => e.stopPropagation()}
-          onClick={() => {
-            const r = box.getBoundingClientRect();
-            // Beside its button, lifted where a long list would run off the bottom.
-            const rows = props.group.kinds.length + Object.keys(props.group.heads ?? {}).length;
-            setOpen(open() ? null : { x: r.right + 4, y: Math.max(8, Math.min(r.top, innerHeight - (rows * 31 + 74) - 8)) });
-          }}
+          onClick={list}
         />
       </Show>
-      <Show when={open()}>
-        {(at) => (
-          <div class="menu rflyout" style={{ left: `${at().x}px`, top: `${at().y}px` }} onPointerDown={(e) => e.stopPropagation()}>
-            <Show when={!props.group.heads}>
-              <div class="cap">{tl(props.group.name)}</div>
-            </Show>
-            <For each={props.group.kinds}>
-              {(k) => (
-                <>
-                  <Show when={props.group.heads?.[k]}>{(head) => <div class="cap">{tl(head())}</div>}</Show>
-                  <div class="rrow">
-                    <button classList={{ cur: armedTool() === k }} disabled={props.offline() !== null} onClick={() => pick(k)}>
-                      <Icon name={TOOLS.find((t) => t.kind === k)!.icon} />
-                      <span class="grow">{tl(toolName(k))}</span>
-                      <Show when={toolKey(k)}>{(key) => <kbd>{key()}</kbd>}</Show>
-                    </button>
-                    <button class="rstar" classList={{ on: drawFavs().includes(k) }} aria-pressed={drawFavs().includes(k)} aria-label={tlf('Favourite: {0}', tl(toolName(k)))} onClick={() => toggleDrawFav(k)}>
-                      <Icon name="star" size={12} stroke={2} fill={drawFavs().includes(k)} />
-                    </button>
-                  </div>
-                </>
-              )}
-            </For>
-            <label class="rfavs">
-              <input type="checkbox" checked={favsOnChart()} onChange={(e) => showFavsOnChart(e.currentTarget.checked)} />
-              {tl('Favourites bar over the chart')}
-            </label>
-          </div>
-        )}
-      </Show>
+      <List at={open()} group={props.group} offline={props.offline() !== null} />
     </div>
   );
 }
@@ -399,7 +387,7 @@ export function FavBar() {
           </button>
         )}
       </For>
-      <button class="fx" aria-label={tl('Hide the favourites bar')} data-tip="Hide the favourites bar — the rail's lists show it again" onClick={() => showFavsOnChart(false)}>
+      <button class="fx" aria-label={tl('Hide the favourites bar')} data-tip="Hide the favourites bar — the star in the toolbar shows it again" onClick={() => showFavsOnChart(false)}>
         <Icon name="close" size={11} />
       </button>
     </div>

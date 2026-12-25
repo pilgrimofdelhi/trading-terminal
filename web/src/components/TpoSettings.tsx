@@ -3,9 +3,11 @@
  * side, each one's fields beside them. Every change applies at once; a value
  * set back to its default is forgotten.
  */
+import './settings-look.css';
 import { createSignal, For, Index, Match, Show, Switch } from 'solid-js';
 import { ColorField } from './ColorField';
 import { Dialog } from './Dialog';
+import { Icon, type IconName } from '../lib/icons';
 import { TPO_SECTIONS, type TpoField } from '../lib/tpo-schema';
 import { CHART_THEME } from '../lib/theme';
 import { parseSessions, serializeSessions, themedTpoColor, TPO_DEFAULTS, tpoValue, withTpoValue, type TpoSession } from '../lib/tpo-settings';
@@ -18,6 +20,11 @@ const clock = (m: number) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
 const minutes = (v: string): number | null => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(v.trim());
   return m && Number(m[1]) <= 23 && Number(m[2]) < 60 ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+const ICONS: Record<string, IconName> = {
+  General: 'settings', Session: 'calendar', 'Point of Control': 'horizontal', 'Value Area': 'rect', 'Single Prints': 'viewFlat', 'Poor High Low': 'flat',
+  'Initial Balance': 'pricerange', 'Day Type': 'tpo', 'Volume Profile': 'vprofile',
 };
 
 export function TpoSettings(props: { panel: ChartPanelState; onClose(): void }) {
@@ -175,13 +182,14 @@ export function TpoSettings(props: { panel: ChartPanelState; onClose(): void }) 
   );
 
   return (
-    <Dialog class="tpo-dialog" title={tl('TPO settings')} onClose={() => props.onClose()}>
+    <Dialog cross class="tpo-dialog" title={tl('TPO settings')} onClose={() => props.onClose()}>
       <div class="set">
         <nav class="set-nav">
           <For each={TPO_SECTIONS}>
             {(section, i) => (
               <button classList={{ on: tab() === i() }} onClick={() => setTab(i())}>
-                {tl(section.title)}
+                <Icon name={ICONS[section.title] ?? 'tpo'} size={18} />
+                <span>{tl(section.title)}</span>
               </button>
             )}
           </For>

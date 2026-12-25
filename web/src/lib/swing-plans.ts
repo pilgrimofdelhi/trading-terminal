@@ -187,6 +187,8 @@ export const ACCOUNTS: Record<AccountRow['id'], { name: string; about: string }>
 export const INDICES: Record<IndexRow['id'], string> = { nifty50: 'NIFTY 50', nifty200: 'NIFTY 200', nifty500: 'NIFTY 500' };
 export const WORDS: Record<Word, string> = { up: 'Clearly better', down: 'Clearly worse', luck: 'Could be luck', few: 'Too few to judge' };
 export const FALLS: Record<Word, string> = { up: 'Clearly larger', down: 'Clearly smaller', luck: 'Could be luck', few: 'Too few to judge' };
+/** The one choice checked later: `down` there says only that it was not ahead. */
+export const CHECKED: Record<Word, string> = { ...WORDS, down: 'Not ahead' };
 
 // ---------------------------------------------------------------- words
 

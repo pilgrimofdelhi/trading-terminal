@@ -1,0 +1,64 @@
+/* The Frame window (components/FrameWindow), on the settings windows' look: the picture, and what is round it beside it. */
+.backdrop:has(> .fr-dialog) { z-index: 1010; padding-top: 4vh; }
+.dialog.cs-dialog.fr-dialog { max-width: 1180px; height: min(820px, 92vh); }
+.fr-main { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) 372px; min-height: 0; }
+.fr-view { display: grid; place-items: center; min-width: 0; min-height: 0; margin: 22px; overflow: hidden; }
+.fr-view canvas { display: block; }
+.fr-view canvas[hidden] { display: none; }
+.fr-view p { margin: 0; padding: 0 16px; font-size: .8125rem; text-align: center; }
+.fr-view .warn, .fr-side .warn { color: var(--warn); }
+.fr-dialog .fr-side { gap: 8px; border-left: 1px solid var(--border); }
+.fr-side p { margin: 0; line-height: 1.5; }
+/* The library: a line for each group, its tiles under it while open. */
+.fr-group { border: 1px solid var(--border); border-radius: 10px; }
+.fr-group.open { padding-bottom: 8px; background: var(--surface-2); }
+.fr-group > :not(.fr-head) { margin: 0 8px; }
+.fr-group > .fr-own { margin-top: 8px; }
+.fr-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 42px; padding: 0 10px; color: var(--text); font-size: .75rem; text-align: left; border-radius: 9px; }
+.fr-head:hover { background: var(--surface-3); }
+.fr-head b { font-weight: 600; }
+.fr-head .dim { min-width: 0; overflow: hidden; color: var(--muted); font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
+.fr-head > svg { flex: none; color: var(--muted); transform: rotate(-90deg); transition: transform .12s; }
+.fr-group.open .fr-head > svg { transform: none; }
+.fr-head canvas { flex: none; width: 26px; height: 18px; border-radius: 4px; box-shadow: 0 0 0 1px var(--border); }
+.fr-group.open .fr-head canvas { display: none; }
+@media (prefers-reduced-motion: reduce) { .fr-head > svg { transition: none; } }
+.fr-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.fr-tile { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 4px; color: var(--muted); font-size: .625rem; text-align: left; border: 1px solid transparent; border-radius: 8px; }
+.fr-tile canvas { display: block; width: 100%; height: auto; border-radius: 5px; box-shadow: 0 0 0 1px var(--border); }
+.fr-tile span { padding: 0 2px 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fr-tile:hover { color: var(--text); background: var(--surface-3); }
+.fr-tile.on { color: var(--text); font-weight: 600; background: var(--surface-3); border-color: var(--primary); }
+.fr-none { display: flex; align-items: baseline; gap: 8px; min-height: 36px; padding: 8px 12px; text-align: left; border: 1px solid var(--border); border-radius: 8px; }
+.fr-none b { color: var(--text); font-weight: 600; }
+.fr-none:hover { background: var(--surface-3); }
+.fr-none.on { background: var(--surface-3); border-color: var(--primary); }
+.fr-own { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fr-dialog .fr-more { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.fr-more:disabled { opacity: .5; }
+.fr-more:disabled :is(input, button) { cursor: default; }
+.fr-dialog .fr-more .set-sub { margin: 14px 0 4px; }
+.fr-dialog .fr-shapes button { flex: 1 1 auto; padding: 0 6px; white-space: nowrap; }
+.fr-dialog .cs-row .label { flex-basis: 104px; }
+.fr-dialog .cs-row input[type='range'] { flex: 1; min-width: 60px; }
+.fr-num { flex: none; width: 3ch; text-align: right; }
+.fr-dialog .fr-side .fr-words { width: 100%; }
+.fr-note { font-size: .6875rem; }
+.fr-size { display: flex; flex: 1 1 200px; flex-direction: column; gap: 2px; min-width: 0; color: var(--muted); font-size: .6875rem; line-height: 1.4; }
+.fr-foot .btn { display: inline-flex; align-items: center; gap: 6px; }
+.fr-dialog :is(.fr-tile, .fr-none, .fr-head):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .backdrop:has(> .fr-dialog) { padding: 0; }
+  .dialog.cs-dialog.fr-dialog { height: 100dvh; }
+  .dialog.fr-dialog > header .title { display: block; }
+  .dialog.cs-dialog.fr-dialog > header .x { margin-left: auto; }
+  .fr-main { grid-template-rows: minmax(120px, 36dvh) minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+  .fr-view { margin: 12px; }
+  .fr-dialog .fr-side { padding: 12px; border-top: 1px solid var(--border); border-left: 0; }
+  .fr-dialog .fr-foot { flex-wrap: wrap; }
+  .fr-foot .fr-size { flex-basis: 100%; }
+  .fr-dialog .cs-row { flex-wrap: nowrap; }
+}
+@media (max-height: 500px) and (pointer: coarse) and (min-width: 600px) {
+  .fr-main { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}

@@ -6,16 +6,20 @@
  */
 import { createSignal, For, type JSX, onMount, Show } from 'solid-js';
 import { ColorField } from './ColorField';
+import { tradesOn, tradesWhere } from '../lib/apply-charts';
 import { tl, tlf } from '../lib/i18n';
 import { stockExchange } from '../lib/markets';
 import { MINE } from '../lib/my-position';
 import { TRADES } from '../lib/trade-marks';
 import { type FileResult, forgetTradebook, importTradebooks, loadTradebook, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
+import { doc, update } from '../workspace/store';
 
 const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const n = (v: number) => v.toLocaleString('en-IN');
 
 export interface TradesSettingsProps {
+  /** The chart's panel. */
+  id: string;
   market: string;
   get(k: string): string;
   set(k: string, v: string | null): void;
@@ -79,6 +83,17 @@ export default function TradesSettings(props: TradesSettingsProps) {
       <Show when={!stockExchange(props.market)}>
         <p class="trs-note dim">{tl('Your trades and position are drawn on NSE and BSE stocks’ charts.')}</p>
       </Show>
+      <Row label="Show on" tip="Your position’s lines and your buy and sell labels. Only this chart: the others in this layout, and any you add, stay clear of them">
+        <div class="seg-mini" role="group" aria-label={tl('Show on')}>
+          <For each={[['this', 'Only this chart'], ['all', 'All charts']] as const}>
+            {([v, label]) => (
+              <button classList={{ on: tradesWhere(doc, props.id) === v }} aria-pressed={tradesWhere(doc, props.id) === v} onClick={() => update((d) => tradesOn(d, props.id, v))}>
+                {tl(label)}
+              </button>
+            )}
+          </For>
+        </div>
+      </Row>
       <Group label="Buy and sell labels" tip="A round B under the candle you bought on, a round S over the one you sold on. They are in pictures of the chart too" on={on(TRADES.on)} flip={() => props.set(TRADES.on, on(TRADES.on) ? '0' : '1')}>
       <Row label="Which" tip="Real: your tradebook’s and those done through Dhan. Paper trades are only outlined, never filled in, so they are not taken for real ones">
         <Tick k={TRADES.real} label="Real trades" />
@@ -95,9 +110,10 @@ export default function TradesSettings(props: TradesSettingsProps) {
           </For>
         </div>
       </Row>
-      <Row label="Beside the tag" tip="Left out where the next trade’s would touch it. The price you paid or got, and how many shares: anyone you show the chart to sees them. With quantity off, it is not shown on hover either">
-        <Tick k={TRADES.price} label="Show price" />
+      <Row label="Beside the tag" tip="Left out where the next trade’s would touch it. What it came to in rupees, how many shares, and the price of each: anyone you show the chart to sees them. With amount or quantity off, it is not shown on hover either">
+        <Tick k={TRADES.amount} label="Show amount in ₹" />
         <Tick k={TRADES.qty} label="Show quantity" />
+        <Tick k={TRADES.price} label="Show price" />
       </Row>
       <Row label="Colours" tip="The candles’ colours until you pick your own">
         <Colour k={TRADES.buy} from="bull" label="Buy" />

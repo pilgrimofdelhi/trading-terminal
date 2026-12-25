@@ -108,6 +108,9 @@ const PANELS = [
   ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
   ['edgelab-plans', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }],
+  ['edgelab-my-exit', { type: 'edgelab', tab: 'results', runId: '20261225-101500-a7b8c9' }],
+  ['edgelab-tracking', { type: 'edgelab', tab: 'tracking' }],
+  ['edgelab-my-entry', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['filings-stock', { type: 'filings', scope: 'stock' }],
@@ -459,6 +462,14 @@ const SCENES = [
     await page.waitForSelector('.mk-bar', { timeout: 6000 });
     await page.keyboard.press('r');
     await page.waitForTimeout(400);
+  }],
+  // The Frame window over a chart, every part of a frame on.
+  ['frame-window', '.fr-dialog', async (page) => {
+    await click('.chartcol [data-tip^="Frame a picture of this chart"]')(page);
+    await page.waitForTimeout(1500);
+    await page.locator('.fr-head').first().click({ timeout: 6000 });
+    await page.locator('.fr-tile').first().click({ timeout: 6000 });
+    for (const label of ['Title', 'Your name']) await page.locator('.fr-side .cs-show', { hasText: label }).click();
   }],
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {

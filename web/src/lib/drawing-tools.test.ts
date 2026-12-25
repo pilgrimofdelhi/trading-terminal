@@ -23,6 +23,12 @@ Deno.test('the lines button shows the trendline unless another line is armed; ot
   assertEquals(shownKind(fibs, 'fibext', 'gannbox'), 'fibext');
 });
 
+Deno.test('the rail in three sorts: lines and measures, marks, analysis; the pitchforks in one list with fib and Gann', () => {
+  assertEquals(GROUPS.filter((g) => g.gap).map((g) => g.name), ['Shapes', 'Patterns']);
+  assert(['fib', 'gannbox', 'pitchfork'].every((k) => GROUPS[1]!.kinds.includes(k) && GROUPS[1]!.heads?.[k]));
+  assert(GROUPS.every((g) => Object.keys(g.heads ?? {}).every((k) => g.kinds.includes(k))));
+});
+
 Deno.test('a phone’s sheet has every tool once, the lone buttons together where the first stands', () => {
   assertEquals(SHEET_GROUPS.flatMap((g) => g.kinds), GROUPS.flatMap((g) => g.kinds));
   assertEquals(SHEET_GROUPS[2], { name: 'Long and short position', kinds: ['long', 'short'] });

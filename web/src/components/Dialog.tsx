@@ -6,12 +6,15 @@
  */
 import { Show, type JSX } from 'solid-js';
 import { tl } from '../lib/i18n';
+import { Icon } from '../lib/icons';
 
 export function Dialog(props: {
   class: string;
   title?: string;
   /** In the header after the title, where the space would be: a search box. */
   head?: JSX.Element;
+  /** The close button a cross alone, as the settings windows have it. */
+  cross?: boolean;
   /** Keys besides Escape. */
   onKey?(e: KeyboardEvent): void;
   /** What takes the focus as it opens; false: the dialog's own content does. */
@@ -39,8 +42,8 @@ export function Dialog(props: {
             <span class="title caps">{props.title}</span>
           </Show>
           {props.head ?? <span class="spacer" />}
-          <button class="x" onClick={() => props.onClose()}>
-            {tl('esc ✕')}
+          <button class="x" aria-label={props.cross ? tl('Close') : undefined} onClick={() => props.onClose()}>
+            {props.cross ? <Icon name="close" size={16} /> : tl('esc ✕')}
           </button>
         </header>
         {props.children}

@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import file from '../../scripts/mock-plans.json' with { type: 'json' };
 import { progressFrac, progressTxt } from './edgelab.ts';
-import { answers, BUILDS, ENTRIES, EXITS, type Gap, headline, notes, suggestions, type SwingPlans, type Word } from './swing-plans.ts';
+import { answers, BUILDS, CHECKED, ENTRIES, EXITS, type Gap, headline, notes, suggestions, type SwingPlans, type Word } from './swing-plans.ts';
 import { plansFileName, plansText } from './swing-plans-export.ts';
 
 const P = file.result.plans as unknown as SwingPlans;
@@ -61,6 +61,8 @@ Deno.test('the file holds the answer, what was done and every table', () => {
   assert(t.startsWith('# Swing plans') && t.includes(text(headline(P))) && notes(P).every((n) => t.includes(n)));
   const rows = (name: string) => t.split(`csv ${name}\n`)[1]!.split('\n```')[0]!.split('\n').slice(1);
   assertEquals([rows('entries').length, rows('exits').length, rows('buying_back').length, rows('building').length, rows('accounts').length, rows('choice_checked').length], [30, 70, 8, 25, 8, 2]);
+  assertEquals(CHECKED.down, 'Not ahead');
+  assert(!rows('choice_checked').some((r) => JSON.stringify(r).includes('Clearly worse')));
   assert(!/undefined|NaN|\[object/.test(t));
   // Each row as wide as its head.
   for (const block of t.split('```csv ').slice(1)) {

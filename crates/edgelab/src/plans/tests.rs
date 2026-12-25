@@ -287,7 +287,7 @@ fn nothing_is_read_ahead_by_any_entry_or_exit() {
 // ---------------------------------------------------------------- the account
 
 fn script(stock: u32, fills: &[(u32, f64, f64)], risk: f64) -> Script {
-    Script { stock, moves: None, risk, fills: fills.to_vec(), gone: None }
+    Script { stock, moves: None, risk, fills: fills.to_vec(), within: Vec::new(), gone: None }
 }
 
 fn account(scripts: &[Script], closes: &[(u32, u32, Vec<f32>)], n: usize, idle: f64) -> Run {
@@ -535,3 +535,7 @@ fn a_run_can_be_stopped() {
     });
     assert_eq!(out.err(), Some(RunError::Cancelled));
 }
+
+mod mine;
+mod setups;
+mod track;

@@ -115,6 +115,9 @@
  *   sent; each switch; no amounts when hidden; none of it in a saved picture until asked for; gone when sold; signed out,
  *   from the browser; no order ever sent (--mine-shot DIR).
  *
+ * - Frames: a chart's picture and the workspace's on a background: twenty of them, words that read, shapes, the chart's own
+ *   pixels, copy begun in the click, his own image in this browser alone, Reset, none (--frames-shot DIR).
+ *
  * - Chart settings: every switch of Show turned, seen on the chart, kept after a reload and turned back to the very same
  *   picture; every search result's row there; the dialog one size; the keyboard; the resets; links (--settings-shot DIR).
  *
@@ -126,6 +129,15 @@
  *
  * - Split alerts: an Indian stock's price alerts on a split's ex-date, in a page open since the day before: the first price
  *   of the new shares fires nothing, the alert says what it was set at, a true cross of the carried level is told.
+ * - My exit plan: its button beside the swing plans' one, one post, its progress; done, the answer first and each table
+ *   read against the run's own figures, by stop and by risk; the file saved (--my-exit-shot DIR).
+ *
+ * - My entry and exit: its button, one post, its progress; done, the answer first with the counts, the tables by setup
+ *   and way in read against the run's own figures; the days a price tore apart named; the file saved (--my-entry-shot DIR).
+ *
+ * - Tracking: the rules and how long it needs before Start, one post, begun with nothing yet, the first positions after an
+ *   evening, never a verdict before its time, the file saved, ended and still read (--tracking-shot DIR).
+ *
  * - Exit test: Holdings → Analytics → Exit test: asked for only when opened, his rules' figures against the mock's own
  *   positions, both readings, a rule's positions, the verdicts in words; the weekly RSI table over each span, an episode
  *   opened on a weekly chart; the ways to build a position on both sets of days, how long uptrends last by both of its
@@ -158,7 +170,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
-import { MOCK_PLANS } from './mock-plans.mjs';
+import { MOCK_MY_ENTRY, MOCK_MY_EXIT, MOCK_PLANS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
@@ -734,6 +746,179 @@ async function swingPlans(browser) {
   await page.waitForSelector('.sp-first', { timeout: 6000 });
   check('swing plans: the same day again is the same answer, at once', posts.length === 3);
   check('swing plans: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Edge Lab's My exit plan, from its button to the saved file, on the server's own answer (mock-my-exit.json). */
+async function myExitPlan(browser) {
+  const dir = args.includes('--my-exit-shot') ? args[args.indexOf('--my-exit-shot') + 1] : null;
+  const plan = MOCK_MY_EXIT.result.exitPlan;
+  let state = 'none';
+  const posts = [];
+  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/runs**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = 'running'), json({ id: MOCK_MY_EXIT.id }, 202);
+      const { result, config, ...meta } = MOCK_MY_EXIT;
+      const now = { ...meta, status: state };
+      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
+      return json(state === 'done' ? MOCK_MY_EXIT : { ...now, config, result: null, progress: { phase: 'myexits', done: 1150, total: 2300, day: null, trades: 0 } });
+    });
+  });
+  const go = page.locator('.sp-mine:not(.sp-both)');
+  await go.waitFor({ timeout: 8000 });
+  check('my exit plan: its button beside the swing plans’', (await go.textContent()) === 'Test my exit plan' && (await page.locator('.sp-go').count()) === 1);
+  if (dir) await page.screenshot({ path: `${dir}/run.png` });
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  check('my exit plan: one post', posts.length === 1 && posts[0].mode === 'exitPlan', JSON.stringify(posts));
+  check('my exit plan: its progress in words', (await page.locator('.el-progress').innerText()).includes('Selling by your plan and the others: 1150 of 2300 stocks'));
+  state = 'done';
+  await page.waitForSelector('.sp-first', { timeout: 8000 });
+  const said = await page.locator('.sp-said').innerText();
+  check('my exit plan: the answer opens, the date already looked at said', (await page.locator('.sp-said li').count()) === 7 && /already looked at once/.test(said) && !/undefined|NaN|\{\d/.test(said), said.slice(0, 200));
+  check('my exit plan: his entry in one sentence', /^A strong stock in an uptrend:/.test(await page.locator('.sp > p.sp-note').innerText()));
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const signed = (v) => (Math.abs(v) < 0.05 ? v.toFixed(1).replace('-', '') : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`);
+  const row = (id) => plan.rows.find((r) => r.id === id);
+  const ids = [3, 4, 5, 6, 8, 10, 15].map((s) => `day${s}`).concat(['avg200', 'avg50', 'trail20', 'time12']);
+  let t = await rows('.xp-results');
+  check('my exit plan: every exit in its fixed order', t.length === 11 && t.every((r, i) => r[4] === `${signed(row(ids[i]).all.ret)}%`), t.map((r) => `${r[0]} ${r[4]}`).join(' | '));
+  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+  t = await rows('.xp-back');
+  check('my exit plan: what was given back', t.length === 11 && t[7][4] === `${Math.round(row('avg200').back[0])}%` && t[7].at(-1) === '–', t[7].join(' '));
+  t = await rows('.xp-rule');
+  check('my exit plan: the 50-day rule begun later, beside his plan', t.length === 4 && t[0][0] === 'From the buy: your plan' && t[3][1] === `${signed(row('after50_5').all.ret)}%`, t.map((r) => r.join(' ')).join(' | '));
+  await page.locator('.el-fold', { has: page.locator('.xp-rule') }).locator('button', { hasText: '3%' }).click();
+  t = await rows('.xp-rule');
+  check('my exit plan: and with another stop', t[1][1] === `${signed(row('from10_3').all.ret)}%`);
+  check('my exit plan: endings, the close, before and after', (await rows('.xp-endings')).length === 11 && (await rows('.xp-close')).length === 7 && (await rows('.xp-sides'))[0].length === 9);
+  t = await rows('.xp-accounts');
+  const of = (id, risk) => plan.accounts.find((a) => a.id === id && a.risk === risk);
+  check('my exit plan: accounts, a fifth in a stock sizing the tight stops', t.length === 8 + plan.indices.length && t[0][1] === `${signed(of('day3', 1).later.aYear[1])}%` && t[0][5] === '20%' && t[0][6] === '0.60%', t[0].join(' '));
+  await page.locator('.el-fold button', { hasText: 'Risk 0.5%' }).click();
+  await page.locator('.el-fold button', { hasText: 'All years' }).click();
+  t = await rows('.xp-accounts');
+  check('my exit plan: at half the risk, over all years', t[3][1] === `${signed(of('day6', 0.5).whole.aYear[1])}%` && t[3][6] === '0.50%', t[3].join(' '));
+  if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('my exit plan: the file', file.suggestedFilename() === `stonky-my-exit-plan-${plan.to}.md` && ['exits', 'endings', 'before_after', 'accounts', 'indices'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
+  check('my exit plan: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Edge Lab's My entry and exit, from its button to the saved file, on the server's own answer (mock-my-entry.json). */
+async function myEntryAndExit(browser) {
+  const dir = args.includes('--my-entry-shot') ? args[args.indexOf('--my-entry-shot') + 1] : null;
+  const plan = MOCK_MY_ENTRY.result.entryPlan;
+  let state = 'none';
+  const posts = [];
+  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/runs**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = 'running'), json({ id: MOCK_MY_ENTRY.id }, 202);
+      const { result, config, ...meta } = MOCK_MY_ENTRY;
+      const now = { ...meta, status: state };
+      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
+      return json(state === 'done' ? MOCK_MY_ENTRY : { ...now, config, result: null, progress: { phase: 'mysetups', done: 575, total: 2300, day: null, trades: 0 } });
+    });
+  });
+  const go = page.locator('.sp-both');
+  await go.waitFor({ timeout: 8000 });
+  if (dir) await page.screenshot({ path: `${dir}/run.png` });
+  check('my entry: its button after the two before it', (await go.textContent()) === 'Test my entry and exit' && (await page.locator('.sp-run .primary').count()) === 3);
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  check('my entry: one post, its progress in words', posts.length === 1 && posts[0].mode === 'entryPlan' && (await page.locator('.el-progress').innerText()).includes('Buying and selling them your way: 575 of 2300 stocks'), JSON.stringify(posts));
+  state = 'done';
+  await page.waitForSelector('.sp-first', { timeout: 8000 });
+  const said = await page.locator('.sp-said').innerText();
+  const main = plan.setups[0];
+  check('my entry: the question first, then what was tested', /random day/.test(await page.locator('.sp-first').innerText()) && said.includes('not your trades and not a sample') && said.includes(`${main.signals.toLocaleString('en-IN')} times in ${main.stocks.toLocaleString('en-IN')} stocks`) && /third test on the same years/.test(said) && !/undefined|NaN|\{\d/.test(said), said.slice(0, 300));
+  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const signed = (v) => (Math.abs(v) < 0.05 ? v.toFixed(1).replace('-', '') : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`);
+  const of = (setup, trigger) => plan.rows.filter((r) => r.setup === setup && r.trigger === trigger);
+  const same = (t, l) => t.length === 7 && t.every((r, i) => r[1] === l[i].trades.toLocaleString('en-IN') && r[5] === `${signed(l[i].all.ret)}%` && r.at(l[i].trigger === 'breakout' ? 7 : 6) === `${signed(l[i].random.ret)}%`);
+  let t = await rows('.xe-results');
+  check('my entry: the main setup at the next open, beside a random day', same(t, of('main', 'inside')), t.map((r) => r.slice(0, 7).join(' ')).join(' | '));
+  const fold = page.locator('.el-fold', { has: page.locator('.xe-results') });
+  await fold.locator('button', { hasText: 'Breakout' }).click();
+  check('my entry: on a breakout', same(await rows('.xe-results'), of('main', 'breakout')));
+  await fold.locator('select').selectOption('tight');
+  t = await rows('.xe-results');
+  check('my entry: another setup, not judged against NIFTY', same(t, of('tight', 'breakout')) && t[0][9] === '–', t[0].join(' '));
+  t = await rows('.xe-counts');
+  check('my entry: signals, stocks and trades of every setup', t.length === 5 && t[0][1] === main.signals.toLocaleString('en-IN') && t[0][3] === main.inside.toLocaleString('en-IN'), t.map((r) => r.join(' ')).join(' | '));
+  t = await rows('.xe-accounts');
+  const account = plan.accounts.find((a) => a.trigger === 'breakout' && a.exit === 'day5' && a.risk === 1);
+  check('my entry: the main setup as an account, whatever setup is shown', t.length === 7 + plan.indices.length && t[2][1] === `${signed(account.later.aYear[1])}%`, t[2].join(' '));
+  t = await rows('.xp-torn');
+  check('my entry: the days a price tore apart, by name', t.length === plan.torn.length && t.length > 0 && t[0][0] === plan.torn[0].symbol && t[0][1] === plan.torn[0].day, t[0]?.join(' '));
+  if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('my entry: the file', file.suggestedFilename() === `stonky-my-entry-and-exit-${plan.to}.md` && ['setups', 'results', 'endings', 'before_after', 'accounts', 'indices', 'torn_prices'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
+  check('my entry: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Edge Lab's Tracking, from the rules before Start to its first positions and its end, on the server's own shapes. */
+async function tracking(browser) {
+  const dir = args.includes('--tracking-shot') ? args[args.indexOf('--tracking-shot') + 1] : null;
+  const calls = [];
+  let state = 'none';
+  const empty = { ...MOCK_TRACK, day: null, sessions: 0, late: 0, months: 0, open: [], own: [], tomorrow: [], sold: [], ownSold: 0, passed: [0, 0], lines: [], notes: [], from: '2026-12-25', every: { signals: 0, bought: 0, closed: 0, ret: null, drawn: 0, drawnRet: null } };
+  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/tracks**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST') {
+        calls.push([url.replace('/api/edgelab', ''), route.request().postData()]);
+        state = url.endsWith('/end') ? 'ended' : 'begun';
+        return url.endsWith('/end') ? route.fulfill({ status: 204 }) : json({ id: MOCK_TRACK.id }, 201);
+      }
+      const endedAt = state === 'ended' ? MOCK_TRACK.startedAt + 9e9 : null;
+      if (url.endsWith('/tracks')) return json({ ...MOCK_TRACKS, tracks: state === 'none' ? [] : MOCK_TRACKS.tracks.map((t) => ({ ...t, endedAt })) });
+      return json({ ...(state === 'begun' ? empty : MOCK_TRACK), endedAt });
+    });
+  });
+  await page.locator('.el-tabs button', { hasText: 'Tracking' }).click();
+  await page.waitForSelector('.tk-start', { timeout: 8000 });
+  const before = await page.locator('.tk-start').innerText();
+  check('tracking: the rules, how long and one computer, before Start', /15% under the price paid/.test(before) && /It will say nothing before 4½ years/.test(before) && /Choose one/.test(before) && /places no order/.test(before) && before.includes('close of 25 Dec 2026') && !/undefined|NaN|\{\d/.test(before), before.slice(0, 400));
+  if (dir) await page.screenshot({ path: `${dir}/start.png` });
+  await page.locator('.tk-go').click();
+  await page.waitForSelector('.sp-first', { timeout: 8000 });
+  check('tracking: one post, and begun with nothing yet', JSON.stringify(calls) === JSON.stringify([['/tracks', '{"replace":false}']]) && (await page.locator('.sp-first').innerText()).startsWith('Begun. The first signals are read from the close of 25 Dec 2026') && (await page.locator('.tk-start').count()) === 0, JSON.stringify(calls));
+  // An evening later: the page asks again when it is looked at again.
+  state = 'going';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForSelector('.tk-open tbody tr', { timeout: 8000 });
+  const first = await page.locator('.sp-first').innerText();
+  check('tracking: too early to tell, in months and trades', first === `Too early to tell: ${Math.floor(MOCK_TRACK.months)} of ${MOCK_TRACK.need.months} months, ${MOCK_TRACK.every.closed.toLocaleString('en-IN')} of ${MOCK_TRACK.need.trades.toLocaleString('en-IN')} signals bought and sold again.`, first);
+  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const rupees = (v) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  let t = await rows('.tk-open');
+  check('tracking: what it holds, paid, now and where it would be sold', t.length === MOCK_TRACK.open.length && t.every((r, i) => r[0] === MOCK_TRACK.open[i].symbol && r[2] === rupees(MOCK_TRACK.open[i].paid) && r[7] === (MOCK_TRACK.open[i].due ? 'The next open' : rupees(MOCK_TRACK.open[i].level))), t[0]?.join(' '));
+  t = await rows('.tk-next');
+  check('tracking: tomorrow, a list on paper', t.length === MOCK_TRACK.tomorrow.length && t[0][2] === 'Bought at the next open, on paper' && (await page.locator('.tk').innerText()).includes('Not advice to buy'), t[0]?.join(' '));
+  t = await rows('.tk-sold');
+  check('tracking: what was sold, and why', t.length === MOCK_TRACK.sold.length && t.every((r) => r[6].length > 10), t[0]?.join(' '));
+  check('tracking: five lines and the lists\u2019 spread', (await page.locator('.tk .el-svg path').count()) === 6 && (await page.locator('.tk .el-legend-row span').count()) === 5);
+  if (dir) await page.locator('.tk').screenshot({ path: `${dir}/going.png` });
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.tk .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('tracking: the file', file.suggestedFilename() === `stonky-tracking-${MOCK_TRACK.day}.md` && ['open', 'own_plan_open', 'tomorrow', 'sold', 'days'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
+  page.once('dialog', (d) => void d.accept());
+  await page.locator('.tk .el-head .el-btn', { hasText: 'End' }).click();
+  await page.waitForSelector('.tk-start', { timeout: 8000 });
+  check('tracking: ended, still read, and another may begin', calls.at(-1)[0] === `/tracks/${MOCK_TRACK.id}/end` && (await page.locator('.tk .el-head').innerText()).includes('ended') && (await page.locator('.tk-open tbody tr').count()) > 0);
+  check('tracking: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -1547,7 +1732,25 @@ async function infoBoxFields(browser) {
   const sectorBefore = await sectorNow();
   check('info box: shows RVol and the sector to begin with', before.includes('RVol') && !!sectorBefore && sectorBefore !== '—', `${before.join(', ')} · ${sectorBefore}`);
   await gear();
-  const listed = await page.locator('.info-settings .dplot').count();
+  // Its place: each one inside the price pane, clear of the legend, on its own side; kept over a reload below.
+  const spot = () => page.evaluate(() => {
+    const r = (q) => document.querySelector(q).getBoundingClientRect();
+    const [i, c, l] = [r('.chartcol .stock-info'), r('.chartcol .canvasbox'), r('.chartcol .legend')];
+    return { left: i.left - c.left, right: c.right - i.right, top: i.top - c.top, bottom: c.bottom - i.bottom, h: i.height, underLegend: i.top >= l.bottom - 2 };
+  });
+  const shotDir = args.includes('--info-shot') ? args[args.indexOf('--info-shot') + 1] : null;
+  const seen = {};
+  for (const at of ['tl', 'ml', 'bl', 'mr', 'br', 'tr']) {
+    await page.locator('.info-settings .info-at select').selectOption(at);
+    await page.waitForTimeout(350);
+    seen[at] = await spot();
+    if (shotDir) await page.screenshot({ path: `${shotDir}/info-${at}.png` });
+  }
+  const inside = Object.values(seen).every((s) => s.left >= 0 && s.right >= 0 && s.top >= 0 && s.bottom >= 20);
+  const sides = ['tl', 'ml', 'bl'].every((k) => seen[k].left < 40) && ['tr', 'mr', 'br'].every((k) => seen[k].left > seen.tl.left + 200);
+  check('info box: six places, each inside the chart and on its side', inside && sides && seen.tl.underLegend && seen.br.top >= seen.mr.top && seen.mr.top >= seen.tr.top && seen.bl.bottom < seen.tl.bottom + 1, JSON.stringify(seen));
+  await page.locator('.info-settings .info-at select').selectOption('br');
+  const listed = await page.locator('.info-settings .dplot[data-field]').count();
   check('info box: the settings list a box per field, every one ticked', listed === 21 && (await page.locator('.info-settings .dplot input:checked').count()) === 21, `${listed}`);
   check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 21);
   await field('RVol').uncheck();
@@ -1565,6 +1768,7 @@ async function infoBoxFields(browser) {
   await page.reload();
   await page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 15_000 });
   await page.waitForTimeout(1200);
+  check('info box: its place kept over a reload', (await page.locator('.chartcol .stock-info').getAttribute('data-at')) === 'br' && puts.some((b) => b?.doc?.infoBox?.at === 'br'));
   const reloaded = await rowsNow();
   check('info box: after a reload RVol and the sector are still off', !reloaded.includes('RVol') && reloaded.length === after.length && (await sectorNow()) === '', reloaded.join(', '));
   await gear();
@@ -1900,6 +2104,147 @@ async function settingsWindows(browser) {
   }
 }
 
+/** A note picked and double-clicked (owner, 2026-12-25): its strip and its settings beside it, its words ready to be typed. */
+async function noteSettings(browser) {
+  const dir = args.includes('--note-shot') ? args[args.indexOf('--note-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const strip = page.locator('.dtoolbar');
+  const panel = page.locator('.dsettings');
+  for (const [name, fx, fy] of [['middle', 0.35, 0.6], ['right', 0.86, 0.75], ['top', 0.5, 0.06]]) {
+    const [x, y] = [box.x + box.width * fx, box.y + box.height * fy];
+    await page.keyboard.press('Alt+KeyN');
+    await page.mouse.click(x, y);
+    await page.locator('textarea.ct-type').waitFor({ timeout: 4000 });
+    await page.keyboard.type('Breaking out');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(700);
+    await page.mouse.click(x + 25, y - 8);
+    await strip.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(250);
+    const s = await strip.boundingBox();
+    const off = Math.max(0, y - 20 - (s.y + s.height), s.y - y);
+    check(`note settings: ${name}: its strip is beside it, whole`, off < 45 && Math.abs(s.x + s.width / 2 - (x + 40)) < 190 && s.x >= box.x && s.x + s.width <= box.x + box.width && s.y >= box.y, JSON.stringify({ s, x, y }));
+    if (dir) await page.screenshot({ path: `${dir}/note-${name}-strip.png` });
+    await page.mouse.dblclick(x + 25, y - 8);
+    await panel.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(250);
+    const p = await panel.boundingBox();
+    const apart = p.x > x ? p.x - x : x - (p.x + p.width);
+    check(`note settings: ${name}: a double click opens its settings beside it`, apart >= 0 && apart < 220 && (await page.locator('textarea.ct-type').count()) === 0, JSON.stringify({ p, x, y }));
+    check(`note settings: ${name}: the caret is in its words`, await panel.locator('textarea').first().evaluate((el) => el === document.activeElement && el.selectionStart === el.value.length && el.value === 'Breaking out'));
+    if (dir) await page.screenshot({ path: `${dir}/note-${name}.png` });
+    await page.keyboard.type(' now');
+    await panel.locator('footer .dbtn.primary').click();
+    await page.waitForTimeout(500);
+  }
+  check('note settings: what was typed there is kept', store.list.every((d) => d.label === 'Breaking out now'), JSON.stringify(store.list.map((d) => d.label)));
+  check('note settings: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Market Breadth's charts (owner, 2026-12-25): six, even; pointed at, the day and its figures on all; dragged, back in time. */
+async function breadthCharts(browser) {
+  const dir = args.includes('--breadth-shot') ? args[args.indexOf('--breadth-shot') + 1] : null;
+  // 300 made-up sessions, so that there is a past to go back to.
+  const wave = (i, mid, by, slow) => Math.round(mid + by * Math.sin(i / slow) + (by / 4) * Math.sin(i * 2.3));
+  const today = Math.floor(MOCK_NOW / 86_400_000);
+  const days = Array.from({ length: 420 }, (_, k) => today - 419 + k).filter((d) => ![2, 3].includes(d % 7)).map((day, i) => {
+    const advancing = wave(i, 950, 420, 4);
+    return { day, stocks: 1900, advancing, declining: 1900 - advancing, up4: 60, down4: 40, up25q: 90, down25q: 60, up13x34: 80, down13x34: 70, above20: wave(i, 950, 600, 9), of20: 1900, above50: wave(i, 900, 500, 17), of50: 1880, above200: wave(i, 880, 350, 40), of200: 1800, highs: Math.max(0, wave(i, 45, 50, 11)), lows: Math.max(0, wave(i, 30, 45, 13)), near_high: wave(i, 600, 260, 21), near_low: wave(i + 30, 560, 250, 21), of52: 1700 };
+  });
+  const { context, page, errors } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, {}, async (c) => {
+    await c.route('**/api/breadth**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exchange: 'NSE', days }) }));
+  });
+  await page.locator('.bc-card').first().waitFor({ timeout: 10_000 });
+  const across = async (width) => {
+    await page.locator('.bc-wrap').evaluate((e, w) => (e.style.width = w), width);
+    await page.waitForTimeout(250);
+    const at = await page.locator('.bc-card').evaluateAll((l) => l.map((e) => Math.round(e.getBoundingClientRect().top)));
+    return [at.length, new Set(at).size];
+  };
+  const rows = [await across('1300px'), await across('800px'), await across('380px')];
+  await across('');
+  check('breadth: six charts, in even rows at every width', JSON.stringify(rows) === '[[6,1],[6,2],[6,3]]', JSON.stringify(rows));
+  await page.setViewportSize({ width: 900, height: 800 });
+  const plots = page.locator('.bc-plot');
+  const heads = () => page.locator('.bc-head b').allInnerTexts();
+  const newest = await heads();
+  const b = await plots.nth(0).boundingBox();
+  await page.mouse.move(b.x + b.width * 0.3, b.y + b.height / 2);
+  await page.waitForTimeout(150);
+  const then = await heads();
+  const dates = await page.locator('.bc-date').allInnerTexts();
+  check('breadth: pointed at, all six say the same day and its figures', dates.length === 6 && new Set(dates).size === 1 && /\d/.test(dates[0]) && then.filter((v, i) => v !== newest[i]).length >= 4, JSON.stringify({ dates, newest, then }));
+  check('breadth: a crosshair, as on the chart', (await plots.nth(0).evaluate((e) => getComputedStyle(e).cursor)) === 'crosshair');
+  if (dir) await page.screenshot({ path: `${dir}/breadth-hover.png` });
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.8, b.y + b.height / 2, { steps: 6 });
+  const held = await plots.nth(0).evaluate((e) => getComputedStyle(e).cursor);
+  await page.mouse.up();
+  const button = page.locator('.bc-back');
+  const can = (await button.count()) === 1;
+  check('breadth: dragged, it goes back in time, with a way back', can && held === 'grabbing', `${can} ${held}`);
+  if (dir) await page.screenshot({ path: `${dir}/breadth-back.png` });
+  if (can) await button.click();
+  await page.mouse.move(5, 790);
+  await page.waitForTimeout(200);
+  check('breadth: and back to the newest day', JSON.stringify(await heads()) === JSON.stringify(newest) && (await button.count()) === 0);
+  check('breadth: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** The rail (owner, 2026-12-25: "more UI/UX friendly, clear icons"): its lists, the one bin, and nothing cut off in a low window. */
+async function railFlow(browser) {
+  const dir = args.includes('--rail-shot') ? args[args.indexOf('--rail-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const list = page.locator('.rflyout');
+  await page.waitForTimeout(1200);
+  await page.locator('[aria-label="Every tool in Fibonacci, Gann and pitchforks"]').click();
+  await list.waitFor({ timeout: 4000 });
+  check('rail: fib, Gann and pitchforks in one list', (await list.locator('.cap').allInnerTexts()).join().toLowerCase() === 'fibonacci,gann,pitchforks' && (await list.locator('.rrow').count()) === 11);
+  await page.keyboard.press('Escape');
+  await page.mouse.click(box.x + 60, box.y + box.height - 90);
+  check('rail: closed by a press elsewhere', (await list.count()) === 0);
+  // A right click on a tool opens its list too.
+  await page.locator('.rail .rgroup').first().locator('button').first().click({ button: 'right' });
+  await list.waitFor({ timeout: 4000 });
+  await list.locator('.rrow > button:first-child', { hasText: /^Horizontal level/ }).click();
+  await page.mouse.click(box.x + 300, box.y + 300);
+  await page.waitForTimeout(600);
+  await page.keyboard.press('Alt+KeyT');
+  await page.mouse.click(box.x + 200, box.y + 500);
+  await page.mouse.click(box.x + 420, box.y + 420);
+  await page.waitForTimeout(700);
+  check('rail: two drawn, counted on the object tree', store.list.length === 2 && (await page.locator('.rail .count').innerText()) === '2', `${store.list.length}`);
+  const bin = page.locator('.rail .rgroup').last().locator('button').first();
+  if ((await page.locator('.dtoolbar').count()) === 0) await page.mouse.click(box.x + 310, box.y + 460);
+  await page.waitForTimeout(400);
+  await bin.click();
+  await page.waitForTimeout(600);
+  const left = () => page.locator('.rail .count').innerText();
+  check('rail: the bin deletes the one picked', (await left()) === '1' && (await list.count()) === 0, await left());
+  await bin.click();
+  await list.waitFor({ timeout: 4000 });
+  check('rail: with none picked it asks, and deletes nothing yet', (await left()) === '1' && (await list.locator('button').first().isDisabled()));
+  if (dir) await page.screenshot({ path: `${dir}/rail-bin.png` });
+  await list.locator('button', { hasText: 'Remove all 1' }).click();
+  await page.waitForTimeout(900);
+  const ask = page.locator('.dialog button', { hasText: /remove|delete|clear/i });
+  if (await ask.count()) await ask.first().click();
+  await page.waitForTimeout(500);
+  check('rail: all removed', (await page.locator('.rail .count').count()) === 0);
+  await page.setViewportSize({ width: 1300, height: 800 });
+  await page.waitForTimeout(400);
+  const fits = await page.evaluate(() => [document.querySelector('.rail').scrollHeight, document.querySelector('.rail').clientHeight]);
+  check('rail: all of it seen in a window 800 high', fits[0] <= fits[1] + 2, fits.join());
+  check('rail: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** The drawings a flow's server keeps: listed, created and changed as the server does. */
 function drawingStore() {
   const list = [];
@@ -2232,7 +2577,10 @@ async function typeOnChart(browser) {
     await page.waitForTimeout(150);
   };
   const again = async (x = tx + 30, y = ty - 9) => {
-    await page.mouse.dblclick(x, y);
+    // Picked, then Enter: a double click is its settings (below).
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(350);
+    await page.keyboard.press('Enter');
     await field.waitFor({ timeout: 4000 });
     await page.waitForTimeout(200);
   };
@@ -4851,6 +5199,13 @@ async function tradeMarks(browser) {
   check('trade marks: Show price writes it by the tags', priced[0] >= on[0] && wrote >= 3 && wrote <= 8, `${on[0]} → ${priced[0]}, written in ${wrote} places`);
   await settings();
   await tick('Show price').click();
+  // Rupees in its place: the same marks, more written by them.
+  await tick('Show amount in ₹').click();
+  await page.waitForTimeout(700);
+  if (dir) await page.screenshot({ path: `${dir}/trades-amount.png` });
+  check('trade marks: Show amount is kept with the chart', /"tradesAmount":"1"/.test(await page.evaluate(() => localStorage.getItem('tradoor:workspace'))));
+  await tick('Show amount in ₹').click();
+  await page.waitForTimeout(700);
   await page.locator('.cs-dialog .cs-group-head', { hasText: 'Buy and sell labels' }).locator('input').click();
   check('trade marks: with the marks off, the rest is greyed', await tick('Real trades').isDisabled());
   await close();
@@ -5035,7 +5390,7 @@ async function lineRows(page, hex) {
   const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
   await page.mouse.move(box.x + 4, box.y + box.height - 4);
   await page.waitForTimeout(350);
-  const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width * 0.5, height: box.height } });
+  const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
   const rows = await page.evaluate(async ([b64, hex]) => {
     const img = new Image();
     img.src = `data:image/png;base64,${b64}`;
@@ -5047,16 +5402,19 @@ async function lineRows(page, hex) {
     const rgb = parseInt(hex.slice(1), 16);
     const out = [];
     for (let y = 0; y < img.height; y++) {
-      let n = 0;
+      const at = [];
       for (let x = 0; x < img.width; x++) {
         const i = (y * img.width + x) * 4;
-        if (Math.abs(data[i] - (rgb >> 16)) + Math.abs(data[i + 1] - ((rgb >> 8) & 255)) + Math.abs(data[i + 2] - (rgb & 255)) < 60) n++;
+        if (Math.abs(data[i] - (rgb >> 16)) + Math.abs(data[i + 1] - ((rgb >> 8) & 255)) + Math.abs(data[i + 2] - (rgb & 255)) < 60) at.push(x);
       }
-      if (n > img.width * 0.3 && out.at(-1) !== y - 1) out.push(y);
+      // Short lines by the axis, their words just over them: the lowest of such rows is the line.
+      if (at.length < 36) continue;
+      if (out.length && y - out.at(-1).y < 22) out.pop();
+      out.push({ y, x: at[0] });
     }
     return out;
   }, [png.toString('base64'), hex]);
-  return { rows: rows.map((y) => box.y + y), box };
+  return { rows: rows.map((r) => box.y + r.y), xs: rows.map((r) => box.x + r.x), box };
 }
 
 /**
@@ -5083,7 +5441,7 @@ async function myPosition(browser) {
 
   // Dragged: a first stop, where it is let go. The average stays.
   const drag = async (from, by) => {
-    const x = first.box.x + first.box.width * 0.45;
+    const x = first.xs[0] + 20;
     // Picked first, then dragged, as an order's line is.
     await page.mouse.click(x, from);
     await page.waitForTimeout(400);
@@ -5098,6 +5456,16 @@ async function myPosition(browser) {
   const stopNow = await lineRows(page, STOP);
   check('my position: the average dragged sets a stop there, kept on the server', dragged && dragged.price < 1442 && dragged.price > 1300 && dragged.alert === null, JSON.stringify(state.stops));
   check('my position: the average itself has not moved', avgNow.rows.length === 1 && Math.abs(avgNow.rows[0] - first.rows[0]) < 12, `${first.rows} → ${avgNow.rows}`);
+  // The stop's own line, taken hold of at once.
+  const cand = first.box.x + first.box.width * 0.4;
+  await page.mouse.move(stopNow.xs[0] + 24, stopNow.rows[0]);
+  await page.mouse.down();
+  for (let k = 1; k <= 6; k++) await page.mouse.move(stopNow.xs[0] + 24, stopNow.rows[0] + 5 * k);
+  await page.mouse.up();
+  await page.waitForTimeout(900);
+  const once = state.stops.INE000M01.price;
+  check('my position: the stop dragged without a click first', once < dragged.price, `${dragged.price} → ${once}`);
+  check('my position: its lines begin at the last candle, not across the chart', first.xs[0] > cand && stopNow.xs[0] > cand, JSON.stringify([first.xs, stopNow.xs]));
   check('my position: the stop has a line of its own', stopNow.rows.length === 1 && stopNow.rows[0] > avgNow.rows[0], JSON.stringify(stopNow.rows));
 
   // Picked, with an alert.
@@ -5178,11 +5546,17 @@ async function myPosition(browser) {
     const { shares } = await sharesIn(page, await download.path(), [{ x: 0, y: 0, w: 1, h: 1, rgb: rgb(AVG) }, { x: 0, y: 0, w: 1, h: 1, rgb: rgb(STOP) }]);
     return shares;
   };
+  // The tab captured instead (Markup never opened): the strip is out of that as well.
+  const shot2 = (on) => page.evaluate((v) => {
+    document.documentElement.toggleAttribute('data-shooting', v);
+    return getComputedStyle(document.querySelector('.mypos')).visibility;
+  }, on);
+  check('my position: hidden while the tab is captured, back after', (await shot2(true)) === 'hidden' && (await shot2(false)) === 'visible');
   const without = await picture('picture-without');
   const back = await lineRows(page, AVG);
   await turn('Draw my position in pictures');
   const withIt = await picture('picture-with');
-  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] * 3 && withIt[0] > 0.0002, JSON.stringify({ without, withIt }));
+  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] * 3 && withIt[0] > 0.00005, JSON.stringify({ without, withIt }));
   check('my position: still on the chart after the picture', back.rows.length === 1);
 
   // The right-click menu's.
@@ -5261,6 +5635,60 @@ async function myPosition(browser) {
     await shot('holdings', h.page);
     await h.context.close();
   }
+}
+
+/**
+ * "Apply to all charts" and "Show on: Only this chart" with two charts side by side (owner, 2026-12-25): what is
+ * copied, what stays, and back again. Every trade is invented.
+ */
+async function applyCharts(browser) {
+  const dir = args.includes('--apply-shot') ? args[args.indexOf('--apply-shot') + 1] : null;
+  const server = mineServer();
+  const doc = workspace(CHART);
+  const [pid] = Object.keys(doc.panels);
+  doc.panels[pid] = { ...doc.panels[pid], studies: 'ema:50,rsi:14', studyStyles: { 'ema:50/line': '#ff8800,3,' }, chartTheme: { bull: '#3366ff' } };
+  doc.panels.two = { ...doc.panels[pid], studies: 'ema:20', studyStyles: {}, chartTheme: { bull: '#cc33cc' } };
+  doc.root = { kind: 'split', id: 'split-two', dir: 'row', sizes: [0.6, 0.4], children: [{ kind: 'tabs', id: 'tabs-1', panels: [pid], active: pid }, { kind: 'tabs', id: 'tabs-2', panels: ['two'], active: 'two' }] };
+  const { context, page, errors } = await open(browser, CHART, async () => null, { ...MP_SESSION, 'tradoor:workspace': JSON.stringify(doc) }, server.before);
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace')));
+  const strips = () => page.locator('.mypos').count();
+  const dialog = page.locator('.dialog.cs-dialog');
+  await page.locator('.mypos').first().waitFor({ timeout: 10_000 });
+  check('apply charts: both charts show the position to begin with', (await page.locator('.chartcol').count()) === 2 && (await strips()) === 2, `${await strips()}`);
+  await page.locator('.chartcol .cs-gear').first().click();
+  await dialog.waitFor({ timeout: 6000 });
+  await dialog.locator('.set-nav button', { hasText: /^My trades$/ }).click();
+  await dialog.locator('button', { hasText: /^Only this chart$/ }).click();
+  await page.waitForTimeout(700);
+  if (dir) await page.screenshot({ path: `${dir}/apply-only.png` });
+  const at = await page.locator('.mypos').first().boundingBox();
+  check('apply charts: only this chart: the second one is clear of it', (await strips()) === 1 && at.x < 700, `${await strips()} at ${at.x}`);
+
+  await dialog.locator('button', { hasText: 'Apply to all charts' }).click();
+  const box = dialog.locator('.cs-apply');
+  await box.waitFor({ timeout: 4000 });
+  check('apply charts: said before it is done, the trades left out', /indicators are replaced/.test(await box.innerText()) && !(await box.locator('.set-check', { hasText: 'My trades' }).locator('input').isChecked()));
+  if (dir) await page.screenshot({ path: `${dir}/apply-box.png` });
+  await box.locator('button', { hasText: /^Apply$/ }).click();
+  await page.waitForTimeout(900);
+  const done = await stored();
+  const [one, two] = [done.panels[pid], done.panels.two];
+  check('apply charts: the second chart has its indicators and their colours', two.studies === one.studies && JSON.stringify(two.studyStyles) === JSON.stringify(one.studyStyles) && one.studies === 'ema:50,rsi:14', JSON.stringify([two.studies, two.studyStyles]));
+  check('apply charts: and its candle colour', done.theme.bull === '#3366ff' && !two.chartTheme?.bull, JSON.stringify([done.theme.bull, two.chartTheme]));
+  check('apply charts: the position still on the first alone', (await strips()) === 1);
+  await dialog.locator('button', { hasText: /^Close$/ }).click();
+  if (dir) await page.screenshot({ path: `${dir}/apply-done.png` });
+  await page.locator('.toast', { hasText: 'Applied to 1 other chart' }).click();
+  await page.waitForTimeout(900);
+  const back = await stored();
+  check('apply charts: undone at a click', back.panels.two.studies === 'ema:20' && back.panels.two.chartTheme.bull === '#cc33cc' && back.theme.bull !== '#3366ff', JSON.stringify(back.panels.two));
+  await page.locator('.chartcol .cs-gear').first().click();
+  await dialog.locator('.set-nav button', { hasText: /^My trades$/ }).click();
+  await dialog.locator('button', { hasText: /^All charts$/ }).click();
+  await page.waitForTimeout(700);
+  check('apply charts: the position on both again', (await strips()) === 2);
+  check('apply charts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 /**
@@ -5344,6 +5772,10 @@ async function chartSettings(browser) {
     await dialog.locator(`.cs-show[data-show="${label}"] input`).click();
     await close();
   };
+  // With NSE shut there is no close to count down to: the countdown is rightly not there.
+  const ist = new Date(Date.now() + 5.5 * 3_600_000).toISOString();
+  const holidays = (await import('node:fs')).readFileSync(new URL('../src/lib/market-clock.ts', import.meta.url), 'utf8');
+  const shut = [0, 6].includes(new Date(ist).getUTCDay()) || holidays.includes(`'${ist.slice(0, 10)}'`) || ist.slice(11, 16) < '09:15' || ist.slice(11, 16) >= '15:30';
   for (const label of labels) {
     await flip(label);
     const off = await look();
@@ -5351,7 +5783,7 @@ async function chartSettings(browser) {
     const again = await look();
     const [moved, left] = [await same(plain, off, /Price tag|Countdown/.test(label)), await same(plain, again)];
     if (dir && left >= 15) for (const [n, png] of [['plain', plain], ['back', again]]) (await import('node:fs')).writeFileSync(`${dir}/${label.replace(/\W/g, '')}-${n}.png`, png);
-    check(`chart settings: ${label} is seen on the chart, and back`, moved > 15 && (left < 15 || label === 'Info box'), `${moved} pixels, ${left} left`);
+    check(`chart settings: ${label} is seen on the chart, and back`, (moved > 15 || (label === 'Countdown' && shut)) && (left < 15 || label === 'Info box'), `${moved} pixels, ${left} left`);
     // The info box put back is laid out afresh, its letters a hair different: the next are held against that.
     plain = again;
   }
@@ -5436,6 +5868,239 @@ async function chartSettings(browser) {
   check('chart settings: the info box’s fields open in place of it', (await page.locator('.info-settings').count()) === 1 && (await dialog.count()) === 0);
   await page.keyboard.press('Escape');
   check('chart settings: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * Frames round pictures (owner, 2026-12-25: "all nine, but make it customizable ... 15-20 different styles"): none until
+ * one is chosen; the chart's Frame button opens the window; each of the twenty backgrounds is its own and its words read
+ * on it; a framed chart is its own pixels to the last one, in the size and background chosen, copied and saved; the
+ * camera buttons then use it, the workspace's too; kept after a reload; his own image stays in this browser; Reset; none
+ * again. `--frames-shot DIR` keeps the pictures and the window.
+ */
+async function frames(browser) {
+  const dir = args.includes('--frames-shot') ? args[args.indexOf('--frames-shot') + 1] : null;
+  const { readFileSync, copyFileSync } = await import('node:fs');
+  const server = mineServer();
+  const { context, page, errors } = await open(browser, { ...CHART, buySell: undefined }, async () => null, { ...MP_SESSION, 'tradoor:export-handle': '@madeup' }, async (c) => {
+    await server.before(c);
+    // What is written to the clipboard, and whether it was begun in the click itself.
+    await c.addInitScript(() => {
+      navigator.clipboard.write = (items) => {
+        window.__inClick = !!window.event || navigator.userActivation.isActive;
+        window.__given = performance.now();
+        return items[0].getType('image/png').then((b) => { window.__copied = b; window.__made = performance.now(); });
+      };
+    });
+  });
+  const win = page.locator('.fr-dialog');
+  /** A background's tile, its group opened if it is not. */
+  const tile = async (id) => {
+    const it = win.locator(`.fr-tile[data-bg="${id}"]`);
+    for (const h of await win.locator('.fr-head').all()) {
+      if (await it.count()) break;
+      if ((await h.getAttribute('aria-expanded')) === 'false') await h.click();
+    }
+    return it;
+  };
+  const camera = page.locator('.chartcol [data-tip^="Copy a 4K picture"]');
+  const opened = async (from = '.chartcol [data-tip^="Frame a picture of this chart"]') => {
+    await page.locator(from).first().click();
+    await win.waitFor({ timeout: 10_000 });
+    await page.locator('.fr-view canvas:not([hidden])').waitFor({ timeout: 40_000 });
+    await page.waitForTimeout(500);
+  };
+  const shut = async () => (await page.keyboard.press('Escape'), page.waitForTimeout(200));
+  /** A picture's size, and pixels of it: at shares of its width and height, or whole numbers from a corner. */
+  const read = (b64, at) => page.evaluate(async ([b64, at]) => {
+    const b = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+    const c = Object.assign(document.createElement('canvas'), { width: b.width, height: b.height });
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(b, 0, 0);
+    return { w: b.width, h: b.height, px: at.map(([x, y]) => [...g.getImageData(x < 1 ? Math.floor(x * b.width) : x, y < 1 ? Math.floor(y * b.height) : y, 1, 1).data].slice(0, 3)) };
+  }, [b64, at]);
+  const copied = async (press) => {
+    await page.evaluate(() => (window.__copied = undefined));
+    await press();
+    await page.waitForFunction(() => window.__copied, null, { timeout: 60_000 });
+    return page.evaluate(async () => {
+      const bytes = new Uint8Array(await window.__copied.arrayBuffer());
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 32_768) s += String.fromCharCode(...bytes.subarray(i, i + 32_768));
+      return btoa(s);
+    });
+  };
+  const saved = async (press, name) => {
+    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), press()]);
+    const path = await d.path();
+    if (dir) copyFileSync(path, `${dir}/${name}.png`);
+    return { name: d.suggestedFilename(), b64: readFileSync(path).toString('base64') };
+  };
+  const near = (a, b, by = 12) => a.every((v, i) => Math.abs(v - b[i]) <= by);
+  const say = (px) => px.map((p) => p.join(',')).join(' ');
+
+  // None until chosen: the camera's picture is the chart alone.
+  const plain = await read(await copied(() => camera.click()), [[2, 2], [0.5, 0.5]]);
+  check('frames: none until one is chosen, 4K across', plain.w === 3840, `${plain.w} × ${plain.h}`);
+  check('frames: the notice of a copied chart offers one', /put a frame around it/.test(await page.locator('.toast').last().innerText()));
+  await page.locator('.toast', { hasText: 'Chart copied' }).last().click();
+  await win.waitFor({ timeout: 10_000 });
+  check('frames: its click opens the window with No frame chosen', (await win.locator('.fr-none').getAttribute('aria-pressed')) === 'true');
+  const same = await read(await copied(() => win.locator('button', { hasText: /^\s*Copy$/ }).click()), [[2, 2]]);
+  check('frames: No frame copies the picture as it was', same.w === plain.w && same.h === plain.h);
+  await shut();
+  await opened();
+
+  // Every background: its own look, and words that read.
+  await (await tile('aurora')).click();
+  await win.locator('.cs-show', { hasText: 'Title' }).click();
+  await win.locator('.cs-show', { hasText: 'Your name' }).click();
+  const ids = [];
+  const heads = win.locator('.fr-head');
+  for (let k = 0; k < (await heads.count()); k++) {
+    if ((await heads.nth(k).getAttribute('aria-expanded')) === 'false') await heads.nth(k).click();
+    ids.push(...(await win.locator('.fr-tile').evaluateAll((l) => l.map((e) => e.dataset.bg))));
+    check(`frames: ${await heads.nth(k).getAttribute('data-group')} open, the others shut`, (await win.locator('.fr-head[aria-expanded="true"]').count()) === 1);
+  }
+  const looks = new Set();
+  const poor = [];
+  for (const id of ids) {
+    await (await tile(id)).click();
+    await page.waitForTimeout(150);
+    const got = await page.evaluate(() => {
+      const c = document.querySelector('.fr-view canvas');
+      const g = c.getContext('2d');
+      const lum = (p) => [0.2126, 0.7152, 0.0722].reduce((s, k, i) => s + k * ((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))(p[i] / 255), 0);
+      // The title's band, as wide as its letters: its darkest and lightest are the ink and what it stands on.
+      const band = (y0, y1) => {
+        const d = g.getImageData(Math.round(c.width * 0.44), Math.round(c.height * y0), Math.round(c.width * 0.1), Math.max(2, Math.round(c.height * (y1 - y0)))).data;
+        const l = [];
+        for (let i = 0; i < d.length; i += 4) l.push(lum([d[i], d[i + 1], d[i + 2]]));
+        l.sort((a, b) => a - b);
+        return (l.at(-3) + 0.05) / (l[2] + 0.05);
+      };
+      const spot = [[0.02, 0.03], [0.97, 0.04], [0.03, 0.95], [0.96, 0.96], [0.5, 0.985]].map(([x, y]) => [...g.getImageData(Math.floor(x * c.width), Math.floor(y * c.height), 1, 1).data].slice(0, 3).map((v) => v >> 3).join());
+      return { title: band(0.06, 0.1), spot: spot.join(' ') };
+    });
+    looks.add(got.spot);
+    if (got.title < 4.4) poor.push(`${id} ${got.title.toFixed(1)}`);
+    if (dir) await win.screenshot({ path: `${dir}/window-${id}.png` });
+  }
+  check('frames: thirty-three backgrounds and a colour of his own, no two alike', ids.length === 34 && looks.size === 34, `${ids.length}, ${looks.size} looks`);
+  check('frames: the title reads on every one', poor.length === 0, poor.join(', '));
+
+  // One colour, square: size, corners and the chart's own pixels.
+  await (await tile('plain')).click();
+  await win.locator('.fr-shapes button', { hasText: '1:1' }).click();
+  await win.locator('input[aria-label="Your own words"]').fill('Breaking out');
+  await win.locator('.cs-show', { hasText: 'Window bar' }).click();
+  const said = (await win.locator('.fr-size').innerText()).match(/(\d+) × (\d+)/);
+  const bare = await saved(() => win.locator('button', { hasText: 'Download' }).click(), 'chart-square');
+  const square = await read(bare.b64, [[2, 2], [0.99, 0.01], [0.01, 0.99], [0.99, 0.99]]);
+  check('frames: a square picture as large as it says, the chart not made smaller', square.w === square.h && square.w === Number(said[1]) && square.w > 3840, `${square.w} × ${square.h}, says ${said?.[0]}`);
+  check('frames: the colour chosen in every corner', square.px.every((p) => near(p, [47, 109, 246], 2)), say(square.px));
+  const whole = await page.evaluate(async ([a, b]) => {
+    const pixels = async (b64) => {
+      const m = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+      const c = Object.assign(document.createElement('canvas'), { width: m.width, height: m.height });
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(m, 0, 0);
+      return { w: m.width, h: m.height, g };
+    };
+    const [p, q] = [await pixels(a), await pixels(b)];
+    const x0 = Math.round((q.w - p.w) / 2);
+    // Where the card is: down the middle, the row whose strip is the chart's own.
+    const strip = p.g.getImageData(400, 600, 2600, 1).data;
+    for (let y = 600; y < q.h; y++) {
+      const got = q.g.getImageData(x0 + 400, y, 2600, 1).data;
+      let bad = 0;
+      for (let i = 0; i < got.length && bad < 8; i++) if (Math.abs(got[i] - strip[i]) > 1) bad++;
+      if (bad >= 8) continue;
+      const y0 = y - 600;
+      const [m, n] = [p.g.getImageData(80, 200, p.w - 480, p.h - 260).data, q.g.getImageData(x0 + 80, y0 + 200, p.w - 480, p.h - 260).data];
+      let off = 0;
+      for (let i = 0; i < m.length; i += 4) if (Math.abs(m[i] - n[i]) + Math.abs(m[i + 1] - n[i + 1]) + Math.abs(m[i + 2] - n[i + 2]) > 3) off++;
+      if (off < 4000) return { y0, off, fits: y0 + p.h < q.h };
+    }
+    return null;
+  }, [(await saved(async () => { await win.locator('.fr-none').click(); await win.locator('button', { hasText: 'Download' }).click(); }, 'chart-none')).b64, bare.b64]);
+  check('frames: the chart in it is the chart, pixel for pixel, nothing cut', !!whole && whole.off === 0 && whole.fits, JSON.stringify(whole));
+  await (await tile('plain')).click();
+  await shut();
+  check('frames: Escape shuts it', (await win.count()) === 0);
+
+  // The camera uses it from then on, a reload between; the write begun in the click.
+  await page.reload({ waitUntil: 'load' });
+  await page.locator('.mypos').waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(1200);
+  const after = await read(await copied(() => camera.click()), [[2, 2]]);
+  const timing = await page.evaluate(() => ({ inClick: window.__inClick, wait: window.__made - window.__given }));
+  check('frames: kept after a reload, the camera’s copy has it', after.w === square.w && after.h === square.h && near(after.px[0], [47, 109, 246], 2), `${after.w} × ${after.h} ${say(after.px)}`);
+  check('frames: the copy is begun before the picture is made, as Safari needs', timing.inClick && timing.wait > 20, JSON.stringify(timing));
+
+  // The workspace's: its button, its own words, and the camera.
+  await opened('.topbar [data-tip^="Frame a picture of the workspace"]');
+  await win.locator('input[aria-label="Your own words"]').fill('My morning');
+  await win.locator('.fr-shapes button', { hasText: '16:9' }).click();
+  await (await tile('graph')).click();
+  await page.waitForTimeout(300);
+  if (dir) await win.screenshot({ path: `${dir}/window-workspace.png` });
+  const space = await read(await copied(() => win.locator('button', { hasText: /^\s*Copy$/ }).click()), [[3, 3], [0.5, 0.5]]);
+  await shut();
+  const spaceSaved = await saved(() => page.locator('.topbar [data-tip^="Save a sharp picture"]').click(), 'workspace-wide');
+  const space2 = await read(spaceSaved.b64, [[3, 3]]);
+  check('frames: the workspace framed, 16:9 and no smaller than it is without', Math.abs(space.w / space.h - 16 / 9) < 0.002 && space.w > 3000 && near(space.px[0], [251, 250, 244], 40), `${space.w} × ${space.h} ${say(space.px)}`);
+  check('frames: its camera button saves the same', space2.w === space.w && space2.h === space.h && /^stonky-workspace-/.test(spaceSaved.name), `${space2.w} × ${space2.h} ${spaceSaved.name}`);
+  // My position's lines and strip: in neither, as without a frame.
+  const rgb = (hex) => hex.match(/\w\w/g).map((v) => parseInt(v, 16));
+  const info = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--info').trim());
+  const { shares } = await page.evaluate(async ([b64, c]) => {
+    const m = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+    const k = Object.assign(document.createElement('canvas'), { width: m.width, height: m.height });
+    const g = k.getContext('2d');
+    g.drawImage(m, 0, 0);
+    const d = g.getImageData(0, 0, m.width, m.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - c[0]) + Math.abs(d[i + 1] - c[1]) + Math.abs(d[i + 2] - c[2]) < 10) n++;
+    return { shares: n / (d.length / 4) };
+  }, [spaceSaved.b64, rgb(info)]);
+  check('frames: My position is in none of it', shares < 0.0002, String(shares));
+
+  // His own image: kept here, there after a reload, sent nowhere; Reset; none again.
+  const asked = [];
+  page.on('request', (r) => r.method() !== 'GET' && asked.push(`${r.method()} ${new URL(r.url()).pathname} ${(r.postDataBuffer()?.length ?? 0)}`));
+  await opened();
+  const red = await page.evaluate(() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 3000, height: 1000 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#c81e1e';
+    g.fillRect(0, 0, 3000, 1000);
+    return c.toDataURL('image/png').split(',')[1];
+  });
+  await tile('plain');
+  const pick = win.locator('input[aria-label="Background image"]');
+  await pick.setInputFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }]);
+  await page.waitForTimeout(400);
+  check('frames: a file that is no picture is said', /not a picture/.test(await win.locator('[role=alert]').innerText()));
+  await pick.setInputFiles([{ name: 'mine.png', mimeType: 'image/png', buffer: Buffer.from(red, 'base64') }]);
+  await win.locator('.fr-tile[data-bg="image"].on').waitFor({ timeout: 6000 });
+  await shut();
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3500);
+  const own = await read(await copied(() => camera.click()), [[2, 2], [0.99, 0.99]]);
+  check('frames: his own image, there after a reload', own.px.every((p) => near(p, [200, 30, 30], 6)), say(own.px));
+  check('frames: and sent nowhere', asked.every((a) => Number(a.split(' ')[2]) < 60_000 && !/image|frame|upload/.test(a)), asked.join(' | '));
+  await opened();
+  await win.locator('button', { hasText: 'Forget it' }).click();
+  await win.locator('button', { hasText: 'Reset' }).click();
+  await page.waitForTimeout(300);
+  check('frames: Reset is the frame as it came', (await (await tile('aurora')).getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-shapes button', { hasText: 'As it is' }).getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-tile[data-bg="image"]').count()) === 0);
+  await win.locator('.fr-none').click();
+  check('frames: with none, the rest is greyed', await win.locator('.fr-shapes button').first().isDisabled());
+  await shut();
+  const last = await read(await copied(() => camera.click()), [[2, 2]]);
+  check('frames: No frame, and the camera’s picture is the chart alone again', last.w === plain.w && last.h === plain.h, `${last.w} × ${last.h}`);
+  check('frames: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -5896,7 +6561,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['breadth charts', breadthCharts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

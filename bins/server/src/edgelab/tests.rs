@@ -500,6 +500,10 @@ fn real_shaped(dir: &Path, stocks: usize, days: usize, older: usize) -> Arc<Edge
                 px /= 5.0;
                 prev = paise(px);
             }
+            // Split in ten and nobody told: the previous close in the file is the old one.
+            if kind == 8 && k % 160 == 8 && i == older + days * 3 / 4 {
+                px /= 10.0;
+            }
             let open = px * (1.0 + (unit() - 0.5) * 0.01);
             px = (px * (1.0 + common[i] + if up { 0.0012 } else { -0.0012 } + (unit() - 0.5) * 0.05)).max(1.0);
             // Away for two months.
@@ -558,7 +562,8 @@ fn real_shaped(dir: &Path, stocks: usize, days: usize, older: usize) -> Arc<Edge
 fn finished(lab: &Arc<EdgeLab>, id: &str) -> Value {
     for _ in 0..60_000 {
         let v = lab.get(id).unwrap();
-        if v["status"] != "running" {
+        // Its progress goes a moment after it is saved as done.
+        if v["status"] != "running" && v.get("progress").is_none() {
             return v;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -579,6 +584,20 @@ fn keys(v: &Value, at: String, out: &mut std::collections::BTreeSet<String>) {
     }
 }
 
+fn same_keys(ours: &Value, mock: &str) {
+    let [a, b] = [ours, &serde_json::from_str(mock).unwrap()].map(|v| {
+        let mut out = std::collections::BTreeSet::new();
+        keys(v, String::new(), &mut out);
+        out
+    });
+    // A small market may have no torn price among its trades: what one looks like is checked against its shape.
+    let torn = |k: &&String| k.contains(".torn[].");
+    assert_eq!(a.symmetric_difference(&b).filter(|k| !torn(k)).collect::<Vec<_>>(), Vec::<&String>::new());
+    let shape = serde_json::to_value(tradoor_edgelab::plans::mine::Torn::default()).unwrap();
+    let theirs: Vec<&str> = b.iter().filter(torn).filter_map(|k| k.split(".torn[].").nth(1)).collect();
+    assert!(theirs.is_empty() || theirs == shape.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), "{theirs:?}");
+}
+
 #[test]
 fn swing_plans_on_the_files_as_the_server_keeps_them() {
     let dir = temp_dir("plans");
@@ -597,13 +616,29 @@ fn swing_plans_on_the_files_as_the_server_keeps_them() {
     assert!(p["earlier"]["entries"][0]["n"].as_u64() > Some(0), "{}", p["earlier"]);
     assert!(p["earlier"]["to"].as_str() < Some("2018-01-01"));
     // The page's mock has the shape sent here: every key of either is the other's.
-    let mock: Value = serde_json::from_str(include_str!("../../../../web/scripts/mock-plans.json")).unwrap();
-    let (mut ours, mut theirs) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-    keys(&v, String::new(), &mut ours);
-    keys(&mock, String::new(), &mut theirs);
-    assert_eq!(ours.symmetric_difference(&theirs).collect::<Vec<_>>(), Vec::<&String>::new());
+    same_keys(&v, include_str!("../../../../web/scripts/mock-plans.json"));
     // The same days again: the answer there is. Another account: worked out anew.
     assert_eq!(lab.start(cfg.clone()).unwrap(), id);
+    // My exit plan on the same files: an answer of its own, kept as well, and the page's mock has its shape.
+    let mine = RunConfig { mode: Mode::ExitPlan, ..RunConfig::default() };
+    let own = lab.start(mine.clone()).unwrap();
+    assert_ne!(own, id);
+    let v = finished(&lab, &own);
+    assert_eq!(v["status"], "done", "{}", v["error"]);
+    let p = &v["result"]["exitPlan"];
+    assert_eq!((p["stocks"].as_u64(), p["gone"].as_u64(), p["rows"].as_array().map(Vec::len), p["accounts"].as_array().map(Vec::len)), (Some(95), Some(10), Some(30), Some(16)));
+    assert!(p["rows"][0]["trades"].as_u64() > Some(30), "{}", p["rows"][0]);
+    assert_eq!((v["variants"].as_array().map(Vec::len), lab.start(mine).unwrap()), (Some(4), own));
+    same_keys(&v, include_str!("../../../../web/scripts/mock-my-exit.json"));
+    // And my entry and exit.
+    let both = lab.start(RunConfig { mode: Mode::EntryPlan, ..RunConfig::default() }).unwrap();
+    let v = finished(&lab, &both);
+    assert_eq!(v["status"], "done", "{}", v["error"]);
+    let p = &v["result"]["entryPlan"];
+    assert_eq!((p["rows"].as_array().map(Vec::len), p["accounts"].as_array().map(Vec::len), p["stocks"].as_u64()), (Some(70), Some(28), Some(95)));
+    assert!(p["setups"].as_array().unwrap().iter().map(|s| s["signals"].as_u64().unwrap()).sum::<u64>() > 0, "{}", p["setups"]);
+    assert_eq!(v["variants"].as_array().map(Vec::len), Some(2));
+    same_keys(&v, include_str!("../../../../web/scripts/mock-my-entry.json"));
     let mut other = cfg;
     other.plans.risk_pct = 2.0;
     let again = lab.start(other).unwrap();
@@ -624,16 +659,21 @@ fn time_the_swing_plans() {
         let started = std::time::Instant::now();
         (lab.source)().gone(&AtomicBool::new(false));
         let left = started.elapsed();
-        // The most memory from here on: making the market took its own.
-        let _ = std::fs::write("/proc/self/clear_refs", "5");
-        let started = std::time::Instant::now();
-        let id = lab.start(RunConfig { mode: Mode::Plans, ..RunConfig::default() }).unwrap();
-        let v = finished(&lab, &id);
-        assert_eq!(v["status"], "done", "{}", v["error"]);
-        let peak = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default().to_string();
-        println!("2,300 stocks x {} days: {:?}, of it {left:?} reading those that left; {peak}; {} bytes", 2_000 + older, started.elapsed(), v.to_string().len());
-        if let Ok(path) = std::env::var("PLANS_JSON") {
-            std::fs::write(path, v.to_string()).unwrap();
+        // My exit plan reads no older years: once is enough.
+        for (mode, file) in [(Mode::EntryPlan, "ENTRY_PLAN_JSON"), (Mode::ExitPlan, "EXIT_PLAN_JSON"), (Mode::Plans, "PLANS_JSON")].into_iter().filter(|m| older == 0 || m.0 == Mode::Plans) {
+            // The most memory from here on: making the market took its own.
+            let _ = std::fs::write("/proc/self/clear_refs", "5");
+            let started = std::time::Instant::now();
+            let id = lab.start(RunConfig { mode, ..RunConfig::default() }).unwrap();
+            let v = finished(&lab, &id);
+            assert_eq!(v["status"], "done", "{}", v["error"]);
+            let peak = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default().to_string();
+            println!("{mode:?}, 2,300 stocks x {} days: {:?}, of it {left:?} reading those that left; {peak}; {} bytes", 2_000 + older, started.elapsed(), v.to_string().len());
+            if let Ok(path) = std::env::var(file) {
+                std::fs::write(path, v.to_string()).unwrap();
+            }
         }
     }
 }
+
+mod tracking;

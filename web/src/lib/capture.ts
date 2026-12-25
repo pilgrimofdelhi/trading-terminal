@@ -10,21 +10,12 @@
  */
 import { call } from '../engine/client';
 import { errorText } from './api';
+import { canWrite, finished, frameHint, keep, openFrame } from './frame-out';
+import type { Subject } from './frame-layout';
 import { toast } from './toasts';
 
 /** Across, in pixels: 4K, the width of a screenshot worth keeping. */
 export const CAPTURE_WIDE = 3840;
-
-function keep(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-const canWrite = (): boolean => typeof ClipboardItem === 'function' && typeof navigator.clipboard?.write === 'function';
 
 /** What a picture says it is of, top left: see capture-title. */
 export interface CaptureTitle {
@@ -41,20 +32,38 @@ export interface CaptureTitle {
   mark?: { x: number; y: number };
 }
 
+/** The chart in `slot` drawn again, with its title on. */
+const taken = (slot: string, title: CaptureTitle): Promise<HTMLCanvasElement> =>
+  Promise.all([call('capture', { id: slot, wide: CAPTURE_WIDE, mark: false }), import('./capture-title')]).then(([shot, { titled }]) => titled(shot, title));
+
+/** A frame's title spells the timeframe out. */
+const subject = (title: CaptureTitle): Subject => ({ kind: 'chart', symbol: title.symbol, detail: title.detail.replace(/^[DWM](?= )/, (t) => ({ D: 'Daily', W: 'Weekly', M: 'Monthly' })[t]!) });
+
 /**
  * Copy the chart in `slot`; `save` writes the file instead, as does a browser
- * that refuses the clipboard. `name` is what the file is called.
+ * that refuses the clipboard. `name` is what the file is called. In the frame
+ * kept, where one is on; the notice's click goes to the Frame window with this
+ * same picture.
  */
 export function captureChart(slot: string, name: string, title: CaptureTitle, save = false): void {
-  const picture = Promise.all([call('capture', { id: slot, wide: CAPTURE_WIDE, mark: false }), import('./capture-title')]).then(([shot, { titled }]) => titled(shot, title));
+  const of = subject(title);
+  const canvas = taken(slot, title);
+  const picture = canvas.then((c) => finished(c, of)).then((f) => f.blob);
+  const said = (what: string, then = '') => toast({ tone: 'info', title: what, body: `${then}${frameHint()}`, action: () => openFrame({ of, picture: canvas, name }) }, 8_000);
   const failed = (e: unknown) => toast({ tone: 'warn', title: 'Picture not taken', body: errorText(e) });
+  const file = () => picture.then((blob) => (keep(blob, name), said('Chart picture saved')), failed);
   if (save || !canWrite()) {
-    picture.then((blob) => keep(blob, name), failed);
+    void file();
     return;
   }
   navigator.clipboard.write([new ClipboardItem({ 'image/png': picture })]).then(
-    () => toast({ tone: 'info', title: 'Chart copied', body: 'Paste it anywhere; hold shift to save the file instead.' }, 4_000),
+    () => said('Chart copied', 'Paste it anywhere. '),
     // A browser that would not take it still gives the file.
-    () => picture.then((blob) => keep(blob, name), failed),
+    file,
   );
+}
+
+/** The chart in `slot`, straight to the Frame window. */
+export function frameChart(slot: string, name: string, title: CaptureTitle): void {
+  openFrame({ of: subject(title), picture: taken(slot, title), name });
 }

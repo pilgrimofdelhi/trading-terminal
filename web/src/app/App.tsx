@@ -776,6 +776,9 @@ function Overlays() {
   );
 }
 
+/** The workspace's picture: saved, or in the Frame window. */
+const shot = (how: 'shootWorkspace' | 'frameWorkspace') => void import('../lib/workspace-shot').then((m) => m[how]()).catch((e) => toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: String(e?.message ?? e) }));
+
 /**
  * The browser's own menu — Reload, Save as, Inspect — is never what is wanted
  * over a chart or a list, and it buries the app's own menus. Panels that have
@@ -884,10 +887,12 @@ export function App() {
         <button
           class="item icon"
           data-tip="Save a sharp picture of the whole workspace (PNG, 4K across)"
-          aria-label={tl('Save a picture of the workspace')}
-          onClick={() => void import('../lib/workspace-shot').then((m) => m.shootWorkspace()).catch((e) => toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: String(e?.message ?? e) }))}
+          onClick={() => shot('shootWorkspace')}
         >
           <Icon name="camera" size={13} />
+        </button>
+        <button class="item icon" data-tip="Frame a picture of the workspace, then copy or save it" onClick={() => shot('frameWorkspace')}>
+          <Icon name="frame" size={13} />
         </button>
         <span class="layout-at end">
           <button class="item icon" classList={{ on: topMenu() === 'grid' }} data-tip="Charts on screen, and what they keep in step" aria-label={tl('Charts on screen')} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle('grid')}>

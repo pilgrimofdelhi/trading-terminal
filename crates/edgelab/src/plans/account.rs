@@ -32,6 +32,8 @@ pub struct Script {
     pub risk: f64,
     /// (session, units bought or under 0 sold, price), at that session's open.
     pub fills: Vec<(u32, f64, f64)>,
+    /// By fill: made during the day, not at its open. Its money is there the next day. Empty: all at the open.
+    pub within: Vec<bool>,
     /// The session after which a stock that stopped trading is written out at its last close.
     pub gone: Option<u32>,
 }
@@ -45,6 +47,8 @@ pub enum Order {
     Strongest,
     /// By chance, from a seed ([`traded`] takes the middle one of many).
     Random(u64),
+    /// As the list has them.
+    Given,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,16 +60,65 @@ pub struct Rules {
     pub idle: f64,
 }
 
+/// What an account holds of one stock.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Lot {
+    /// ₹ of its plan, shares held, and what they cost.
+    pub plan: f64,
+    pub units: f64,
+    pub cost: f64,
+    pub got: f64,
+    /// The script's own units still held, for a plan of ₹1.
+    pub whole: f64,
+}
+
+impl Lot {
+    /// A fill's part of what is held (`units` under 0) sold at its price: what came in, and the charges.
+    pub fn sell(&mut self, units: f64, price: f64, charge: impl Fn(f64) -> f64) -> (f64, f64) {
+        let part = (-units / self.whole).min(1.0);
+        let rs = self.units * part * price;
+        let c = charge(rs);
+        self.got += rs - c;
+        self.units *= 1.0 - part;
+        self.whole += units;
+        (rs - c, c)
+    }
+
+    /// A fill bought, as far as the cash goes, the charges with it: what was paid in charges.
+    pub fn buy(&mut self, units: f64, price: f64, cash: &mut f64, charge: impl Fn(f64) -> f64) -> f64 {
+        let want = units * self.plan * price;
+        // What cash allows, the charges with it.
+        let rs = want.min(*cash / 1.005).max(0.0);
+        self.whole += units;
+        if rs <= 1.0 {
+            return 0.0;
+        }
+        let c = charge(rs);
+        *cash -= rs + c;
+        self.units += rs / price;
+        self.cost += rs + c;
+        c
+    }
+
+    pub fn sold(&self) -> bool {
+        self.whole <= 1e-12 || self.units <= 0.0
+    }
+}
+
+/// ₹ a new position gets, its first exit `stop` percent under the price paid; none without a place or cash for it.
+pub(super) fn place(held: usize, cash: f64, equity: f64, risk: f64, stop: f64) -> Option<f64> {
+    (held < POSITIONS && cash >= equity * 0.01).then(|| equity * (risk / stop).min(MOST / 100.0))
+}
+
+/// The charges on an order of `rs` ₹.
+pub(super) fn charge(model: &ChargesModel, buy: bool, rs: f64, day: Day) -> f64 {
+    model.estimate(&[OrderFill { buy, qty: 1.0, price: rs, day: day_str(day) }], true).total
+}
+
 struct Held {
     script: usize,
     next: usize,
-    /// ₹ of its plan, shares held, and what they cost.
-    plan: f64,
-    units: f64,
-    cost: f64,
-    got: f64,
-    /// The script's own units still held, for a plan of ₹1.
-    whole: f64,
+    lot: Lot,
 }
 
 /// What an account did, day by day.
@@ -86,36 +139,34 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
     let mut cash = rules.capital;
     let mut held: BTreeMap<u32, Held> = BTreeMap::new();
     let close = |stock: u32, at: usize| closes.get(&stock).and_then(|(first, v)| v.get(at.checked_sub(*first as usize)?.min(v.len().checked_sub(1)?))).map_or(0.0, |c| *c as f64);
-    let charge = |buy: bool, rs: f64, at: usize| model.estimate(&[OrderFill { buy, qty: 1.0, price: rs, day: day_str(days[at]) }], true).total;
+    let charge = |buy: bool, rs: f64, at: usize| charge(model, buy, rs, days[at]);
     let mut upcoming = scripts.partition_point(|s| (s.fills[0].0 as usize) < from);
     let mut invested = 0.0;
+    let sale = |h: &mut Held, units: f64, price: f64, at: usize| {
+        h.next += 1;
+        h.lot.sell(units, price, |rs| charge(false, rs, at))
+    };
     let mut seed = if let Order::Random(s) = order { s | 1 } else { 1 };
     for at in from..=to {
         let before = at.saturating_sub(1).max(from);
-        let worth = |held: &BTreeMap<u32, Held>, cash: f64, at: usize| cash + held.iter().map(|(s, h)| h.units * close(*s, at)).sum::<f64>();
+        let worth = |held: &BTreeMap<u32, Held>, cash: f64, at: usize| cash + held.iter().map(|(s, h)| h.lot.units * close(*s, at)).sum::<f64>();
         cash *= 1.0 + rules.idle / 100.0 / 252.0;
         // The open: what is held first, as each trade does; sales before buys, so their cash is there.
         let mut done = Vec::new();
         for (&stock, h) in held.iter_mut() {
             let s = &scripts[h.script];
-            while let Some(&(_, units, price)) = s.fills.get(h.next).filter(|f| f.0 as usize == at && f.1 < 0.0) {
-                h.next += 1;
-                let part = (-units / h.whole).min(1.0);
-                let rs = h.units * part * price;
-                let c = charge(false, rs, at);
-                (cash, out.costs) = (cash + rs - c, out.costs + c);
-                h.got += rs - c;
-                h.units *= 1.0 - part;
-                h.whole += units;
+            while let Some(&(_, units, price)) = s.fills.get(h.next).filter(|f| f.0 as usize == at && f.1 < 0.0 && s.within.get(h.next) != Some(&true)) {
+                let (rs, c) = sale(h, units, price, at);
+                (cash, out.costs) = (cash + rs, out.costs + c);
             }
-            if s.gone.is_some_and(|g| at > g as usize) && h.units > 0.0 {
-                let rs = h.units * close(stock, at);
+            if s.gone.is_some_and(|g| at > g as usize) && h.lot.units > 0.0 {
+                let rs = h.lot.units * close(stock, at);
                 cash += rs;
-                h.got += rs;
-                h.units = 0.0;
+                h.lot.got += rs;
+                h.lot.units = 0.0;
                 h.next = s.fills.len();
             }
-            if h.whole <= 1e-12 || h.units <= 0.0 {
+            if h.lot.sold() {
                 // Sold: a buy back needs a new place, and is not taken here.
                 done.push(stock);
             }
@@ -123,24 +174,11 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
         for stock in done {
             if let Some(h) = held.remove(&stock) {
                 out.trades += 1;
-                out.won += (h.got > h.cost) as usize;
+                out.won += (h.lot.got > h.lot.cost) as usize;
             }
         }
         // What was paid in charges for it.
-        let buy = |h: &mut Held, units: f64, price: f64, cash: &mut f64| {
-            let want = units * h.plan * price;
-            // What cash allows, the charges with it.
-            let rs = want.min(*cash / 1.005).max(0.0);
-            h.whole += units;
-            if rs <= 1.0 {
-                return 0.0;
-            }
-            let c = charge(true, rs, at);
-            *cash -= rs + c;
-            h.units += rs / price;
-            h.cost += rs + c;
-            c
-        };
+        let buy = |h: &mut Held, units: f64, price: f64, cash: &mut f64| h.lot.buy(units, price, cash, |rs| charge(true, rs, at));
         for h in held.values_mut() {
             while let Some(&(_, units, price)) = scripts[h.script].fills.get(h.next).filter(|f| f.0 as usize == at && f.1 > 0.0) {
                 h.next += 1;
@@ -168,7 +206,7 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
                     list.swap(i, (seed % (i as u64 + 1)) as usize);
                 }
             }
-            Order::Strongest => {}
+            Order::Strongest | Order::Given => {}
         }
         let equity = worth(&held, cash, before);
         for i in list {
@@ -176,15 +214,30 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
             if held.contains_key(&s.stock) {
                 continue;
             }
-            if held.len() >= POSITIONS || cash < equity * 0.01 {
+            let Some(plan) = place(held.len(), cash, equity, rules.risk, s.risk) else {
                 out.passed += 1;
                 continue;
-            }
-            let plan = equity * (rules.risk / s.risk).min(MOST / 100.0);
-            let mut h = Held { script: i, next: 1, plan, units: 0.0, cost: 0.0, got: 0.0, whole: 0.0 };
+            };
+            let mut h = Held { script: i, next: 1, lot: Lot { plan, ..Lot::default() } };
             out.costs += buy(&mut h, s.fills[0].1, s.fills[0].2, &mut cash);
             held.insert(s.stock, h);
         }
+        // During the day: stops and targets, of what was bought this morning too.
+        held.retain(|_, h| {
+            let s = &scripts[h.script];
+            if s.within.is_empty() {
+                return true;
+            }
+            while let Some(&(_, units, price)) = s.fills.get(h.next).filter(|f| f.0 as usize == at && f.1 < 0.0) {
+                let (rs, c) = sale(h, units, price, at);
+                (cash, out.costs) = (cash + rs, out.costs + c);
+            }
+            if h.lot.sold() {
+                out.trades += 1;
+                out.won += (h.lot.got > h.lot.cost) as usize;
+            }
+            !h.lot.sold()
+        });
         let now = worth(&held, cash, at);
         invested += if now > 0.0 { 1.0 - cash / now } else { 0.0 };
         out.equity.push((days[at], now));
@@ -280,7 +333,7 @@ pub fn traded(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to
 }
 
 /// From the capital, the day before the first: the first day's own result counts.
-fn with_start(run: &Run, capital: f64) -> Figures {
+pub(super) fn with_start(run: &Run, capital: f64) -> Figures {
     let Some(first) = run.equity.first() else { return Figures::default() };
     let mut series = vec![(first.0 - 1, capital)];
     series.extend(&run.equity);
