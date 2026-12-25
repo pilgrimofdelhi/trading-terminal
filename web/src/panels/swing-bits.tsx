@@ -1,5 +1,6 @@
-/** Pieces of Edge Lab's two whole-market answers (./SwingPlans, ./MyExit). */
-import type { JSX } from 'solid-js';
+/** Pieces of Edge Lab's whole-market answers (./SwingPlans, ./MyExit, ./MyEntry). */
+import { For, type JSX, Show } from 'solid-js';
+import type { Torn } from '../lib/my-exit';
 import { tl, tlf } from '../lib/i18n';
 import { type Gap, points, WORDS } from '../lib/swing-plans';
 
@@ -45,3 +46,61 @@ export function saveText(name: string, text: (made: string, version: string) => 
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
+
+export interface Col<T> {
+  name: string;
+  tip: string;
+  /** What the cell says, and its colour's figure; or a difference with its verdict. */
+  text?(r: T): string;
+  sign?(r: T): number | null | undefined;
+  gap?(r: T): Gap | null;
+}
+
+export function Table<T extends { id: string }>(props: { class: string; rows: readonly T[]; first: string; name(r: T): string; about?(r: T): string | undefined; marked?(r: T): boolean; cols: readonly Col<T>[]; children?: JSX.Element }) {
+  return (
+    <div class="el-scroll">
+      <table class={`el-table ${props.class}`}>
+        <thead>
+          <tr>
+            <Th tip="Always in this order, not by how they did">{tl(props.first)}</Th>
+            <For each={props.cols}>{(c) => <Th tip={c.tip}>{tl(c.name)}</Th>}</For>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={props.rows}>
+            {(r) => (
+              <tr classList={{ 'sp-control': props.marked?.(r) }}>
+                <th scope="row" data-tip={props.about?.(r)}>
+                  {tl(props.name(r))}
+                </th>
+                <For each={props.cols}>{(c) => (c.gap ? <Against g={c.gap(r)} /> : <td class={c.sign ? tone(c.sign(r)) : ''}>{c.text!(r)}</td>)}</For>
+              </tr>
+            )}
+          </For>
+          {props.children}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The days a price tore apart overnight, by name, and the trades left out for them. */
+export function TornFold(props: { torn: Torn[]; trades: number; children?: JSX.Element }) {
+  const days = (): (Torn & { id: string })[] => props.torn.map((t) => ({ ...t, id: `${t.symbol} ${t.day}` }));
+  return (
+    <Fold title="Prices that tore apart, left out">
+      <p class="sp-note">
+        {tlf(props.torn.length ? '{0} trades were held or read across a day that opened over 40% under the close before, or two thirds over it, with no split, bonus or demerger known. These are the days to check.' : 'No stock opened over 40% under its last close, or two thirds over it, in any of these trades.', props.trades)}
+      </p>
+      {props.children}
+      <Show when={props.torn.length}>
+        <Table class="xp-torn" first="Stock" rows={days()} name={(t) => days().find((d) => d.id === t.id)!.symbol} cols={TORN} />
+      </Show>
+    </Fold>
+  );
+}
+const TORN: readonly Col<Torn & { id: string }>[] = [
+  { name: 'Day', tip: 'The day it opened so', text: (t) => t.day },
+  { name: 'Overnight', tip: 'The open against the close before', text: (t) => `${t.change > 0 ? '+' : '−'}${Math.abs(t.change).toFixed(1)}%` },
+  { name: 'Trades left out', tip: 'For it', text: (t) => String(t.trades) },
+];

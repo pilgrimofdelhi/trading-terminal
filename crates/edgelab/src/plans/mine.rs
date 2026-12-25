@@ -25,6 +25,9 @@
 //! the close and sold at the next open.
 //!
 //! **Judged** as the swing plans are, all of this study's tests as one family.
+//! Trades across a price that tore apart overnight ([`trade::torn`]) are left out of every
+//! row since version 2, counted, and each such day is told by name.
+//!
 //! What came after [`LOOKED`] had been seen before the study was made: no figure
 //! here is a clean check, and none is called one.
 
@@ -40,23 +43,23 @@ use crate::building::Plan;
 use crate::exits::tradable;
 
 /// Changes with what the study works out, as [`super::VERSION`].
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const SEEDS: usize = 50;
 /// Sessions between two draws of a list, and those a stock drawn is left out for.
 const EVERY: usize = 2;
 const REST: usize = 252;
 /// The least RS rating: the strongest fifth.
-const RATING: u8 = 80;
-const YEAR: usize = 252;
+pub(super) const RATING: u8 = 80;
+pub(super) const YEAR: usize = 252;
 /// The stops tried, percent: his four, and three wider ones beside them.
 pub const STOPS: [f64; 7] = [3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0];
 pub const HIS: usize = 4;
 /// His targets, percent over the price paid, and the part of the first shares sold at each.
-const TARGETS: [f64; 2] = [40.0, 50.0];
+pub(super) const TARGETS: [f64; 2] = [40.0, 50.0];
 const PART: f64 = 0.25;
 const AVERAGE: usize = 50;
 /// A best gain of this much, percent, and what was given back of it is told.
-const BIG: f64 = 20.0;
+pub(super) const BIG: f64 = 20.0;
 /// The swing plans were read by the owner up to here: the time after it is no longer unseen.
 const LOOKED: &str = "2024-01-01";
 /// What a position risks, percent of the account.
@@ -134,8 +137,13 @@ pub struct Sold {
 
 /// His plan from a buy at the open of `buy`, read no further than `last`.
 pub fn sell(p: &Path, buy: usize, m: Mine, last: usize) -> Sold {
+    sell_at(p, buy, p.bars[buy].open * (1.0 + p.slip(buy)), m, last, true)
+}
+
+/// The same, bought at `paid`: at the open, or during that day. Of a day bought in, its low may have come before: with
+/// `low` it counts for the stop, without it only a close there does, which surely came after.
+pub fn sell_at(p: &Path, buy: usize, paid: f64, m: Mine, last: usize, low: bool) -> Sold {
     let bars = p.bars;
-    let paid = bars[buy].open * (1.0 + p.slip(buy));
     let stop = paid * (1.0 - m.stop / 100.0);
     let targets = TARGETS.map(|t| paid * (1.0 + t / 100.0));
     let all = 1.0 / paid;
@@ -171,7 +179,7 @@ pub fn sell(p: &Path, buy: usize, m: Mine, last: usize) -> Sold {
         }
         if b.volume > 0.0 {
             let reached = |hit: usize| hit < TARGETS.len() && b.high >= targets[hit];
-            if m.touch && b.low <= stop {
+            if m.touch && (if j == buy && !low { b.close } else { b.low }) <= stop {
                 t.both += reached(hit) as u8;
                 if can {
                     t.deals.push(deal(t.left, market(stop), false, true));
@@ -201,12 +209,53 @@ pub fn sell(p: &Path, buy: usize, m: Mine, last: usize) -> Sold {
 fn follow(p: &Path, buy: usize, way: Way, last: usize) -> Sold {
     match way {
         Way::Mine(m) => sell(p, buy, m, last),
-        Way::Other(exit) => {
-            let t = trade::run(p, buy, Plan::Once, EXITS[exit].1, false, last);
-            let why = if t.left > 0.0 { Why::Held } else if t.stopped { Why::Stop } else { Why::Other };
-            Sold { deals: t.fills.iter().map(|&fill| Deal { fill, limit: false, within: false }).collect(), end: t.end, left: t.left, why, both: 0 }
-        }
+        Way::Other(exit) => closes(p, buy, p.bars[buy].open * (1.0 + p.slip(buy)), EXITS[exit].1, last),
     }
+}
+
+/// One of the swing plans' exits, all bought at `paid` on `buy`.
+pub(super) fn closes(p: &Path, buy: usize, paid: f64, exit: trade::Exit, last: usize) -> Sold {
+    let t = trade::run_at(p, buy, paid, Plan::Once, exit, false, last);
+    let why = if t.left > 0.0 { Why::Held } else if t.stopped { Why::Stop } else { Why::Other };
+    Sold { deals: t.fills.iter().map(|&fill| Deal { fill, limit: false, within: false }).collect(), end: t.end, left: t.left, why, both: 0 }
+}
+
+/// The day a price tore apart that a trade seen on bar `seen` was read or held across: from the year its setup is read
+/// from to the bar its longest exit ends on.
+pub(super) fn torn_in(torn: &[(usize, f64)], seen: usize, end: usize) -> Option<(usize, f64)> {
+    torn.iter().copied().find(|(j, _)| (seen.saturating_sub(YEAR - 1) + 1..=end).contains(j))
+}
+
+/// What came in the year after a sale is not known where the price tore apart in it.
+pub(super) fn torn_after(p: &Path, torn: &[(usize, f64)], end: usize, o: &mut Out) {
+    if torn.iter().any(|(j, _)| *j > end && p.at[*j] <= p.at[end] + YEAR) {
+        o.later = None;
+    }
+}
+
+/// A day a stock's price tore apart, and the trades left out for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Torn {
+    /// The company's ticker as it was last.
+    pub symbol: String,
+    pub day: String,
+    /// The open against the close before, percent.
+    pub change: f64,
+    pub trades: usize,
+}
+
+/// The torn days of a study, the most trades first; `of`: stock, day, part.
+pub(super) fn torn_list(names: &[String], of: impl Iterator<Item = (u32, Day, f64)>) -> Vec<Torn> {
+    let mut by: BTreeMap<(u32, Day), (f64, usize)> = BTreeMap::new();
+    for (stock, day, part) in of {
+        by.entry((stock, day)).or_insert((part, 0)).1 += 1;
+    }
+    // `ABC_NS`, or a company that has left, `ABC#12`.
+    let name = |s: &str| s.split('#').next().unwrap_or(s).trim_end_matches("_NS").to_string();
+    let mut out: Vec<Torn> = by.into_iter().map(|((stock, day), (part, trades))| Torn { symbol: name(&names[stock as usize]), day: day_str(day), change: (part - 1.0) * 100.0, trades }).collect();
+    out.sort_by(|a, b| b.trades.cmp(&a.trades).then_with(|| a.day.cmp(&b.day)));
+    out
 }
 
 /// What a trade came to, percent of the money put in.
@@ -297,6 +346,8 @@ pub struct Row {
     pub loss: Option<f64>,
     pub median: f64,
     pub worst: f64,
+    /// The average result with the trades left out for a torn price: what version 1 told.
+    pub with_torn: f64,
     /// The average result of a list: the 5th and 95th of 100 lists.
     pub lists: [f64; 2],
     pub days: f64,
@@ -379,6 +430,9 @@ pub struct MineResult {
     pub lists: usize,
     pub drawn: f64,
     pub unbought: usize,
+    /// Different trades left out for a torn price, and its days.
+    pub left_out: usize,
+    pub torn: Vec<Torn>,
     pub capital: f64,
     pub rows: Vec<Row>,
     pub accounts: Vec<Account>,
@@ -393,6 +447,13 @@ pub(super) struct Seen {
     pub liquid: Vec<(u32, u32)>,
     pub strong: Vec<(u32, u32, f32)>,
     pub scores: Vec<(u32, f32)>,
+}
+
+/// Whether the stock passes the Screener's Trend template on bar `i`.
+pub(super) fn in_shape(p: &Path, seen: &[Bar], i: usize) -> bool {
+    // The averages at hand first: the template adds each up anew.
+    let line = |n: usize| p.average(i, n).unwrap_or(f64::MAX);
+    p.bars[i].close > line(50) * 0.999_999 && line(50) > line(200) * 0.999_999 && screens::trend_template(&seen[i + 1 - YEAR..=i])
 }
 
 pub(super) fn scan(p: &Path, market: &Calendar) -> Seen {
@@ -410,9 +471,7 @@ pub(super) fn scan(p: &Path, market: &Calendar) -> Seen {
             continue;
         }
         out.liquid.push((at as u32, i as u32));
-        // The averages at hand first: the template adds each up anew.
-        let line = |n: usize| p.average(i, n).unwrap_or(f64::MAX);
-        if let Some(s) = score.filter(|_| bars[i].close > line(50) * 0.999_999 && line(50) > line(200) * 0.999_999 && screens::trend_template(&seen[i + 1 - YEAR..=i])) {
+        if let Some(s) = score.filter(|_| in_shape(p, &seen, i)) {
             out.strong.push((at as u32, i as u32, s));
         }
     }
@@ -496,24 +555,29 @@ fn risk_of(way: Way) -> f64 {
 }
 
 /// The value a part `q` of them are at or under.
-fn at(xs: &[f64], q: f64) -> f64 {
+pub(super) fn at(xs: &[f64], q: f64) -> f64 {
     let mut xs = xs.to_vec();
     xs.sort_by(f64::total_cmp);
     xs.get(((xs.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(0.0)
 }
 
-fn held(o: &Out) -> f64 {
+pub(super) fn held(o: &Out) -> f64 {
     (o.days as f64).max(1.0)
 }
 
 fn side<'a>(of: impl Iterator<Item = &'a Out>) -> Side {
+    side_of(of, SEEDS)
+}
+
+/// Averages over trades, `n` told a list of so many.
+pub(super) fn side_of<'a>(of: impl Iterator<Item = &'a Out>, lists: usize) -> Side {
     let (mut n, mut won, mut ret, mut over, mut days) = (0usize, 0usize, 0.0, 0.0, 0.0);
     for o in of {
         (n, won) = (n + 1, won + (o.ret > 0.0) as usize);
         (ret, over, days) = (ret + o.ret as f64, over + o.over as f64, days + held(o));
     }
     let each = n.max(1) as f64;
-    Side { n: n as f64 / SEEDS as f64, won: share(won, n), ret: ret / each, over: over / each, a_year: if days > 0.0 { over / days * 365.0 } else { 0.0 } }
+    Side { n: n as f64 / lists as f64, won: share(won, n), ret: ret / each, over: over / each, a_year: if days > 0.0 { over / days * 365.0 } else { 0.0 } }
 }
 
 /// One drawn trade that was bought: its list and day, its outcomes every way and the random stock's.
@@ -632,6 +696,7 @@ struct Followed {
     day: Day,
     outs: Vec<Out>,
     scripts: Vec<Script>,
+    torn: Option<(Day, f64)>,
 }
 
 /// The rows the accounts trade: his four stops, and the four exits he compares them with.
@@ -661,8 +726,12 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let followed = look.bought(cancel, "myexits", &tell, |_| true, |p, s, buy| {
         let last = p.bars.len() - 1;
         let sold: Vec<Sold> = ways.iter().map(|w| follow(p, buy, w.1, last)).collect();
-        let outs = sold.iter().map(|t| outcome(p, buy, t, &market, &cfg.charges)).collect::<Option<Vec<Out>>>()?;
+        let tears = trade::torn(p.bars);
+        let mut outs = sold.iter().map(|t| outcome(p, buy, t, &market, &cfg.charges)).collect::<Option<Vec<Out>>>()?;
+        outs.iter_mut().zip(&sold).for_each(|(o, t)| torn_after(p, &tears, t.end, o));
         let gone = look.gone(p);
+        let end = sold.iter().map(|t| t.end).max().unwrap_or(buy);
+        let torn = torn_in(&tears, s.bar as usize, end).map(|(j, r)| (p.bars[j].day, r));
         let script = |k: usize| {
             let t = &sold[k];
             Script {
@@ -674,22 +743,25 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                 gone: (gone && t.left > 0.0).then(|| p.at[t.end] as u32),
             }
         };
-        Some(Followed { key: key(s), day: p.bars[buy].day, outs, scripts: if s.entry == 0 { paid.iter().map(|&k| script(k)).collect() } else { Vec::new() } })
+        Some(Followed { key: key(s), day: p.bars[buy].day, outs, scripts: if s.entry == 0 { paid.iter().map(|&k| script(k)).collect() } else { Vec::new() }, torn })
     })?;
     let closes = closes_of(&look, cancel, &tell, |s| s.entry == 0)?;
     let by: HashMap<(u32, u32, u8), usize> = followed.iter().enumerate().map(|(i, f)| (f.key, i)).collect();
     let got = |place: u32| by.get(&keys[place as usize]).map(|&i| &followed[i]);
-    let mut taken: Vec<(u32, &Followed, Option<&Followed>)> = draws.iter().filter_map(|d| Some((d.list, got(d.strong)?, d.random.and_then(got)))).collect();
+    let every: Vec<(u32, &Followed, Option<&Followed>)> = draws.iter().filter_map(|d| Some((d.list, got(d.strong)?, d.random.and_then(got).filter(|r| r.torn.is_none())))).collect();
+    let with_torn: Vec<f64> = (0..ways.len()).map(|k| mean(every.iter().map(|t| t.1.outs[k].ret as f64))).collect();
+    let torn_trades: BTreeMap<(u32, u32, u8), (Day, f64)> = every.iter().filter_map(|t| Some((t.1.key, t.1.torn?))).collect();
+    let torn = torn_list(&look.stocks.names, torn_trades.iter().map(|(k, (day, part))| (k.0, *day, *part)));
+    let mut taken = every;
+    taken.retain(|t| t.1.torn.is_none());
     let unbought = draws.iter().filter(|d| got(d.strong).is_none()).map(|d| d.strong).collect::<std::collections::HashSet<_>>().len();
     taken.sort_by_key(|t| (t.0, t.1.day, t.1.key));
-    // The later part: what the swing plans had been read on, where there is enough either side of it; else as theirs.
-    let marked = days.partition_point(|d| *d < crate::data::parse_day(LOOKED).unwrap_or(0));
-    let looked = marked > WARMUP + 126 && marked + 126 < sessions;
-    let split_at = if looked { marked } else { WARMUP + ((sessions - WARMUP) as f64 * LEARN) as usize };
+    let (split_at, looked) = later_part(days);
     let split = days[split_at];
     let table: Vec<Taken> = taken.iter().map(|t| (t.0, t.1.day, t.1.outs.as_slice(), t.2.map(|r| r.outs.as_slice()))).collect();
     let trades = taken.iter().map(|t| t.1.key).collect::<std::collections::HashSet<_>>().len();
-    let rows = rows(&ways, &table, trades, split);
+    let mut rows = rows(&ways, &table, trades, split);
+    rows.iter_mut().zip(with_torn).for_each(|(r, v)| r.with_torn = v);
 
     let capital = cfg.plans.capital;
     let indices = indices(src, days, capital, split_at);
@@ -738,6 +810,8 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         lists: SEEDS,
         drawn: draws.len() as f64 / SEEDS as f64,
         unbought,
+        left_out: torn_trades.len(),
+        torn,
         capital,
         rows,
         accounts,
@@ -756,17 +830,29 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     })
 }
 
+/// The session the later part begins on: the first the swing plans had been read on, where there is enough either side
+/// of it, and whether it is that; else as theirs.
+pub(super) fn later_part(days: &[Day]) -> (usize, bool) {
+    let sessions = days.len();
+    let marked = days.partition_point(|d| *d < crate::data::parse_day(LOOKED).unwrap_or(0));
+    let looked = marked > WARMUP + 126 && marked + 126 < sessions;
+    (if looked { marked } else { WARMUP + ((sessions - WARMUP) as f64 * LEARN) as usize }, looked)
+}
+
 /// Every list as an account of its own over a span.
 fn lists_of(lists: &[Vec<Script>], closes: &Closes, days: &[Day], from: usize, rules: Rules, index: Option<f64>, model: &ChargesModel) -> Lists {
-    let to = days.len() - 1;
-    let years = ((days[to] - days[from]) as f64 / 365.25).max(1e-9);
-    let runs: Vec<(Figures, account::Run)> = lists
-        .iter()
-        .map(|l| {
-            let r = account::run(l, closes, days, from, to, rules, Order::Strongest, model);
-            (account::with_start(&r, rules.capital), r)
-        })
-        .collect();
+    told(lists.iter().map(|l| account::run(l, closes, days, from, days.len() - 1, rules, Order::Strongest, model)).collect(), days, from, rules, index)
+}
+
+/// One list of signals as so many accounts, a day's taken in another order by each.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn orders_of(scripts: &[Script], orders: u32, closes: &Closes, days: &[Day], from: usize, rules: Rules, index: Option<f64>, model: &ChargesModel) -> Lists {
+    told((1..=orders as u64).map(|o| account::run(scripts, closes, days, from, days.len() - 1, rules, Order::Random(o.wrapping_mul(0x9e37_79b9_7f4a_7c15)), model)).collect(), days, from, rules, index)
+}
+
+fn told(runs: Vec<account::Run>, days: &[Day], from: usize, rules: Rules, index: Option<f64>) -> Lists {
+    let years = ((days[days.len() - 1] - days[from]) as f64 / 365.25).max(1e-9);
+    let runs: Vec<(Figures, account::Run)> = runs.into_iter().map(|r| (account::with_start(&r, rules.capital), r)).collect();
     let of = |f: &dyn Fn(&(Figures, account::Run)) -> f64| runs.iter().map(f).collect::<Vec<f64>>();
     let three = |v: &[f64]| [0.05, 0.5, 0.95].map(|q| at(v, q));
     let falls = of(&|r| r.0.fall);

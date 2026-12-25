@@ -49,3 +49,6 @@ next day.
 
 **Later part**: from 2024. The swing plans had been read to the end of it before this was
 written, so it is no clean check, and the page says so.
+
+Since version 2, trades across a price that tore apart overnight are left out and listed
+(my-entry-and-exit.md); `with_torn` of a row is what version 1 told.

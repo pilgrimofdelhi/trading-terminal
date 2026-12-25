@@ -47,6 +47,7 @@ use crate::stats::bootstrap_blocks;
 pub mod account;
 pub mod entries;
 pub mod mine;
+pub mod setups;
 pub mod trade;
 
 use account::{Closes, Figures, Order, Rules, Script, Traded, traded};

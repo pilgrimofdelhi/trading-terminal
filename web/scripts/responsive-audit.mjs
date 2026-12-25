@@ -109,6 +109,7 @@ const PANELS = [
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
   ['edgelab-plans', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }],
   ['edgelab-my-exit', { type: 'edgelab', tab: 'results', runId: '20261225-101500-a7b8c9' }],
+  ['edgelab-my-entry', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['filings-stock', { type: 'filings', scope: 'stock' }],

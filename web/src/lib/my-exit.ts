@@ -29,6 +29,8 @@ export interface PlanRow {
   loss: number | null;
   median: number;
   worst: number;
+  /** The average with the trades left out for a torn price; an answer from before they were has none. */
+  withTorn?: number;
   lists: [number, number];
   days: number;
   cost: number;
@@ -53,6 +55,13 @@ export interface PlanRow {
   against200: Gap | null;
   againstClose: Gap | null;
   againstPlan: Gap | null;
+}
+/** A day a stock's price tore apart overnight, and the trades left out for it. */
+export interface Torn {
+  symbol: string;
+  day: string;
+  change: number;
+  trades: number;
 }
 export interface Lists {
   /** The 5th, 50th and 95th of 100 lists. */
@@ -86,6 +95,8 @@ export interface ExitPlan {
   lists: number;
   drawn: number;
   unbought: number;
+  leftOut?: number;
+  torn?: Torn[];
   capital: number;
   rows: PlanRow[];
   accounts: PlanAccount[];
@@ -212,6 +223,16 @@ export function answers(p: ExitPlan): { title: string; say: Finding }[] {
   return out;
 }
 
+/** What leaving out the torn prices did to the averages the first version told. */
+export function changed(p: ExitPlan): Finding {
+  const l = p.rows.flatMap((r) => (r.withTorn === undefined ? [] : [{ r, by: r.all.ret - r.withTorn }]));
+  const most = l.reduce<(typeof l)[number] | null>((a, x) => (a && Math.abs(a.by) >= Math.abs(x.by) ? a : x), null);
+  if (!most || Math.abs(most.by) < 0.005) return { text: 'The first version of this test kept such trades. Leaving them out changes no row’s average.', values: [] };
+  return { text: 'The first version of this test kept such trades, so its figures differ from these. Leaving them out moves the average of a row by up to {0} points: {1}, from {2} to {3}.', values: [points2(most.by), nameOf(most.r.id), two(most.r.withTorn!), two(most.r.all.ret)] };
+}
+const two = (v: number) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)}%`;
+const points2 = (v: number) => Math.abs(v).toFixed(2);
+
 export const notes = (p: ExitPlan): string[] => [
   ENTRY,
   `Your day of buying is your own judgement, so none was made up: ${p.lists} lists of trades were drawn by chance. In each, every second session one of the stocks that qualified (${Math.round(p.qualified)} on an average day) was bought at the next open; a stock drawn was not drawn again for a year. About ${Math.round(p.drawn)} trades a list. Beside each, a random liquid stock was bought the same day and sold the same way; one already under its 50-day average is soon sold.`,
@@ -220,6 +241,7 @@ export const notes = (p: ExitPlan): string[] => [
   'A target is a limit order: it sells at its price, or at the open if the day opened over it. A day that touched both the stop and a target is taken as the stop first; how often is in the table.',
   'The 200-day, 50-day, trailing and 12-month exits are the Swing plans’ own, with a 15% stop decided on the close (the trailing stop is its own). Everything is sold after 24 months.',
   `Every company listed on NSE and those that have left it since ${p.from}: ${p.stocks.toLocaleString('en-IN')} in all, ${p.gone.toLocaleString('en-IN')} of them gone, valued at their last close; ${p.liquid.toLocaleString('en-IN')} were ever liquid enough (₹10 crore a day). ${p.unbought} trades drawn could not be bought in ten days.`,
+  ...(p.torn ? [`Trades across a price that tore apart overnight, over 40% down or two thirds up from the close before with no split, bonus or demerger known, are left out of every row: ${(p.leftOut ?? 0).toLocaleString('en-IN')}. The first version of this test kept them.`] : []),
   'Costs are delivery charges and slippage of 0.1% to 1% a side by how much the stock trades; a limit order pays no slippage. Neither the stocks nor the indices have dividends in them.',
   '“For each year in the market” is what the money made over NIFTY 50 on the same days, divided by the time it was in. “Clearly” means: months drawn again and again in blocks, every comparison on this page counted together, and the same in both halves of the time. With so many comparisons only large and steady differences pass, so “could be luck” does not mean there is none.',
   `An account starts with ₹${p.capital.toLocaleString('en-IN')}, holds ten at most and a fifth of itself in one, counts shares in fractions, and idle cash earns nothing. Money from a sale in the day is there the next day.`,
