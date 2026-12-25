@@ -2,7 +2,7 @@
 //! markets where the setups lead nowhere, and where they do.
 
 use super::super::mine::{self, Why};
-use super::super::parts::{self, ADDING, MAIN, PartsResult, Plan, WAYS, Walk, Way, rally, walk};
+use super::super::parts::{self, ADDING, MAIN, PartsResult, Plan, WAYS, Walk, Way, losing, rally, rose, torn_in_rally, walk};
 use super::super::setups;
 use super::setups::coiled;
 use super::*;
@@ -129,6 +129,35 @@ fn a_part_too_far_from_its_stop_or_too_late_is_not_bought() {
 }
 
 #[test]
+fn it_is_known_when_no_part_can_come_any_more() {
+    let over = |c: &[f64], plan: &Plan| of(c, plan).0.over.map(|j| j - BUY);
+    // Nothing happens: the 60th close may still ask, and does not.
+    assert_eq!(over(&vec![100.0; ADDING + 10], &MAIN), Some(ADDING));
+    assert_eq!(over(&vec![100.0; ADDING], &MAIN), None);
+    // Asked for by that very close: known the day after.
+    assert_eq!(over(&[vec![100.0; ADDING], vec![106.0; 4]].concat(), &MAIN), Some(ADDING + 1));
+    // The last part bought on the third day; or stopped.
+    assert_eq!(over(&[100.0, 106.0, 111.0, 112.0, 112.0], &MAIN), Some(3));
+    assert_eq!(over(&[100.0, 104.0, 84.0, 84.0], &MAIN), Some(2));
+    // One bought, the other still to come.
+    assert_eq!(over(&[100.0, 106.0, 106.0, 107.0], &MAIN), None);
+    // Too high for the first time at 123.8: the trailing stop, 99, is then over any stop a part of 30% could have (at a
+    // price of 116.5 that is 15% under it). Under that it may yet come back and be bought.
+    assert_eq!(over(&[100.0, 104.0, 118.0, 123.0, 125.0, 108.0], &MAIN), Some(4));
+    let (w, _) = of(&[100.0, 104.0, 122.0, 115.0, 115.0], &MAIN);
+    assert_eq!((w.over, w.parts), (Some(BUY + 4), 3));
+}
+
+#[test]
+fn every_fifty_trades_looked_at_for_losses_in_a_row_are_fifty() {
+    let row = |n: usize| vec![-1.0; n];
+    // 60 trades: a last group of the ten over would never have seen a run of twelve that began before it.
+    let l = [vec![1.0; 48], row(12)].concat();
+    assert_eq!(losing(&l), [median(vec![2.0, 12.0]), 12.0]);
+    assert_eq!([losing(&row(7)), losing(&row(50)), losing(&row(130)), losing(&[])], [[7.0; 2], [50.0; 2], [50.0; 2], [0.0; 2]]);
+}
+
+#[test]
 fn a_dip_that_holds_is_bought_and_never_lowers_the_stop() {
     // Up to 104, well over its average, and back to it a little under the price paid.
     let mut c = vec![100.0; 1];
@@ -197,7 +226,7 @@ fn one_buy_is_my_entry_and_exit_s_own_and_no_stage_risks_more_than_one_r() {
     assert!((ours.all.a_year - theirs.all.a_year).abs() < 1e-3, "{} {}", ours.all.a_year, theirs.all.a_year);
     near(ours.random.r * 15.0, theirs.random.ret);
     let account = |a: &str| both.accounts.iter().find(|x| x.trigger == "inside" && x.exit == a && x.risk == 1.0).unwrap();
-    assert_eq!(r.accounts[1].whole, account("trail").whole);
+    assert_eq!(r.loose[1].whole, account("trail").whole);
     // The same plan in one part, sold as one buy is: the walk is the study's own function to the last figure.
     let market = Calendar::new(&m.nifty);
     const WHOLE: &[(f64, parts::When)] = &[(1.0, parts::When::Open)];
@@ -214,6 +243,8 @@ fn one_buy_is_my_entry_and_exit_s_own_and_no_stage_risks_more_than_one_r() {
                 let Way::Parts(plan) = way else { continue };
                 let w = walk(&p, buy, paid, plan, last);
                 assert!(w.risk <= plan.whole / 100.0 + 1e-9, "{id}: {}", w.risk);
+                // Said to be over, none came later.
+                assert!(w.over.is_none_or(|o| w.sold.deals.iter().all(|d| d.fill.units < 0.0 || d.fill.bar <= o)), "{id}");
                 let put: f64 = w.sold.deals.iter().map(|d| (d.fill.units * d.fill.price).max(0.0)).sum();
                 assert!(put <= 1.0 + 1e-9 && w.parts <= plan.parts.len());
                 let cut = (buy + 25).min(last);
@@ -226,13 +257,20 @@ fn one_buy_is_my_entry_and_exit_s_own_and_no_stage_risks_more_than_one_r() {
     }
     assert!(n > 100, "{n}");
     // The answer holds together.
-    assert_eq!((r.rows.len(), r.accounts.len(), r.equal.len(), r.tests), (WAYS.len(), WAYS.len(), 2, 2 * 9 + 2 + 6));
+    assert_eq!((r.rows.len(), r.accounts.len(), r.loose.len(), r.equal.len(), r.tests), (WAYS.len(), WAYS.len(), WAYS.len(), 2, 2 * 9 + 2 + 6));
     for x in &r.rows {
         assert!((x.parts.iter().sum::<f64>() - 100.0).abs() < 1e-6 && x.risk <= 1.0 + 1e-6, "{} {:?} {}", x.id, x.parts, x.risk);
         assert!((x.first_part + x.added - x.all.r).abs() < 1e-5 && (x.before.n + x.after.n) as usize == x.trades);
         assert!(x.reached[0] >= x.reached[1] && x.reached[1] >= x.reached[2] && x.reached.iter().zip(x.ended).all(|(a, b)| *a >= b));
         assert_eq!((x.by_r.is_some(), x.nifty.is_some()), (x.id != "one15", ["main", "one15", "one7"].contains(&x.id.as_str())));
     }
+    near(r.rows[0].first_risk, 6.0 / 7.0);
+    // Kept for: what was planned is bought, in every row; and where it is not, it is told.
+    for a in r.accounts.iter().chain(r.equal.iter().flat_map(|e| &e.accounts)) {
+        assert!((a.first_bought - 100.0).abs() < 1e-6 && a.later_bought.is_none_or(|l| (l - 100.0).abs() < 1e-6), "{} {} {:?}", a.id, a.first_bought, a.later_bought);
+        assert!(a.short <= a.passed && a.later_bought.is_some() != a.id.starts_with("one"));
+    }
+    assert!(r.loose.iter().all(|a| a.first_bought <= 100.0 + 1e-6));
     for e in &r.equal {
         assert_eq!(e.accounts.len(), 3);
         for a in &e.accounts {
@@ -252,4 +290,53 @@ fn where_the_setups_lead_nowhere_no_plan_is_called_better_than_one_buy_for_its_m
             assert_ne!(x.by_r.as_ref().map(|g| g.verdict.as_str()), Some("up"), "{seed} {}: {:?}", x.id, x.by_r);
         }
     }
+}
+
+#[test]
+fn random_days_count_by_the_week_of_the_buys() {
+    // Three buys in one week and one in another; its random days: one of two rose, and none of eight.
+    let monday = 20_003;
+    let buys = [(monday, true), (monday + 1, false), (monday + 2, true), (monday + 14, true)];
+    let mut random = vec![(monday, true), (monday + 3, false)];
+    random.extend([(monday + 15, false); 8]);
+    // A week without a buy is not asked for.
+    random.extend([(monday + 70, true); 50]);
+    near(rose(&buys, None), 75.0);
+    near(rose(&buys, Some(&random)), (3.0 * 0.5 + 0.0) / 4.0 * 100.0);
+    near(rose(&buys, Some(&[])), 0.0);
+}
+
+#[test]
+fn the_50_percent_count_leaves_out_what_tore_after_the_sale() {
+    let clean = coiled(21, 0.004, 0.006, 70, 1_300);
+    let before = parts_of(&clean).rallies;
+    assert!(before[0].known[0] > 20 && before.iter().all(|r| r.left_out == 0));
+    // One stock splits one for ten unsaid on a day near the end of what its early buys read: whatever was sold by then.
+    let mut m = coiled(21, 0.004, 0.006, 70, 1_300);
+    for (_, b) in m.stocks.iter_mut().take(20) {
+        let n = b.len();
+        for d in &mut b[n - 330..] {
+            (d.open, d.high, d.low, d.close, d.volume) = (d.open / 10.0, d.high / 10.0, d.low / 10.0, d.close / 10.0, d.volume * 10.0);
+        }
+    }
+    let r = parts_of(&m);
+    assert!(r.rallies[0].left_out > 0 && r.rallies[0].known[0] + r.rallies[0].left_out <= r.signals, "{:?}", r.rallies[0]);
+    // Each buy counted before is counted or left out now.
+    for (now, before) in r.rallies.iter().zip(&before) {
+        assert!(now.left_out > 0 && now.known[0] < before.known[0], "{now:?}");
+    }
+    assert_eq!(r.rallies[0].known[0] + r.rallies[0].left_out, before[0].known[0]);
+    // Stopped on the third day, and torn 400 sessions after the buy: the trade stands, the count does not have it.
+    let market = flat(3000);
+    let mut c = vec![100.0, 80.0, 80.0];
+    c.extend([80.0; 397]);
+    let of = |after: usize| {
+        let mut b = held(&[c.clone(), vec![80.0; after], vec![8.0; 20]].concat());
+        b[BUY + 400 + after].open = 8.0;
+        let p = Path::new(&b, &market);
+        let torn = trade::torn(p.bars);
+        let sold = walk(&p, BUY, 100.0, &MAIN, b.len() - 1).sold.end;
+        (torn.len(), mine::torn_in(&torn, BUY - 1, sold).is_some(), torn_in_rally(&p, &torn, BUY - 1, BUY))
+    };
+    assert_eq!([of(0), of(103), of(104)], [(1, false, true), (1, false, true), (1, false, false)], "504 sessions are read");
 }

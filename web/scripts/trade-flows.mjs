@@ -769,9 +769,14 @@ async function buyingInParts(browser) {
   t = await rows('.pt-far');
   check('parts: how much was bought and how far it went', t.length === 10 && t[0][1] === plan.rows[0].parts.slice(0, 3).map((v) => `${Math.round(v)}%`).join(' · ') && t[1][1] === '100%' && t[1][4] === '–', t[0].join(' '));
   t = await rows('.pt-rally');
-  check('parts: how often +50% came first', t.length === 2 && t[0][2] === `${Math.round(plan.rallies[0].share[0])}%`, t.map((r) => r.join(' ')).join(' | '));
+  check('parts: how often +50% came first', t.length === 2 && t[0][2] === plan.rallies[0].leftOut.toLocaleString('en-IN') && t[0][3] === `${Math.round(plan.rallies[0].share[0])}%`, t.map((r) => r.join(' ')).join(' | '));
   t = await rows('.pt-accounts');
   check('parts: as accounts, with NIFTY under them', t.length === 10 + plan.indices.length && t[0][1] === `${signed(plan.accounts[0].whole.aYear[1])}%`, t[0].join(' '));
+  const got = (a) => [a.short, a.firstBought, a.laterBought].map((v) => (v === null ? '–' : `${Math.round(v)}%`)).join(' ');
+  check('parts: the plan whole or not at all, and what was bought', t.slice(0, 10).every((r, i) => r.slice(9, 12).join(' ') === got(plan.accounts[i])) && t[0][10] === '100%' && t[0][11] === '100%' && t[1][11] === '–', t[0].join(' '));
+  await page.locator('.sp button', { hasText: 'Money not set aside' }).click();
+  t = await rows('.pt-accounts');
+  check('parts: and with no money set aside', t.length === 10 + plan.indices.length && t.slice(0, 10).every((r, i) => r[1] === `${signed(plan.loose[i].whole.aYear[1])}%` && r.slice(9, 12).join(' ') === got(plan.loose[i])), t[0].join(' '));
   await page.locator('.sp button', { hasText: 'Same worst fall' }).click();
   t = await rows('.pt-accounts');
   const equal = plan.equal.find((e) => e.by === 'fall');
@@ -779,7 +784,7 @@ async function buyingInParts(browser) {
   if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
   const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
   const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
-  check('parts: the file', file.suggestedFilename() === `stonky-buying-in-parts-${plan.to}.md` && ['results', 'parts', 'rallies', 'before_after', 'accounts', 'equal_fall', 'equal_invested', 'indices'].every((n) => text.includes(`csv ${n}\n`)) && text.includes('The fourth look at the same years'), file.suggestedFilename());
+  check('parts: the file', file.suggestedFilename() === `stonky-buying-in-parts-${plan.to}.md` && ['results', 'parts', 'rallies', 'before_after', 'accounts', 'accounts_money_not_set_aside', 'equal_fall', 'equal_invested', 'indices'].every((n) => text.includes(`csv ${n}\n`)) && text.includes('The fourth look at the same years'), file.suggestedFilename());
   check('parts: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }

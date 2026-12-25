@@ -29,7 +29,10 @@ const account: Col<{ a: PartAccount; part: 'whole' | 'later' }>[] = [
   ['worst_fall_of_all', 'the worst order', (x) => x.a[x.part].worstFall],
   ['invested_pct', 'part of the money in stocks', (x) => x.a[x.part].invested],
   ['positions', 'held at a time on average, all years', (x) => (x.part === 'whole' ? x.a.positions : null)],
-  ['passed_over_pct', 'signals without a place, all years', (x) => (x.part === 'whole' ? x.a.passed : null)],
+  ['passed_over_pct', 'signals without a place or the cash, all years', (x) => (x.part === 'whole' ? x.a.passed : null)],
+  ['skipped_for_money_pct', 'signals with a place and not the cash, all years', (x) => (x.part === 'whole' ? x.a.short : null)],
+  ['first_money_bought_pct', 'of the money planned for first buys of the signals taken, all years', (x) => (x.part === 'whole' ? x.a.firstBought : null)],
+  ['later_money_bought_pct', 'of the money planned for the later parts asked for; empty: none', (x) => (x.part === 'whole' ? x.a.laterBought : null)],
   ['trades_a_year', 'closed', (x) => x.a[x.part].tradesAYear],
   ['orders_ahead_of_nifty_pct', 'made more than NIFTY 50', (x) => x.a[x.part].ahead],
 ];
@@ -75,10 +78,13 @@ export function partsText(p: PartsResult, made: string, version: string): string
     ['added_then_stopped_pct', 'of trades added to and over: stopped at a loss', (r) => r.turned],
     ...[3, 5, 10].map((n, i): Col<PartRow> => [`worth_${n}r_pct`, `worth ${n}R at a close while held`, (r) => r.reached[i]]),
     ...[3, 5, 10].map((n, i): Col<PartRow> => [`ended_${n}r_pct`, `ended with ${n}R or more`, (r) => r.ended[i]]),
+    ['stock_up_50_pct', 'the stock closed 50% over the first price while held', (r) => r.halfUp[0]],
+    ['made_50_pct', 'ended with 50% or more on the money put in', (r) => r.halfUp[1]],
     ['given_back_pct', 'of the best, trades worth 3R and sold, the middle one', (r) => r.back],
     ['losses_in_a_row', 'the longest run in fifty trades, the middle fifty', (r) => r.losing[0]],
     ['losses_in_a_row_worst', 'the worst fifty', (r) => r.losing[1]],
     ['most_at_risk_r', 'at the stop’s own price, at any stage', (r) => r.risk],
+    ['first_part_risk_r', 'what a trade that got only the first part risks', (r) => r.firstRisk],
     ['stopped_pct', 'sold by the first stop or the one on the whole', (r) => r.stopped],
     ['still_held_pct', 'at the last close', (r) => r.open],
   ]);
@@ -86,6 +92,7 @@ export function partsText(p: PartsResult, made: string, version: string): string
   table('rallies', p.rallies, [
     ['bought', 'on a signal, or a random day', (r) => (r.id === 'setup' ? 'Your setup' : 'A random day')],
     ['known', 'buys whose 24 months are over', (r) => r.known[0]],
+    ['left_out', 'for a price that tore apart in what is read', (r) => r.leftOut],
     ...['7', '8', '15'].map((f, i): Col<PartsResult['rallies'][number]> => [`before_${f}_pct`, `closed 50% up before ${f}% down, of 100`, (r) => r.share[i]]),
     ['ever', 'closed 50% up at some time in 24 months', (r) => r.share[3]],
   ]);
@@ -99,8 +106,10 @@ export function partsText(p: PartsResult, made: string, version: string): string
     ['avg_pct', 'on the money put in', (x) => x.s.ret],
     ['money_over_nifty', 'for each rupee in the market, points a year', (x) => x.s.aYear],
   ]);
-  say('## As accounts', '', `The signals taken in ${p.orders} random orders, 1% at risk a position.`);
+  say('## As accounts', '', `The signals taken in ${p.orders} random orders, 1% planned at risk a position. A position is begun only if all of it fits, and the money of its later parts is set aside for them.`);
   table('accounts', both(p.accounts), account);
+  say('The same with no money set aside: each buy takes what cash there is.');
+  table('accounts_money_not_set_aside', both(p.loose), account);
   for (const e of p.equal) {
     say(e.by === 'fall' ? `Each made small enough for the same worst fall, ${e.level.toFixed(1)}%, in the middle order over all years.` : `Each made small enough for the same part of the money invested, ${e.level.toFixed(0)}%, over all years.`);
     table(`equal_${e.by}`, both(e.accounts), account);

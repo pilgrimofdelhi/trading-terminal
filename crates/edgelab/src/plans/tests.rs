@@ -134,13 +134,17 @@ fn a_result_is_set_against_the_same_money_in_nifty() {
 // ---------------------------------------------------------------- the account
 
 fn script(stock: u32, fills: &[(u32, f64, f64)], risk: f64) -> Script {
-    Script { stock, risk, fills: fills.to_vec(), within: Vec::new(), gone: None }
+    Script { stock, risk, fills: fills.to_vec(), within: Vec::new(), gone: None, over: None }
 }
 
 fn account(scripts: &[Script], closes: &[(u32, u32, Vec<f32>)], n: usize) -> Run {
+    account_as(scripts, closes, n, false, Order::Given)
+}
+
+fn account_as(scripts: &[Script], closes: &[(u32, u32, Vec<f32>)], n: usize, full: bool, order: Order) -> Run {
     let closes: Closes = closes.iter().map(|c| (c.0, (c.1, c.2.clone()))).collect();
     let days: Vec<Day> = (0..n as i64).map(|d| 20_000 + d).collect();
-    account::run(scripts, &closes, &days, 0, n - 1, Rules { capital: 1_000_000.0, risk: 1.0 }, Order::Given, &free())
+    account::run(scripts, &closes, &days, 0, n - 1, Rules { capital: 1_000_000.0, risk: 1.0, full }, order, &free())
 }
 
 #[test]
@@ -179,6 +183,71 @@ fn ten_places_and_a_stock_is_held_once() {
     // Too little cash left passes a signal over: five of a fifth each.
     let list: Vec<Script> = (0..6).map(|s| script(s, &[(0, 0.01, 100.0)], 5.0)).collect();
     assert_eq!(account(&list, &closes, 2).passed, 1);
+}
+
+/// 40% on day 0 and 60% on day 2 at a 5% stop: a fifth of the account, ₹80,000 and then ₹1,20,000, at 100 all along.
+fn in_two(stock: u32) -> Script {
+    script(stock, &[(0, 0.004, 100.0), (2, 0.006, 100.0)], 5.0)
+}
+
+#[test]
+fn an_account_that_keeps_the_later_parts_money_buys_all_of_a_plan_or_none() {
+    let closes: Vec<(u32, u32, Vec<f32>)> = (0..12).map(|s| (s, 0, vec![100.0; 6])).collect();
+    let list: Vec<Script> = (0..8).map(in_two).collect();
+    // As the cash goes: all eight begun with ₹6,40,000, and ₹3,60,000 left for the ₹9,60,000 of the second parts.
+    let r = account(&list, &closes, 6);
+    assert_eq!((r.taken, r.passed, r.first), (8, 0, [640_000.0; 2]));
+    assert!((r.later[0] - 960_000.0).abs() < 1.0 && (358_000.0..=360_000.0).contains(&r.later[1]), "{:?}", r.later);
+    // Kept for them: four whole plans, and a little under a fifth left over for the charges; both parts bought in full.
+    let r = account_as(&list, &closes, 6, true, Order::Given);
+    assert_eq!((r.taken, r.passed, r.short, r.first), (4, 4, 4, [320_000.0; 2]));
+    assert!((r.later[0] - 480_000.0).abs() < 1.0 && (r.later[1] - 480_000.0).abs() < 1.0, "{:?}", r.later);
+    // One buy the same way: whole or not at all, where the cash would have given the fifth a little less.
+    let one: Vec<Script> = (0..6).map(|s| script(s, &[(0, 0.01, 100.0)], 5.0)).collect();
+    let [r, cut] = [true, false].map(|full| account_as(&one, &closes, 6, full, Order::Given));
+    assert_eq!((r.taken, r.short, r.first, r.later), (4, 2, [800_000.0; 2], [0.0; 2]));
+    assert!(cut.taken == 5 && cut.first[1] < cut.first[0] - 900.0);
+    // Passed over for want of a place is not for want of money.
+    let small: Vec<Script> = (0..12).map(|s| script(s, &[(0, 0.01, 100.0)], 20.0)).collect();
+    let r = account_as(&small, &closes, 6, true, Order::Given);
+    assert_eq!((r.taken, r.passed, r.short), (10, 2, 0));
+}
+
+#[test]
+fn money_kept_is_free_again_once_the_parts_can_come_no_more_or_the_trade_ends() {
+    let closes: Vec<(u32, u32, Vec<f32>)> = (0..9).map(|s| (s, 0, vec![100.0; 8])).collect();
+    let taken = |change: &dyn Fn(&mut Script), day: u32| {
+        // Four begun on day 0 whose second part never comes; three more signals on `day`.
+        let mut list: Vec<Script> = (0..4).map(|s| script(s, &[(0, 0.004, 100.0)], 5.0)).collect();
+        list.iter_mut().for_each(change);
+        list.extend((4..7).map(|s| script(s, &[(day, 0.01, 100.0)], 5.0)));
+        account_as(&list, &closes, 8, true, Order::Given).taken - 4
+    };
+    assert_eq!(taken(&|_| {}, 3), 0, "still to come, as far as anybody knows");
+    // Known at the close of day 2: free at the open of day 3, not before. ₹6,80,000 then: three fifths.
+    assert_eq!([2, 3].map(|d| taken(&|s| s.over = Some(2), d)), [0, 3]);
+    // Sold on day 3: its place and its money are there the same morning.
+    let sold = |s: &mut Script| s.fills.push((3, -0.004, 100.0));
+    assert_eq!([2, 3].map(|d| taken(&sold, d)), [0, 3]);
+    // The company gone.
+    assert_eq!([2, 3].map(|d| taken(&|s| s.gone = Some(2), d)), [0, 3]);
+}
+
+#[test]
+fn later_parts_get_the_last_cash_by_chance_and_not_by_the_stock_s_number() {
+    // Eight second parts for the money of three: which stock gets it shows in what it is worth the day after.
+    let list: Vec<Script> = (0..8).map(in_two).collect();
+    let winner = |seed: u64| {
+        let ends: Vec<f64> = (0..8u32)
+            .map(|up| {
+                let closes: Vec<(u32, u32, Vec<f32>)> = (0..8).map(|s| (s, 0, vec![100.0, 100.0, 100.0, if s == up { 200.0 } else { 100.0 }])).collect();
+                account_as(&list, &closes, 4, false, Order::Random(seed)).equity[3].1
+            })
+            .collect();
+        ends.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0
+    };
+    let won: std::collections::BTreeSet<usize> = (1..=30).map(|s| winner(s * 7_919)).collect();
+    assert!(won.len() > 4, "{won:?}");
 }
 
 #[test]

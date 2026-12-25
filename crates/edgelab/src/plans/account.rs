@@ -5,7 +5,9 @@
 //! ([`super::trade::Exit::risk`]), at most a fifth of the account, and no more
 //! than the cash there is. Its buys and sales are its trade's own fills, scaled:
 //! they are of the stock alone, whatever else the account holds. A day's signals
-//! are taken in an order by chance, one position a stock. What a stock that stopped trading last
+//! are taken in an order by chance, one position a stock, and so are later parts when
+//! cash is short. An account may keep the money of a plan's later parts aside
+//! ([`Rules::full`]): then a plan is begun only if all of it fits, and nothing is cut. What a stock that stopped trading last
 //! closed at is what it is sold for, the day after its last. Shares are counted
 //! in fractions.
 
@@ -33,6 +35,8 @@ pub struct Script {
     pub within: Vec<bool>,
     /// The session after which a stock that stopped trading is written out at its last close.
     pub gone: Option<u32>,
+    /// The session at whose close no later part can come any more, as was known that day. None: not in what was read.
+    pub over: Option<u32>,
 }
 
 /// Each stock's closes by session, the last one standing where it did not trade; from its first session there.
@@ -52,7 +56,13 @@ pub struct Rules {
     pub capital: f64,
     /// Percent of the account risked a position.
     pub risk: f64,
+    /// A plan is begun only if its whole size fits in the cash, and the money of the parts to come is kept for them
+    /// until they are bought or can come no more. Else as far as the cash goes, first come first served.
+    pub full: bool,
 }
+
+/// Cash wanted for ₹1 of shares, the charges with it.
+const WITH_CHARGES: f64 = 1.005;
 
 /// What an account holds of one stock.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -82,7 +92,7 @@ impl Lot {
     pub fn buy(&mut self, units: f64, price: f64, cash: &mut f64, charge: impl Fn(f64) -> f64) -> f64 {
         let want = units * self.plan * price;
         // What cash allows, the charges with it.
-        let rs = want.min(*cash / 1.005).max(0.0);
+        let rs = want.min(*cash / WITH_CHARGES).max(0.0);
         self.whole += units;
         if rs <= 1.0 {
             return 0.0;
@@ -113,6 +123,8 @@ struct Held {
     script: usize,
     next: usize,
     lot: Lot,
+    /// Cash kept for its parts to come.
+    kept: f64,
 }
 
 /// What an account did, day by day.
@@ -128,6 +140,21 @@ pub struct Run {
     /// Signals bought, and positions held at a close on average.
     pub taken: usize,
     pub positions: f64,
+    /// Of the signals passed over, those that had a place and no money.
+    pub short: usize,
+    /// ₹ wanted and bought: of the first buys of the signals taken, and of the later parts.
+    pub first: [f64; 2],
+    pub later: [f64; 2],
+}
+
+/// By chance.
+fn shuffle<T>(list: &mut [T], seed: &mut u64) {
+    for i in (1..list.len()).rev() {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        list.swap(i, (*seed % (i as u64 + 1)) as usize);
+    }
 }
 
 /// `scripts` (by the session of their first buy) traded over the sessions `from..=to`.
@@ -175,11 +202,25 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
         }
         // What was paid in charges for it.
         let buy = |h: &mut Held, units: f64, price: f64, cash: &mut f64| h.lot.buy(units, price, cash, |rs| charge(true, rs, at));
-        for h in held.values_mut() {
-            while let Some(&(_, units, price)) = scripts[h.script].fills.get(h.next).filter(|f| f.0 as usize == at && f.1 > 0.0) {
+        // Later parts, by chance too: with too little cash the first of them get it.
+        let part = |h: &Held| scripts[h.script].fills.get(h.next).filter(|f| f.0 as usize == at && f.1 > 0.0).copied();
+        let mut asked: Vec<u32> = held.iter().filter(|(_, h)| part(h).is_some()).map(|(s, _)| *s).collect();
+        if let Order::Random(_) = order {
+            shuffle(&mut asked, &mut seed);
+        }
+        for stock in asked {
+            let Some(h) = held.get_mut(&stock) else { continue };
+            while let Some((_, units, price)) = part(h) {
                 h.next += 1;
+                let had = h.lot.units;
                 out.costs += buy(h, units, price, &mut cash);
+                let want = units * price * h.lot.plan;
+                h.kept = (h.kept - want * WITH_CHARGES).max(0.0);
+                (out.later[0], out.later[1]) = (out.later[0] + want, out.later[1] + (h.lot.units - had) * price);
             }
+        }
+        for h in held.values_mut().filter(|h| scripts[h.script].over.is_some_and(|o| at > o as usize)) {
+            h.kept = 0.0;
         }
         // Then the new signals, while there is a place.
         let first = upcoming;
@@ -187,16 +228,8 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
             upcoming += 1;
         }
         let mut list: Vec<usize> = (first..upcoming).collect();
-        match order {
-            Order::Random(_) => {
-                for i in (1..list.len()).rev() {
-                    seed ^= seed << 13;
-                    seed ^= seed >> 7;
-                    seed ^= seed << 17;
-                    list.swap(i, (seed % (i as u64 + 1)) as usize);
-                }
-            }
-            Order::Given => {}
+        if let Order::Random(_) = order {
+            shuffle(&mut list, &mut seed);
         }
         let equity = worth(&held, cash, before);
         for i in list {
@@ -204,12 +237,17 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
             if held.contains_key(&s.stock) {
                 continue;
             }
-            let Some(plan) = place(held.len(), cash, equity, rules.risk, s.risk) else {
+            let free = cash - held.values().map(|h| h.kept).sum::<f64>();
+            let Some(plan) = place(held.len(), free, equity, rules.risk, s.risk).filter(|plan| !rules.full || free + 0.01 >= plan * WITH_CHARGES) else {
                 out.passed += 1;
+                out.short += (held.len() < POSITIONS) as usize;
                 continue;
             };
-            let mut h = Held { script: i, next: 1, lot: Lot { plan, ..Lot::default() } };
-            out.costs += buy(&mut h, s.fills[0].1, s.fills[0].2, &mut cash);
+            let (_, units, price) = s.fills[0];
+            let kept = if rules.full { plan * (1.0 - units * price).max(0.0) * WITH_CHARGES } else { 0.0 };
+            let mut h = Held { script: i, next: 1, lot: Lot { plan, ..Lot::default() }, kept };
+            out.costs += buy(&mut h, units, price, &mut cash);
+            (out.first[0], out.first[1]) = (out.first[0] + units * price * plan, out.first[1] + h.lot.units * price);
             held.insert(s.stock, h);
             out.taken += 1;
         }

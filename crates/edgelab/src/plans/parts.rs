@@ -40,7 +40,7 @@ use crate::building::buyable;
 use crate::exits::tradable;
 
 /// Changes with what the study works out.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// When a part is bought: at the first open; after a close so far over the first price; after a dip that held.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,6 +130,8 @@ pub struct Walk {
     pub parts: usize,
     /// The most that stood to be lost at the stop after a buy, a part of the plan.
     pub risk: f64,
+    /// The bar at whose close it was known that no later part would come: none left, too late, sold, or none that could fit.
+    pub over: Option<usize>,
 }
 
 /// `plan` begun at `paid` on bar `buy`, read no further than `last`.
@@ -194,7 +196,8 @@ pub fn walk(p: &Path, buy: usize, paid: f64, plan: &Plan, last: usize) -> Walk {
         } else {
             None
         };
-        if waiting.is_some() || halved || held > ADDING {
+        if waiting.is_some() || halved || held > ADDING || !left.iter().any(|x| can_fit(plan, (units, put, stop, high), x.0)) {
+            out.over.get_or_insert(j);
             continue;
         }
         // What this close asks for, each part with those before it.
@@ -210,6 +213,9 @@ pub fn walk(p: &Path, buy: usize, paid: f64, plan: &Plan, last: usize) -> Walk {
             let Some(next) = fits(plan, with, money, b.close).filter(|_| asked) else { continue };
             with = (with.0 + money / b.close, with.1 + money, next, high);
             due.push(*part);
+        }
+        if held == ADDING && due.is_empty() {
+            out.over.get_or_insert(j);
         }
         away |= near.is_some_and(|(over, range)| over > range);
     }
@@ -227,6 +233,15 @@ fn fits(plan: &Plan, held: (f64, f64, f64, f64), money: f64, price: f64) -> Opti
     (price > with && with >= price * (1.0 - WIDEST / 100.0) - 1e-9 && high * (1.0 - TRAILS / 100.0) <= with).then_some(with)
 }
 
+/// Whether there is still a price at which a part of `money` could be bought. The stop with it rises with its price until
+/// that is 15% over the stop; the trailing stop, which has to be under it, never comes down.
+fn can_fit(plan: &Plan, held: (f64, f64, f64, f64), money: f64) -> bool {
+    let (units, put, stop, high) = held;
+    let widest = 1.0 - WIDEST / 100.0;
+    let most = stop.max((put + money) * (1.0 - plan.whole / 100.0) / units - money / units * widest);
+    high * (1.0 - TRAILS / 100.0) <= most + 1e-9
+}
+
 /// How far the close is over its 20-day average, and the average day's range, percent.
 fn from_line(p: &Path, j: usize) -> Option<(f64, f64)> {
     let days: Vec<Bar> = p.bars[(j + 1).checked_sub(20)?..=j].iter().map(|b| Bar { day: b.day, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }).collect();
@@ -237,7 +252,7 @@ fn follow(p: &Path, buy: usize, paid: f64, way: &Way) -> Walk {
     let last = p.bars.len() - 1;
     match way {
         Way::Parts(plan) => walk(p, buy, paid, plan, last),
-        Way::One(exit) => Walk { sold: mine::closes(p, buy, paid, *exit, last), parts: 1, risk: exit.stop / 100.0 },
+        Way::One(exit) => Walk { sold: mine::closes(p, buy, paid, *exit, last), parts: 1, risk: exit.stop / 100.0, over: Some(buy) },
     }
 }
 
@@ -345,8 +360,11 @@ pub struct Row {
     pub losing: [f64; 2],
     /// Of trades worth 3 R at some close and sold: the part of the best gone at the end, the middle one, percent.
     pub back: Option<f64>,
-    /// The most any trade stood to lose at its stop, R.
+    /// Percent of trades in which the stock closed 50% over the first price while held, and that made it on the money put in.
+    pub half_up: [f64; 2],
+    /// The most any trade stood to lose at its stop, R; and what one that got the first part alone did.
     pub risk: f64,
+    pub first_risk: f64,
     pub days: f64,
     pub cost: f64,
     pub stopped: f64,
@@ -366,7 +384,9 @@ pub struct Rally {
     /// `setup` or `random`.
     pub id: String,
     pub trades: usize,
-    /// Percent of the trades known: before a close 7, 8 and 15% under the price paid, and at any time in 24 months.
+    /// Buys left out as a price tore apart in the 24 months, or in the year before that the setup is read on.
+    pub left_out: usize,
+    /// Percent of the trades known (the random days': each trade's week counted once for it): before a close 7, 8 and 15% under the price paid, and at any time in 24 months.
     pub share: Vec<f64>,
     pub known: Vec<usize>,
 }
@@ -380,9 +400,14 @@ pub struct Account {
     pub size: f64,
     pub whole: Lists,
     pub later: Lists,
-    /// Positions held at a time, on average, and signals passed over of 100: the middle order's, over the whole time.
+    /// Positions held at a time, on average, and signals passed over of 100, those with a place and no money among them:
+    /// the middle order's, over the whole time.
     pub positions: f64,
     pub passed: f64,
+    pub short: f64,
+    /// Of the money meant for the first buys of the signals taken, and for the later parts asked for, the part bought, percent.
+    pub first_bought: f64,
+    pub later_bought: Option<f64>,
 }
 
 /// The plan and the two single buys, each made as small as the one with the least of something.
@@ -419,8 +444,11 @@ pub struct PartsResult {
     pub by_r7: Gap,
     pub by_money7: Gap,
     pub rallies: Vec<Rally>,
+    /// Each plan as it is: begun only if all of it fits, the later parts' money kept for them. The equal ones too.
     pub accounts: Vec<Account>,
     pub equal: Vec<Equal>,
+    /// No money kept: each buy as far as the cash goes.
+    pub loose: Vec<Account>,
     pub indices: Vec<IndexRow>,
 }
 
@@ -440,6 +468,8 @@ struct Made {
     filled: f32,
     days: f32,
     cost: f32,
+    /// The stock closed 50% over the first price while held.
+    rose: bool,
     parts: u8,
     why: Why,
 }
@@ -451,6 +481,8 @@ struct Followed {
     made: Vec<Made>,
     scripts: Vec<Script>,
     rally: [Option<bool>; FALLS.len() + 1],
+    /// A price tore apart where the rally is read.
+    rally_torn: bool,
     torn: Option<(Day, f64)>,
 }
 
@@ -478,6 +510,7 @@ fn made(p: &Path, buy: usize, way: &Way, w: &Walk, market: &Calendar, model: &Ch
         filled: (put * 100.0) as f32,
         days: o.days,
         cost: o.cost,
+        rose: p.bars[buy..=w.sold.end].iter().any(|b| b.close >= w.sold.deals[0].fill.price * (1.0 + HALF / 100.0) - 1e-9),
         parts: w.parts as u8,
         why: o.why,
     })
@@ -508,14 +541,17 @@ fn pools(all: &[Followed]) -> Pools {
     out
 }
 
-/// The longest run of losses in each fifty trades one after the other: the middle and the worst.
-fn losing(trades: &[&Made]) -> [f64; 2] {
-    let runs: Vec<f64> = trades
-        .chunks(ROW)
-        .map(|c| {
+/// The longest run of losses in each fifty trades one after the other: the middle and the worst. The last group is the
+/// last fifty, some of them in the one before too, so every group has as many; under fifty in all they are one group.
+pub(super) fn losing(results: &[f64]) -> [f64; 2] {
+    let n = results.len();
+    let runs: Vec<f64> = (0..n.div_ceil(ROW))
+        .map(|k| {
+            let from = (k * ROW).min(n.saturating_sub(ROW));
+            let c = &results[from..(from + ROW).min(n)];
             let (mut now, mut most) = (0, 0);
-            for m in c {
-                now = if m.r > 0.0 { 0 } else { now + 1 };
+            for r in c {
+                now = if *r > 0.0 { 0 } else { now + 1 };
                 most = most.max(now);
             }
             most as f64
@@ -559,7 +595,12 @@ fn row(k: usize, of: &[&Followed], pools: &Pools, split: Day) -> Row {
     (row.first_part, row.added) = (avg(&|m| m.first), avg(&|m| m.r - m.first));
     let added: Vec<&&Made> = trades.iter().filter(|m| m.parts > 1 && m.why != Why::Held).collect();
     row.turned = (!added.is_empty()).then(|| share(added.iter().filter(|m| m.r <= 0.0 && m.why == Why::Stop).count(), added.len()));
-    row.losing = losing(&trades);
+    row.losing = losing(&trades.iter().map(|m| m.r as f64).collect::<Vec<_>>());
+    row.half_up = [some(&|m| m.rose), some(&|m| m.ret as f64 >= HALF - 1e-4)];
+    row.first_risk = match way {
+        Way::Parts(p) => p.parts[0].0 * p.first / p.whole,
+        Way::One(_) => 1.0,
+    };
     let back: Vec<f64> = trades.iter().filter(|m| m.best as f64 >= REACHED[0] && m.why != Why::Held).map(|m| (1.0 - m.r as f64 / m.best as f64) * 100.0).collect();
     row.back = of_some(back, &median);
     row.risk = trades.iter().map(|m| m.risk as f64).fold(0.0, f64::max);
@@ -599,12 +640,42 @@ fn rows(of: &[&Followed], pools: &Pools, split: Day) -> (Vec<Row>, [Gap; 2], usi
     (out, seven, n)
 }
 
+/// Whether a price tore apart where the setup at bar `seen` and the 24 months after the buy are read, sold by then or not.
+pub(super) fn torn_in_rally(p: &Path, torn: &[(usize, f64)], seen: usize, buy: usize) -> bool {
+    mine::torn_in(torn, seen, p.at.partition_point(|at| *at < p.at[buy] + CAP) - 1).is_some()
+}
+
+/// Of so many buys (their days, and whether each rose), how many did, percent; `beside` them the random days: each buy's
+/// week counted once for it, as every row's are.
+pub(super) fn rose(buys: &[(Day, bool)], beside: Option<&[(Day, bool)]>) -> f64 {
+    let one = |rose: bool| rose as u8 as f64;
+    let each: Vec<f64> = match beside {
+        None => buys.iter().map(|b| one(b.1)).collect(),
+        Some(random) => {
+            let mut weeks: HashMap<i64, (f64, f64)> = HashMap::new();
+            for (day, rose) in random {
+                let w = weeks.entry(week(*day)).or_default();
+                *w = (w.0 + one(*rose), w.1 + 1.0);
+            }
+            buys.iter().filter_map(|b| weeks.get(&week(b.0)).map(|w| w.0 / w.1)).collect()
+        }
+    };
+    if each.is_empty() { 0.0 } else { mean(each.into_iter()) * 100.0 }
+}
+
 fn rallies(all: &[Followed]) -> Vec<Rally> {
+    let clean = |random: bool| all.iter().filter(move |f| f.random == random && !f.rally_torn);
+    let known = |random: bool, k: usize| clean(random).filter_map(|f| Some((f.day, f.rally[k]?))).collect::<Vec<(Day, bool)>>();
     [("setup", false), ("random", true)]
         .map(|(id, random)| {
-            let of: Vec<&Followed> = all.iter().filter(|f| f.random == random && f.torn.is_none()).collect();
-            let known: Vec<Vec<bool>> = (0..=FALLS.len()).map(|k| of.iter().filter_map(|f| f.rally[k]).collect()).collect();
-            Rally { id: id.into(), trades: of.len(), share: known.iter().map(|k| share(k.iter().filter(|x| **x).count(), k.len())).collect(), known: known.iter().map(Vec::len).collect() }
+            let (known, share) = (0..=FALLS.len())
+                .map(|k| {
+                    let (buys, beside) = (known(false, k), known(true, k));
+                    if random { (beside.len(), rose(&buys, Some(&beside))) } else { (buys.len(), rose(&buys, None)) }
+                })
+                .unzip();
+            let left_out = all.iter().filter(|f| f.random == random && f.rally_torn && f.rally[0].is_some()).count();
+            Rally { id: id.into(), trades: clean(random).count(), left_out, share, known }
         })
         .into()
 }
@@ -621,22 +692,38 @@ struct Desk<'a> {
 }
 
 impl Desk<'_> {
-    fn runs(&self, k: usize, risk: f64, from: usize) -> Vec<account::Run> {
-        let rules = Rules { capital: self.capital, risk };
+    fn runs(&self, k: usize, rules: Rules, from: usize) -> Vec<account::Run> {
         (1..=ORDERS as u64).map(|o| account::run(&self.scripts[k], &self.closes, self.days, from, self.days.len() - 1, rules, Order::Random(o.wrapping_mul(0x9e37_79b9_7f4a_7c15)), self.model)).collect()
     }
 
-    fn account(&self, k: usize, risk: f64) -> Account {
+    fn account(&self, k: usize, risk: f64, full: bool) -> Account {
         let (id, way) = &WAYS[k];
-        let rules = Rules { capital: self.capital, risk };
+        let rules = Rules { capital: self.capital, risk, full };
+        let part = |x: [f64; 2]| (x[0] > 0.0).then(|| x[1] / x[0] * 100.0);
         let told = |from: usize, index: Option<f64>| {
-            let runs = self.runs(k, risk, from);
-            let positions = median(runs.iter().map(|r| r.positions).collect());
-            let passed = median(runs.iter().map(|r| share(r.passed, r.passed + r.taken)).collect());
-            (mine::told(runs, self.days, from, rules, index), positions, passed)
+            let runs = self.runs(k, rules, from);
+            let middle = |f: &dyn Fn(&account::Run) -> Option<f64>| {
+                let of: Vec<f64> = runs.iter().filter_map(f).collect();
+                (!of.is_empty()).then(|| median(of))
+            };
+            let signals = |r: &account::Run, n: usize| Some(share(n, r.passed + r.taken));
+            let told = [middle(&|r| Some(r.positions)), middle(&|r| signals(r, r.passed)), middle(&|r| signals(r, r.short)), middle(&|r| part(r.first)), middle(&|r| part(r.later))];
+            (mine::told(runs, self.days, from, rules, index), told)
         };
-        let (whole, positions, passed) = told(WARMUP, self.nifty[0]);
-        Account { id: id.to_string(), risk, size: (risk / way.stop() * 100.0).min(MOST), later: told(self.split, self.nifty[1]).0, whole, positions, passed }
+        let (whole, [positions, passed, short, first, later_bought]) = told(WARMUP, self.nifty[0]);
+        let or = |v: Option<f64>| v.unwrap_or_default();
+        Account {
+            id: id.to_string(),
+            risk,
+            size: (risk / way.stop() * 100.0).min(MOST),
+            later: told(self.split, self.nifty[1]).0,
+            whole,
+            positions: or(positions),
+            passed: or(passed),
+            short: or(short),
+            first_bought: or(first),
+            later_bought,
+        }
     }
 
     /// The plan and the single buys, each at the risk that brings it down to the least worst fall, or money invested, of the three.
@@ -651,10 +738,10 @@ impl Desk<'_> {
                 let (mut low, mut high) = (0.0, RISK);
                 for _ in 0..7 {
                     let risk = (low + high) / 2.0;
-                    let rules = Rules { capital: self.capital, risk };
-                    if of(&mine::told(self.runs(k, risk, WARMUP), self.days, WARMUP, rules, None)) > level { high = risk } else { low = risk }
+                    let rules = Rules { capital: self.capital, risk, full: true };
+                    if of(&mine::told(self.runs(k, rules, WARMUP), self.days, WARMUP, rules, None)) > level { high = risk } else { low = risk }
                 }
-                self.account(k, (low + high) / 2.0)
+                self.account(k, (low + high) / 2.0, true)
             })
             .into();
         Equal { by: by.into(), level, accounts }
@@ -688,7 +775,9 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
             fills: w.sold.deals.iter().map(|d| (p.at[d.fill.bar] as u32, d.fill.units, d.fill.price)).collect(),
             within: w.sold.deals.iter().map(|d| d.within).collect(),
             gone: (gone && w.sold.left > 0.0).then(|| p.at[w.sold.end] as u32),
+            over: w.over.map(|j| p.at[j] as u32),
         };
+        let torn = trade::torn(p.bars);
         Some(Followed {
             stock: s.stock,
             random: s.entry == RANDOM,
@@ -696,7 +785,8 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
             made,
             scripts: if s.entry == 0 { walks.iter().zip(&WAYS).map(script).collect() } else { Vec::new() },
             rally: rally(p, buy, paid, sessions),
-            torn: mine::torn_in(&trade::torn(p.bars), s.bar as usize, end).map(|(j, r)| (p.bars[j].day, r)),
+            rally_torn: torn_in_rally(p, &torn, s.bar as usize, buy),
+            torn: mine::torn_in(&torn, s.bar as usize, end).map(|(j, r)| (p.bars[j].day, r)),
         })
     })?;
     let (split_at, looked) = mine::later_part(days);
@@ -718,19 +808,21 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         nifty: [fifty.and_then(|i| i.whole.as_ref()).map(|f| f.a_year), fifty.and_then(|i| i.later.as_ref()).map(|f| f.a_year)],
         model: &cfg.charges,
     };
-    let steps = WAYS.len() + 2;
+    let steps = WAYS.len() * 2 + 2;
     let go_on = |k: usize| {
         tell("myaccount", k, steps);
         if cancel.load(Ordering::Relaxed) { Err(RunError::Cancelled) } else { Ok(()) }
     };
-    let mut accounts = Vec::new();
+    let (mut accounts, mut loose) = (Vec::new(), Vec::new());
     for k in 0..WAYS.len() {
-        go_on(k)?;
-        accounts.push(desk.account(k, RISK));
+        go_on(k * 2)?;
+        accounts.push(desk.account(k, RISK, true));
+        go_on(k * 2 + 1)?;
+        loose.push(desk.account(k, RISK, false));
     }
     let mut equal = Vec::new();
     for (k, by) in ["fall", "invested"].iter().enumerate() {
-        go_on(WAYS.len() + k)?;
+        go_on(WAYS.len() * 2 + k)?;
         equal.push(desk.equal(by, &accounts));
     }
     tell("done", 1, 1);
@@ -757,6 +849,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         rallies: rallies(&followed),
         accounts,
         equal,
+        loose,
         indices,
     };
     Ok(RunResult {

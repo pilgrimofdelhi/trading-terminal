@@ -17,7 +17,7 @@ function judged(r: Word, money: Word): PartsResult {
 
 Deno.test('every plan the server sends has its words, in their order', () => {
   assertEquals(P.rows.map((r) => r.id), Object.keys(PLANS) as (keyof typeof PLANS)[]);
-  assertEquals(P.accounts.map((a) => a.id), P.rows.map((r) => r.id));
+  for (const l of [P.accounts, P.loose]) assertEquals(l.map((a) => a.id), P.rows.map((r) => r.id));
 });
 
 Deno.test('the first line tells an edge from a larger bet', () => {
@@ -47,6 +47,13 @@ Deno.test('the answers hold the figures and nothing undone', () => {
   assert(said.every((s) => !/\?\?|undefined|NaN/.test(s)), said.join('\n'));
   assert(said.some((s) => s.includes(inR(P.rows[0]!.firstPart))) && said.at(-1)!.includes('fourth test on the same years'));
   assert(said.some((s) => s.includes('is no edge by itself')));
+  // What the money allowed, of the three; the risk of the first part alone; and 5R set right.
+  const [main, loose] = [P.accounts[0]!, P.loose[0]!];
+  assert(said.some((s) => s.startsWith(`Bought of the money planned for first buys: ${Math.round(main.firstBought)}% in parts, `) && s.includes(`for later parts: ${Math.round(main.laterBought!)}% in parts. `) && s.includes(`skipped because the whole position did not fit in the cash: ${Math.round(main.short)}% in parts`)));
+  assert(said.some((s) => s.includes(`${Math.round(loose.firstBought)}% of the money planned for first parts was bought and ${Math.round(loose.laterBought!)}% of that for later ones`)));
+  assert(said.some((s) => s.includes('only got the first part risks about 0.86R')) && said.some((s) => s.includes('35% on a full position with a 7% stop and of 75% with a 15% one')));
+  assert(said.some((s) => s.includes(`in ${Math.round(P.rows[0]!.halfUp[0])} of 100 trades in parts and ${Math.round(P.rows[1]!.halfUp[0])} with one buy`)));
+  assert(text(headline(judged('luck', 'luck'))).includes('for the same planned risk') && text(headline(judged('down', 'luck'))).includes('for the same planned risk'));
   const none = structuredClone(P);
   none.rows.forEach((r) => ((r.trades = 0), (r.turned = null), (r.back = null)));
   assertEquals(answers(none).length, 1);
@@ -58,8 +65,8 @@ Deno.test('the file holds every table, each line as wide as its head', () => {
   const rows = (name: string) => t.split(`csv ${name}\n`)[1]!.split('\n```')[0]!.split('\n');
   const width = (l: string) => l.replace(/"[^"]*"/g, '').split(',').length;
   assertEquals(partsFileName(P), `stonky-buying-in-parts-${P.to}.md`);
-  assertEquals(['results', 'parts', 'rallies', 'before_after', 'accounts', 'equal_fall', 'equal_invested', 'torn_prices'].map((n) => rows(n).length - 1), [10, 10, 2, 20, 20, 6, 6, P.torn.length]);
-  for (const n of ['results', 'parts', 'rallies', 'before_after', 'accounts', 'equal_fall', 'indices', 'torn_prices']) assert(rows(n).every((l) => width(l) === width(rows(n)[0]!)), n);
+  assertEquals(['results', 'parts', 'rallies', 'before_after', 'accounts', 'accounts_money_not_set_aside', 'equal_fall', 'equal_invested', 'torn_prices'].map((n) => rows(n).length - 1), [10, 10, 2, 20, 20, 20, 6, 6, P.torn.length]);
+  for (const n of ['results', 'parts', 'rallies', 'before_after', 'accounts', 'accounts_money_not_set_aside', 'equal_fall', 'indices', 'torn_prices']) assert(rows(n).every((l) => width(l) === width(rows(n)[0]!)), n);
   assert(t.includes(text(headline(P))) && notes(P).every((n) => t.includes(n)) && !/undefined|NaN|\[object|\?\?/.test(t));
 });
 

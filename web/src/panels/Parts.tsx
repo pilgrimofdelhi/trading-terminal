@@ -18,7 +18,7 @@ const three = (l: readonly number[]) => l.map((v) => whole(v)).join(' · ');
 
 const RESULTS: readonly Col<PartRow>[] = [
   { name: 'Won', tip: 'How many of every 100 made money', text: (r) => whole(r.all.won) },
-  { name: 'Average', tip: 'A trade after costs. 1R is what the whole position risks: 1% of the account in every row', text: (r) => inR(r.all.r), sign: (r) => r.all.r },
+  { name: 'Average', tip: 'A trade after costs. 1R is what the whole position is planned to risk: 1% of the account in every row', text: (r) => inR(r.all.r), sign: (r) => r.all.r },
   { name: 'Win', tip: 'The average of those that made money', text: (r) => inR(r.gain) },
   { name: 'Loss', tip: 'The average of the rest', text: (r) => inR(r.loss) },
   { name: 'On the money', tip: 'The average result on the money put in', text: (r) => signedPct(r.all.ret), sign: (r) => r.all.ret },
@@ -32,8 +32,10 @@ const FAR: readonly Col<PartRow>[] = [
   { name: 'First part', tip: 'What it made by itself, a trade', text: (r) => inR(r.firstPart), sign: (r) => r.firstPart },
   { name: 'Later parts', tip: 'What they added, a trade', text: (r) => (r.turned === null ? '–' : inR(r.added)), sign: (r) => r.added },
   { name: 'Added, then lost', tip: 'Of trades that were added to: then stopped at a loss', text: (r) => whole(r.turned) },
-  { name: 'Worth 3 · 5 · 10R', tip: 'At some close while held, of every 100', text: (r) => three(r.reached) },
+  { name: 'Worth 3 · 5 · 10R', tip: 'At some close while held, of every 100. 5R is a gain of 35% on a full position with a 7% stop, and of 75% with a 15% one', text: (r) => three(r.reached) },
   { name: 'Ended with it', tip: 'Sold with 3R, 5R and 10R or more, of every 100', text: (r) => three(r.ended) },
+  { name: 'Up 50%', tip: 'The stock closed 50% over the first price while held, of every 100: the same yardstick for every plan', text: (r) => whole(r.halfUp[0]) },
+  { name: 'Made 50%', tip: 'Ended with 50% or more on the money put in, of every 100', text: (r) => whole(r.halfUp[1]) },
   { name: 'Given back', tip: 'Of trades worth 3R and sold: the part of the best gone at the end, the middle one', text: (r) => whole(r.back) },
   { name: 'Losses in a row', tip: 'The longest run in fifty trades one after the other: the middle fifty and the worst', text: (r) => `${r.losing[0]} · ${r.losing[1]}` },
   { name: 'Worst', tip: 'The worst single trade', text: (r) => inR(r.worst) },
@@ -46,19 +48,20 @@ const SIDES: readonly Col<PartRow>[] = (['before', 'after'] as const).flatMap((k
 ]);
 const RALLY: readonly Col<Rally>[] = [
   { name: 'Buys', tip: 'Those whose 24 months are over', text: (r) => num(r.known[0] ?? 0) },
+  { name: 'Left out', tip: 'A price tore apart in those 24 months, or in the year before', text: (r) => num(r.leftOut) },
   ...['7%', '8%', '15%'].map((f, i): Col<Rally> => ({ name: `Before −${f}`, tip: `Closed 50% over the price paid before ${f} under it, of every 100`, text: (r) => whole(r.share[i]) })),
   { name: 'At some time', tip: 'Closed 50% up within 24 months, whatever came before', text: (r) => whole(r.share[3]) },
 ];
 
-export function Parts(props: { p: PartsResult }) {
+function Parts(props: { p: PartsResult }) {
   const p = () => props.p;
   const [part, setPart] = createSignal<'later' | 'whole'>('whole');
-  const [size, setSize] = createSignal<'risk' | 'fall' | 'invested'>('risk');
+  const [size, setSize] = createSignal<'risk' | 'loose' | 'fall' | 'invested'>('risk');
   const [saved, setSaved] = createSignal(false);
   const name = (r: { id: PartRow['id'] }) => PLANS[r.id].name;
   const about = (r: { id: PartRow['id'] }) => PLANS[r.id].about;
   const lists = (a: PartAccount): Lists => a[part()];
-  const accounts = () => (size() === 'risk' ? p().accounts : (p().equal.find((e) => e.by === size())?.accounts ?? []));
+  const accounts = () => (size() === 'risk' ? p().accounts : size() === 'loose' ? p().loose : (p().equal.find((e) => e.by === size())?.accounts ?? []));
   const ACCOUNT: readonly Col<PartAccount>[] = [
     { name: 'A year', tip: 'The middle order of the signals', text: (a) => signedPct(lists(a).aYear[1]), sign: (a) => lists(a).aYear[1] },
     { name: 'Orders', tip: 'One order in twenty made less than the first, one in twenty more than the second', text: (a) => `${signedPct(lists(a).aYear[0])} to ${signedPct(lists(a).aYear[2])}` },
@@ -67,7 +70,10 @@ export function Parts(props: { p: PartsResult }) {
     { name: 'At risk', tip: 'Of the account a position', text: (a) => `${a.risk.toFixed(2)}%` },
     { name: 'Full position', tip: 'Of the account, in one stock', text: (a) => one(a.size) },
     { name: 'Held', tip: 'Positions at a time on average, of ten places; all years', text: (a) => a.positions.toFixed(1) },
-    { name: 'Passed over', tip: 'Signals without a place, all years', text: (a) => whole(a.passed) },
+    { name: 'Passed over', tip: 'Signals without a place or the cash, all years', text: (a) => whole(a.passed) },
+    { name: 'For want of cash', tip: 'Those of them that had a place, but the money was not there', text: (a) => whole(a.short) },
+    { name: 'First buys got', tip: 'Of the money planned for the first buys of the signals taken; all years', text: (a) => whole(a.firstBought) },
+    { name: 'Later parts got', tip: 'Of the money planned for the later parts asked for; all years', text: (a) => whole(a.laterBought) },
     { name: 'Ahead of NIFTY', tip: 'How many of every 100 orders made more than NIFTY 50', text: (a) => whole(lists(a).ahead) },
   ];
   return (
@@ -109,8 +115,9 @@ export function Parts(props: { p: PartsResult }) {
         <div class="el-row">
           <Segmented
             items={[
-              { id: 'risk' as const, label: tl('1% at risk'), tip: 'Every plan as it is' },
-              { id: 'fall' as const, label: tl('Same worst fall'), tip: 'The plan and the two single buys, each made small enough to fall as little as the one that falls least' },
+              { id: 'risk' as const, label: tl('1% at risk'), tip: 'Every plan as it is: begun only if all of it fits, the later parts’ money set aside for them' },
+              { id: 'loose' as const, label: tl('Money not set aside'), tip: 'Each buy takes what cash there is: some are made smaller than planned' },
+              { id: 'fall' as const, label: tl('Same worst fall'), tip: 'The plan and the two single buys, each made small enough to fall as little as the one that falls least, over all years' },
               { id: 'invested' as const, label: tl('Same money invested'), tip: 'Each made small enough to have as little invested as the one with the least' },
             ]}
             value={size()}
@@ -126,6 +133,9 @@ export function Parts(props: { p: PartsResult }) {
           />
         </div>
         <p class="el-dim sp-note">{tl('The bets differ in size: a plan with more money at work makes more in good years and falls further in bad ones. A larger return from a larger bet is not an edge.')}</p>
+        <Show when={size() === 'fall' && part() === 'later'}>
+          <p class="el-dim sp-note">{tl('The falls are made equal over all years: in the later part alone they differ.')}</p>
+        </Show>
         <Table class="pt-accounts" first="Plan" rows={accounts()} name={name} about={about} marked={(a) => COMPARED.includes(a.id)} cols={ACCOUNT}>
           <For each={p().indices.filter((i) => i[part()])}>
             {(i) => (
@@ -134,7 +144,7 @@ export function Parts(props: { p: PartsResult }) {
                 <td class={tone(i[part()]!.aYear)}>{signedPct(i[part()]!.aYear)}</td>
                 <td>–</td>
                 <td>{one(i[part()]!.fall)}</td>
-                <For each={[1, 2, 3, 4, 5, 6]}>{() => <td>–</td>}</For>
+                <For each={[1, 2, 3, 4, 5, 6, 7, 8, 9]}>{() => <td>–</td>}</For>
               </tr>
             )}
           </For>
@@ -154,4 +164,10 @@ export function Parts(props: { p: PartsResult }) {
   );
 }
 
-export default Parts;
+/** An answer of the first version has no money set aside: it is asked for again. */
+const Page = (props: { p: PartsResult }) => (
+  <Show when={props.p.loose} fallback={<div class="el-empty">{tl('This answer is from before the accounts were put right. Run the test again.')}</div>}>
+    <Parts p={props.p} />
+  </Show>
+);
+export default Page;

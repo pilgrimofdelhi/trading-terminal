@@ -556,6 +556,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                 fills: t.deals.iter().map(|d| (p.at[d.fill.bar] as u32, d.fill.units, d.fill.price)).collect(),
                 within: t.deals.iter().map(|d| d.within).collect(),
                 gone: (gone && t.left > 0.0).then(|| p.at[t.end] as u32),
+                over: None,
             };
             let scripts = if s.entry == 0 { sold.iter().enumerate().map(|(k, t)| t.as_ref().map(|t| script(k, t))).collect() } else { Vec::new() };
             Some(Trade { day: p.bars[buy].day, within, low: far, outs, kind, wider, scripts, torn: mine::torn_in(&torn, i, end).map(|(j, r)| (p.bars[j].day, r)) })
@@ -604,7 +605,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                 }
                 let size = |s: &Script| (risk / s.risk * 100.0).min(account::MOST);
                 let middle = |f: &dyn Fn(&Script) -> f64| median(scripts.iter().map(f).collect());
-                let over = |from: usize, index: Option<f64>| mine::orders_of(&scripts, ORDERS, &closes, days, from, Rules { capital, risk }, index, &cfg.charges);
+                let over = |from: usize, index: Option<f64>| mine::orders_of(&scripts, ORDERS, &closes, days, from, Rules { capital, risk, full: false }, index, &cfg.charges);
                 accounts.push(Account { trigger: way.to_string(), exit: exit.to_string(), risk, size: middle(&size), taken: middle(&|s| size(s) * s.risk / 100.0), whole: over(WARMUP, nifty(false)), later: over(split_at, nifty(true)) });
             }
         }
