@@ -1,7 +1,7 @@
 //! The text layer: a 2D canvas over the GPU one.
 
 use std::cell::RefCell;
-use tradoor_render::{glyphs, Align, Baseline, Color, Frame, Rect, TextCmd, BOLD, ITALIC};
+use tradoor_render::{glyphs, Align, Baseline, Color, Frame, Rect, TextCmd, BOLD, FONT_SHIFT, ITALIC, WORD_FONTS};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{OffscreenCanvas, OffscreenCanvasRenderingContext2d as Ctx, Path2d};
 
@@ -36,6 +36,8 @@ const MONO: &str = "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation 
 thread_local! {
     /// The CSS font family picked in Settings, for every canvas of this worker; empty, `MONO`.
     static FAMILY: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Those of the fonts words can be in, each by its place in `WORD_FONTS`; empty until a drawing asks for it.
+    static WORDS: RefCell<[String; WORD_FONTS.len()]> = const { RefCell::new([const { String::new() }; WORD_FONTS.len()]) };
 }
 
 /// Write in `family` from here on (again once its face has loaded). One of its own is measured a
@@ -59,6 +61,24 @@ pub fn set_family(family: Option<&str>, bold: bool) {
     );
 }
 
+/// The fonts words have of their own are measured from here on, `bold` when every text is; `font`: one of
+/// them and its CSS family, again once its face has loaded.
+pub fn set_words(font: Option<(&str, &str)>, bold: bool) {
+    if let Some((at, stack)) = font.and_then(|(id, stack)| Some((WORD_FONTS.iter().position(|f| *f == id)?, stack))) {
+        WORDS.with_borrow_mut(|w| w[at] = stack.to_string());
+    }
+    let ctx = WORDS
+        .with_borrow(|w| w.iter().any(|f| !f.is_empty()))
+        .then(|| OffscreenCanvas::new(1, 1).ok()?.get_context("2d").ok()??.dyn_into::<Ctx>().ok())
+        .flatten();
+    glyphs::set_words(ctx.map(|ctx| -> glyphs::WordMeasure {
+        Box::new(move |c, face| {
+            ctx.set_font(&face_font(MEASURED_AT, face | if bold { BOLD } else { 0 }));
+            ctx.measure_text(c.encode_utf8(&mut [0; 4])).map_or(0.5, |m| m.width() as f32 / MEASURED_AT)
+        })
+    }));
+}
+
 /// Large, so that a glyph's width is not one rounded to a pixel.
 const MEASURED_AT: f32 = 100.0;
 
@@ -67,7 +87,9 @@ fn font(size: f32, bold: bool) -> String {
 }
 
 fn face_font(size: f32, face: u8) -> String {
-    FAMILY.with_borrow(|family| format!("{}{}{}px {}", if face & ITALIC != 0 { "italic " } else { "" }, if face & BOLD != 0 { "bold " } else { "" }, tradoor_core::format::plain(f64::from(size)), if family.is_empty() { MONO } else { family }))
+    let own = usize::from(face >> FONT_SHIFT);
+    let words = if own > 0 { WORDS.with_borrow(|w| w.get(own - 1).cloned()).unwrap_or_default() } else { String::new() };
+    FAMILY.with_borrow(|family| format!("{}{}{}px {}", if face & ITALIC != 0 { "italic " } else { "" }, if face & BOLD != 0 { "bold " } else { "" }, tradoor_core::format::plain(f64::from(size)), if !words.is_empty() { &words } else if family.is_empty() { MONO } else { family }))
 }
 
 impl TextLayer {

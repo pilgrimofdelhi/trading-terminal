@@ -1584,6 +1584,7 @@ mod tests {
             ("INTDIV - RS 3 PER SH", "dividend"),
             ("INT DIV - RE 0.50 PER SH", "dividend"),
             ("DIV - RE 0.75 PER SH", "dividend"),
+            ("INTDV/SPDV RS 19 & RS 10", "dividend"),
             ("Interim Dividend - Rs. - 18.0000", "dividend"),
             ("FVSPLT FRM RS 10 TO RS 2", "split"),
             ("FV SPLT FRM RS 5 TO RE 1", "split"),
