@@ -52,6 +52,8 @@ struct Happened {
 enum Of {
     Book,
     Dhan,
+    /// Some with each.
+    Both,
     Page,
 }
 #[derive(Debug)]
@@ -60,8 +62,8 @@ struct History {
     /// The closes in the rupees of their own day.
     raw: Vec<f64>,
     events: Vec<Happened>,
-    /// Day, shares (sold below zero), price: the first is the first buy.
-    trades: Vec<(usize, f64, f64)>,
+    /// Day, shares (sold below zero), price, at Dhan: the first is the first buy.
+    trades: Vec<(usize, f64, f64, bool)>,
     set: usize,
     first: f64,
     trail: f64,
@@ -74,7 +76,7 @@ fn cents(v: f64) -> f64 {
 
 fn made(d: &mut Dice) -> History {
     let days: Vec<i64> = (day("2026-11-02")..).filter(|x| trading(*x)).take(50).collect();
-    let of = d.one(&[Of::Book, Of::Dhan, Of::Page]);
+    let of = d.one(&[Of::Book, Of::Dhan, Of::Both, Of::Page]);
     let mut events: Vec<Happened> = Vec::new();
     let mut i = 3 + d.below(12);
     while i < 45 {
@@ -114,25 +116,39 @@ fn made(d: &mut Dice) -> History {
         }));
     }
     let start = d.below(3);
-    let mut trades = vec![(start, 1000.0, raw[start])];
+    // A share or three each day into hundreds or thousands, as well as the odd larger one.
+    let sip = of != Of::Page && d.next() < 0.35;
+    let most = if sip { d.one(&[500.0, 1000.0, 3000.0]) } else { 1000.0 };
+    let mut trades = vec![(start, most, raw[start], of == Of::Dhan)];
+    if of == Of::Both {
+        trades.push((start, (most * d.within(0.3, 2.0)).round(), cents(raw[start] * d.within(0.7, 1.0)), true));
+    }
+    let first = trades.len();
     let set = start + d.below(40 - start);
     // None while a split is on its way to the file or to Dhan: no list of trades says of which shares they are.
     let settled = |i: usize| !events.iter().any(|e| i >= e.i && i <= e.file.max(if e.what == What::Split { e.dhan.unwrap_or(0) } else { 0 }));
+    let at_dhan = |d: &mut Dice| of == Of::Dhan || of == Of::Both && d.next() < 0.6;
     for i in start + 1..days.len() {
         if of != Of::Page && settled(i) && d.next() < 0.08 {
             let share = if d.next() < 0.5 { d.within(0.2, 1.5) } else { -d.within(0.1, 0.4) };
-            trades.push((i, share, raw[i]));
+            trades.push((i, share, raw[i], at_dhan(d)));
+        } else if sip && settled(i) {
+            // Whole shares already: told from a part of what is held by being one or more.
+            let shares = d.one(&[1.0, 1.0, 1.0, 3.0]);
+            trades.push((i, 10.0 + shares, raw[i], at_dhan(d)));
         }
     }
     // Shares, from the part of what is held each was drawn as.
-    let mut held = 0.0;
-    for k in 0..trades.len() {
-        let f: f64 = events.iter().filter(|e| e.what == What::Split && e.i <= trades[k].0 && (k == 0 || e.i > trades[k - 1].0)).map(|e| e.f).product();
-        held /= f;
-        if k > 0 {
-            trades[k].1 = (trades[k].1 * held).round();
+    for dhan in [false, true] {
+        let (mut held, mut last) = (0.0, 0);
+        for (k, t) in trades.iter_mut().enumerate().filter(|(_, t)| t.3 == dhan) {
+            held /= events.iter().filter(|e| e.what == What::Split && e.i <= t.0 && e.i > last).map(|e| e.f).product::<f64>();
+            last = t.0;
+            if k >= first {
+                t.1 = if t.1 > 10.0 { t.1 - 10.0 } else { (t.1 * held).round() };
+            }
+            held += t.1;
         }
-        held += trades[k].1;
     }
     History { days, raw, events, trades, set, first: d.one(&[15.0, 15.0, 8.0, 25.0]), trail: d.one(&[20.0, 20.0, 10.0, 30.0]), of }
 }
@@ -150,6 +166,13 @@ impl History {
         let mut notices = Vec::new();
         for e in self.events.iter().filter(|e| e.what == What::Dividend && e.i <= now + 1) {
             notices.push((self.days[e.i], format!("INTDIV - RS {} PER SH", e.amount)));
+            // Put off by nine days, or amended: one all the same.
+            if e.i % 3 == 0 {
+                notices.push((self.days[e.i] - 9, format!("INTDIV - RS {} PER SH", e.amount)));
+            }
+            if e.i % 4 == 1 {
+                notices.push((self.days[e.i], format!("INTDIV - RS {} PER SH", cents(e.amount * 0.9))));
+            }
             if e.i % 2 == 0 {
                 notices.push((self.days[e.i], format!("INTERIM DIVIDEND RS {} PER SHARE", e.amount)));
             }
@@ -172,7 +195,7 @@ impl History {
             for e in self.filed(now).filter(|e| e.what == What::Split && e.i == i) {
                 lots.iter_mut().for_each(|l| *l = (l.0, l.1 / e.f, l.2 * e.f));
             }
-            for &(_, qty, price) in self.trades.iter().filter(|t| t.0 == i) {
+            for &(_, qty, price, _) in self.trades.iter().filter(|t| t.0 == i && (!t.3 || self.of == Of::Page)) {
                 if qty > 0.0 {
                     lots.push((i, qty, price));
                     continue;
@@ -197,8 +220,8 @@ impl History {
     }
     /// Dhan's shares at their true cost, in the rupees of day `now`, with trades up to `upto`: from the evening the stop was
     /// set, before which only Dhan's own figure is known.
-    fn cost(&self, upto: usize, now: usize) -> f64 {
-        self.pooled(self.set + 1, self.at_dhan(self.set), upto, now, |e| self.counts(e, now)).1
+    fn cost(&self, upto: usize, now: usize) -> (f64, f64) {
+        self.pooled(self.set + 1, self.at_dhan(self.set), upto, now, |e| self.counts(e, now))
     }
     fn pooled(&self, begin: usize, (mut qty, mut avg): (f64, f64), upto: usize, now: usize, counts: impl Fn(&Happened) -> bool) -> (f64, f64) {
         for i in begin..=now {
@@ -206,7 +229,7 @@ impl History {
                 avg *= e.f;
                 qty /= if e.what == What::Split { e.f } else { 1.0 };
             }
-            for &(_, q, price) in self.trades.iter().filter(|t| t.0 == i && t.0 <= upto) {
+            for &(_, q, price, _) in self.trades.iter().filter(|t| t.3 && t.0 == i && t.0 <= upto) {
                 avg = if q > 0.0 { (qty * avg + q * price) / (qty + q) } else { avg };
                 qty += q;
             }
@@ -224,7 +247,7 @@ impl History {
     }
     /// The first buy of what was held when it was set.
     fn since(&self) -> usize {
-        if self.of == Of::Book { self.lots(self.set)[0].0 } else { self.trades[0].0 }
+        if matches!(self.of, Of::Book | Of::Both) { self.lots(self.set)[0].0 } else { self.trades[0].0 }
     }
 
     /// The level on the evening of `now`, in its rupees, with his trades up to `upto`.
@@ -237,7 +260,7 @@ impl History {
                     *l = if e.what == What::Split { (l.0 / e.f, l.1 * e.f) } else { (l.0, l.1 * e.f) };
                 }
             }
-            for &(_, q, price) in self.trades.iter().filter(|t| t.0 == i && i <= upto) {
+            for &(_, q, price, _) in self.trades.iter().filter(|t| !t.3 && t.0 == i && i <= upto) {
                 if q > 0.0 {
                     lots.push((q, price));
                     continue;
@@ -253,29 +276,30 @@ impl History {
                 high = high.max(self.raw[i]);
             }
         }
-        let shares: f64 = lots.iter().map(|l| l.0).sum();
-        let average = if self.of == Of::Dhan { self.cost(upto, now) } else { lots.iter().map(|l| l.0 * l.1).sum::<f64>() / shares };
+        if matches!(self.of, Of::Dhan | Of::Both) {
+            lots.push(self.cost(upto, now));
+        }
+        let average = lots.iter().map(|l| l.0 * l.1).sum::<f64>() / lots.iter().map(|l| l.0).sum::<f64>();
         f64::max(average * (1.0 - self.first / 100.0), high * (1.0 - self.trail / 100.0))
     }
 
     fn holdings(&self, now: usize) -> Holdings {
-        match self.of {
-            Of::Book => {
-                let lots: Vec<(String, f64, f64)> = self.lots(now).into_iter().map(|l| (self.day(l.0), l.1, l.2)).collect();
-                book(&lots.iter().map(|l| (l.0.as_str(), l.1, l.2)).collect::<Vec<_>>(), &self.day(self.trades[0].0))
-            }
-            Of::Dhan => {
-                let (qty, avg) = self.at_dhan(now);
-                dhan(&self.day(now), qty, avg)
-            }
-            Of::Page => Holdings::default(),
+        let mut out = Holdings::default();
+        if matches!(self.of, Of::Book | Of::Both) {
+            let lots: Vec<(String, f64, f64)> = self.lots(now).into_iter().map(|l| (self.day(l.0), l.1, l.2)).collect();
+            out = book(&lots.iter().map(|l| (l.0.as_str(), l.1, l.2)).collect::<Vec<_>>(), &self.day(self.trades[0].0));
         }
+        if matches!(self.of, Of::Dhan | Of::Both) {
+            let (qty, avg) = self.at_dhan(now);
+            out.dhan = dhan(&self.day(now), qty, avg).dhan;
+        }
+        out
     }
 
     /// Where nobody could know, or a hair decides, or a paisa on a price of a few rupees: no test of anything.
     fn unfair(&self) -> bool {
         // Set between an event and the file's, or Dhan's, word of it.
-        let between = |e: &Happened| self.set >= e.i && (self.set < e.file || self.of == Of::Dhan && e.dhan.is_some_and(|d| self.set < d));
+        let between = |e: &Happened| self.set >= e.i && (self.set < e.file || matches!(self.of, Of::Dhan | Of::Both) && e.dhan.is_some_and(|d| self.set < d));
         let (level, close) = (|i: usize, upto: usize| self.plain(i, upto), |i: usize| self.raw[i]);
         self.events.iter().any(between) || self.raw.iter().any(|c| *c < 50.0) || (self.set..self.days.len()).any(|i| [i, i - usize::from(i > 0)].iter().any(|&u| (close(i) / level(i, u.max(self.trades[0].0)) - 1.0).abs() < 0.002))
     }

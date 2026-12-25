@@ -131,6 +131,15 @@ async fn the_api_is_the_owner_s_alone_and_takes_only_a_stop() {
     let v: Value = serde_json::from_str(&http.get(&url).header("x-who", "owner").send().await.unwrap().text().await.unwrap()).unwrap();
     let s = &v["stops"]["INE111A01"];
     assert_eq!((s["price"].as_f64(), s["now"].as_f64(), s["on"].as_str().map(str::len)), (Some(90.5), Some(90.5), Some(10)));
+    // What one would be: the owner's alone, and nothing is kept of it.
+    let ask = json!({ "stops": { "INE222A01": { "price": 1.0, "how": "trail", "symbol": "AAA", "isin": "INE111A01017", "trail": { "first": 15, "trail": 20, "avg": 100.0, "since": "2026-01-05" } }, "INE555A01": { "price": 5.0 } } }).to_string();
+    for (who, status) in [("", 401), ("other", 403)] {
+        assert_eq!(http.post(format!("{url}/preview")).header("x-who", who).body(ask.clone()).send().await.unwrap().status().as_u16(), status);
+    }
+    let res = http.post(format!("{url}/preview")).header("x-who", "owner").body(ask).send().await.unwrap();
+    assert_eq!((res.status().as_u16(), res.headers()["cache-control"].to_str().unwrap()), (200, "private, no-store"));
+    let v: Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    assert_eq!((v["would"].as_object().unwrap().len(), v["would"]["INE222A01"]["now"].as_f64(), &v["stops"]["INE222A01"]), (1, Some(85.0), &Value::Null));
     // Several at once, one of them trailing, and what he holds of it: the owner's alone too.
     let trail = json!({ "price": 1.0, "how": "trail", "symbol": "AAA", "isin": "INE111A01017", "trail": { "first": 15, "trail": 20, "avg": 100.0, "since": "2026-01-05" } });
     let many = json!({ "stops": { "INE222A01": trail, "INE333A01": null } }).to_string();

@@ -72,6 +72,8 @@ const ALIKE: f64 = 2e-4;
 const EDGE: f64 = 5e-4;
 /// Days between two words on a stop on hold.
 const REMIND: i64 = 7;
+/// The same dividend again within this many days is the first one put off: a quarter's next is some ninety on.
+const POSTPONED: i64 = 45;
 /// Trading days without a price before that is told.
 const SILENT: usize = 3;
 
@@ -314,18 +316,111 @@ pub struct Odd {
     pub factor: Option<f64>,
 }
 
-/// The rupees a share of a dividend's purpose, all of them together.
-fn dividend(purpose: &str) -> f64 {
-    let p = purpose.to_ascii_uppercase();
-    if !p.contains("DIV") {
-        return 0.0;
+/// What a dividend is called: two of one stock on one day are two only where they are called differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Named {
+    /// `DIV`, and nothing more: mostly the final one.
+    Plain,
+    Interim,
+    Final,
+    Special,
+}
+
+/// A notice's dividends, in rupees a share: each amount after the name before it (`SPL DIV - RS 45 / INTDIV RS 9.50`), or
+/// after the names all together (`INT DIV+SPL DIV RS 10+RS 5`). None of a split's face values, which are rupees too.
+fn dividends(purpose: &str) -> Vec<(Named, f64)> {
+    let p = purpose.to_ascii_uppercase().replace("SUB-DIV", "SPLT").replace("SUB DIV", "SPLT").replace("SUBDIV", "SPLT");
+    let mut out = Vec::new();
+    let mut names = std::collections::VecDeque::new();
+    let (mut from, mut at, mut ours) = (0, 0, false);
+    while let Some(i) = ["RS", "RE "].iter().filter_map(|m| p[at..].find(m).map(|i| at + i)).min() {
+        let rest = p[i + 2..].trim_start_matches([' ', '.', '-', ':']);
+        let n: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        at = i + 2;
+        let Some(amount) = n.trim_end_matches('.').parse::<f64>().ok().filter(|a| *a > 0.0) else { continue };
+        let before = &p[from..i];
+        at = p.len() - rest.len() + n.len();
+        from = at;
+        let other = ["SPLT", "SPLIT", "FACE", "BONUS", "RIGHT", "RGHT", "PRM", "PREM", "CONSOL"].iter().any(|w| before.contains(w));
+        // "FROM RS 10 TO RS 2", "RS 5 PER SHARE OF RS 10": a face value.
+        let face = [" TO", "FROM", "FRM", " OF", "FV"].iter().any(|w| before.trim_end().ends_with(w));
+        ours = if before.contains("DIV") { !face } else { ours && !other && !face };
+        if !ours {
+            continue;
+        }
+        let mut found: Vec<(usize, Named)> = [("INT", Named::Interim), ("FIN", Named::Final), ("SPL ", Named::Special), ("SPL-", Named::Special), ("SPLDIV", Named::Special), ("SPEC", Named::Special)].iter().flat_map(|(w, n)| before.match_indices(w).map(|(i, _)| (i, *n))).collect();
+        found.sort();
+        names.extend(found.into_iter().map(|x| x.1));
+        out.push((names.pop_front().unwrap_or(Named::Plain), amount));
     }
-    let mut sum = 0.0;
-    for part in p.split("RS").skip(1).chain(p.split("RE ").skip(1)) {
-        let n: String = part.trim_start_matches([' ', '.', '-', ':']).chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        sum += n.trim_end_matches('.').parse::<f64>().unwrap_or(0.0);
+    out
+}
+
+/// A stock's dividends by ex-date, as its notices have them: each once, however often it was announced.
+///
+/// - **Near one date** they are one announcement, amended or worded twice. Of each name the largest amount counts, and the
+///   names together: a special one beside a final is two. A notice of as much as two or more others together is their sum.
+///   A plain `DIV` beside an interim or a final one is that one under another name; beside a special one, a dividend of its own.
+/// - **The same again within `POSTPONED` days**, by name and amount, is the first one put off: only the later date counts.
+///
+/// Where the notices cannot tell: an amended amount at another date is two, as an interim and a final weeks apart are; two true
+/// ones alike in name and amount within those days are one, and the level stays higher by the first.
+fn paid_out(purposes: &[(i64, String)]) -> Vec<(i64, f64)> {
+    let mut rows: Vec<(i64, Vec<(Named, f64)>)> = purposes.iter().map(|(d, p)| (*d, dividends(p))).filter(|x| !x.1.is_empty()).collect();
+    rows.sort_by_key(|r| r.0);
+    let same = |a: f64, b: f64| (a / b - 1.0).abs() < 0.001;
+    let total = |r: &[(Named, f64)]| r.iter().map(|x| x.1).sum::<f64>();
+    let again = |a: &(i64, Vec<(Named, f64)>), b: &(i64, Vec<(Named, f64)>)| b.0 > a.0 && b.0 - a.0 <= POSTPONED && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(|(x, y)| x.0 == y.0 && same(x.1, y.1));
+    // Put off: gone, and with it what it had amended on that day.
+    let off: Vec<_> = rows.iter().filter(|a| rows.iter().any(|b| again(a, b))).cloned().collect();
+    rows.retain(|r| !off.iter().any(|a| r.0 == a.0 && r.1.iter().all(|x| a.1.iter().any(|y| x.0 == y.0 && x.1 <= y.1 * 1.001))));
+    let mut out: Vec<(i64, Vec<(Named, f64)>)> = Vec::new();
+    let mut at = 0;
+    while at < rows.len() {
+        let end = at + rows[at..].iter().take_while(|r| r.0 - rows[at].0 <= SAME).count();
+        let near = &rows[at..end];
+        at = end;
+        // One amount for two or more of the others.
+        let single: Vec<(Named, f64)> = near.iter().filter(|r| r.1.len() == 1).map(|r| r.1[0]).collect();
+        let sum = |r: &(Named, f64)| {
+            let mut parts: Vec<(Named, f64)> = Vec::new();
+            for s in single.iter().filter(|s| s.1 < r.1 * 0.999) {
+                if !parts.iter().any(|p| p.0 == s.0 && same(p.1, s.1)) {
+                    parts.push(*s);
+                }
+            }
+            parts.len() > 1 && same(total(&parts), r.1)
+        };
+        let mut best: Vec<(Named, f64)> = Vec::new();
+        for r in near.iter().filter(|r| r.1.len() > 1 || !sum(&r.1[0])) {
+            // Two of one name in one notice are two.
+            let mut of: Vec<(Named, f64)> = Vec::new();
+            for (n, a) in &r.1 {
+                match of.iter_mut().find(|x| x.0 == *n) {
+                    Some(x) => x.1 += a,
+                    None => of.push((*n, *a)),
+                }
+            }
+            for (n, a) in of {
+                match best.iter_mut().find(|x| x.0 == n) {
+                    Some(x) => x.1 = x.1.max(a),
+                    None => best.push((n, a)),
+                }
+            }
+        }
+        if let (Some(plain), Some(i)) = (best.iter().position(|x| x.0 == Named::Plain), best.iter().position(|x| matches!(x.0, Named::Interim | Named::Final))) {
+            // In one notice both are named on purpose.
+            if !near.iter().any(|r| r.1.iter().any(|x| x.0 == Named::Plain) && r.1.iter().any(|x| x.0 == best[i].0)) {
+                best[i].1 = best[i].1.max(best[plain].1);
+                best.remove(plain);
+            }
+        }
+        best.sort_by_key(|x| x.0);
+        // The day of the largest notice; of two alike, the later.
+        let day = near.iter().fold((0.0, 0), |b, r| if total(&r.1) >= b.0 { (total(&r.1), r.0) } else { b }).1;
+        out.push((day, best));
     }
-    sum
+    out.iter().filter(|a| !out.iter().any(|b| again(a, b))).map(|(d, of)| (*d, total(of))).collect()
 }
 
 /// Everything that moved a stock's price for no change in what it is worth to him, and the odd days since the first buy that he
@@ -339,14 +434,7 @@ fn scales(t: &Trail, found: &Found, w: &World) -> (Scales, Vec<Odd>) {
     let bars = w.prices.bars(&found.symbol);
     let last = last_in(w.now);
 
-    // Dividends by ex-date; one worded twice is one.
-    let mut paid: Vec<(i64, f64)> = Vec::new();
-    for (d, sum) in purposes.iter().map(|(d, p)| (*d, dividend(p))).filter(|x| x.1 > 0.0) {
-        if !paid.iter().any(|x| near(x.0, d) && (x.1 / sum - 1.0).abs() < 0.001) {
-            paid.push((d, sum));
-        }
-    }
-    for (d, sum) in paid.into_iter().filter(|x| x.0 <= w.day()) {
+    for (d, sum) in paid_out(&purposes).into_iter().filter(|x| x.0 <= w.day()) {
         let Some(before) = bars.iter().rev().find(|b| b.day < d).filter(|b| b.close > 0.0) else { continue };
         // In the shares of its own day, as it was paid on; and none the exchange has taken off itself.
         let then = found.events.iter().filter(|e| e.day > before.day).map(|e| e.factor).product::<f64>();
@@ -445,9 +533,11 @@ fn holds(key: &str, s: &Stop, t: &Trail, found: &Found, x: &Scales, close: f64, 
     let seen = part.map(|p| {
         // But for a split the file has not and Dhan has.
         let has: Vec<(i64, f64)> = x.ours.iter().filter(|o| p.seen.has(o.0) && !x.dividends.iter().any(|d| d.0 == o.0)).copied().collect();
+        // As many as they were, beside a tradebook's that are still so.
+        let by = p.seen.ahead.as_ref().map_or(1.0, |a| a.1);
         for l in &p.lots {
-            qty += l.qty;
-            cost += l.qty * l.price * x.paid(l.day) / after(&has, l.day);
+            qty += l.qty * by;
+            cost += l.qty * by * l.price * x.paid(l.day) / after(&has, l.day);
         }
         (p.seen, p.unsure)
     });

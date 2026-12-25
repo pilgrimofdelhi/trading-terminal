@@ -5470,6 +5470,13 @@ function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
         if (how !== 'GET') state.puts.push([how, sub ? `${one}/${sub}` : one, body ?? route.request().postDataJSON()]);
         if (state.down) return json(route, { error: 'the disk is full' }, 500);
         const set = [];
+        // What one would be, by a server that knows of a dividend or a demerger since the buy.
+        if (how === 'POST' && key === 'preview') {
+          state.puts.pop();
+          const at = (v) => Math.max(state.stand.avg * (1 - v.trail.first / 100), state.stand.high.price * (1 - v.trail.trail / 100));
+          const would = state.stand.scaled ? Object.fromEntries(Object.entries(route.request().postDataJSON().stops).map(([k, v]) => [k, { ...v, now: at(v), trail: { gone: false, sold: null, ...v.trail, ...state.stand } }])) : {};
+          return json(route, { tells: true, stops: {}, would });
+        }
         if (how === 'PUT' && !key) {
           for (const [k, v] of Object.entries(body.stops)) {
             if (body.onlyNew && state.stops[k]) continue;
@@ -5959,6 +5966,23 @@ async function trailingStop(browser) {
   await box.locator('b', { hasText: 'for the next close' }).waitFor({ timeout: 6000 });
   check('trailing stop: a large dividend took the level down, and the box says so', /₹800\.00 for the next close/.test(await text(box)) && /The level is 18% lower for the dividend of 4 Dec 2026/.test(await text(box)) && /A dividend of 5% of the price or more takes it down/.test(await text(box)), await text(box));
   await shot('dividend');
+  // A new one on the same shares: the box says what the server would keep, before it is kept, and the word after says why.
+  {
+    const was = state.stops;
+    state.stops = {};
+    await page.reload({ waitUntil: 'load' });
+    await strip.waitFor({ timeout: 10_000 });
+    await openStop();
+    await trailing().click();
+    await box.locator('b', { hasText: '₹800.00 for the next close' }).waitFor({ timeout: 6000 }).catch(() => {});
+    check('trailing stop: a new one is shown lowered for a dividend since the buy', /₹800\.00 for the next close/.test(await text(box)) && /The level is 18% lower for the dividend of 4 Dec 2026/.test(await text(box)), await text(box));
+    await shot('dividend-new');
+    await box.locator('button', { hasText: /^Keep$/ }).click();
+    await page.waitForTimeout(700);
+    const said = await text(page.locator('.toasts'));
+    check('trailing stop: kept, and that the average counts as less is said', /Kept at ₹800\.00/.test(said) && /Your average counts as ₹900\.00 here, not ₹1571\.00/.test(said) && Object.keys(state.stops).length === 1, said);
+    state.stops = was;
+  }
   // On hold for an odd price.
   await stand({ odd: { day: '2026-12-09', words: 'it closed 48% lower in a day', asks: true } });
   check('trailing stop: an odd price is asked about, the stop on hold', /Price adjusted or unusual: check this stop\. On 9 Dec 26: it closed 48% lower in a day/.test(await text(box)) && /on hold/.test(await text(strip)) && /you are reminded each week/.test(await text(box)), await text(box));

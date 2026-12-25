@@ -466,12 +466,11 @@ fn a_large_dividend_takes_the_level_down_and_a_small_one_not() {
     let st = state(&all, &large, &unlisted(), &held, now);
     assert_eq!((st.odd, st.walk.unwrap().level, st.scaled), (None, 208.68, true));
     assert_eq!(st.note.unwrap(), "the level is 18% lower for the dividend of 4 Nov 2026, which you were paid");
-    // Worded twice, a day apart: one dividend.
-    let twice = Days(large.0.clone(), Vec::new(), vec![(day("2026-11-04"), "INTDIV - RS 30 PER SH".into()), (day("2026-11-05"), "INTERIM DIVIDEND - RS 30 PER SHARE".into())]);
+    // Worded twice: one dividend.
+    let twice = Days(large.0.clone(), Vec::new(), vec![(day("2026-11-04"), "INTDIV - RS 30 PER SH".into()), (day("2026-11-04"), "INTERIM DIVIDEND - RS 30 PER SHARE".into())]);
     assert_eq!(at(&all, &twice, &unlisted(), &held, evening(day("2026-11-05"))), 229.5);
     let mut all = start();
     assert_eq!(kinds(&seen(&mut all, &with("INTDIV - RS 3 PER SH"), &unlisted(), &held, evening(day("2026-11-04")))), [("under", "2026-11-04")], "240 is 20% under 300");
-    assert_eq!(dividend("BONUS 1:1"), 0.0);
 }
 
 /// The reviewer's: 1,000 paid, 0.6 goes with a business on Monday the 9th, and it falls on under its level later.
@@ -629,6 +628,56 @@ fn prices_that_stop_are_told_of_once_on_the_third_trading_day() {
         said(&mut all, &out);
     }
     assert_eq!(told, [("silent".to_string(), "2026-11-10".to_string())]);
+}
+
+#[test]
+fn a_notice_s_rupees_are_read_by_name() {
+    use Named::*;
+    for (words, want) in [
+        ("SPL DIV - RS 45 PER SH / INTDIV RS 9.50 PER SHARE", vec![(Special, 45.0), (Interim, 9.5)]),
+        ("INT DIV+SPL DIV RS 10+RS 5", vec![(Interim, 10.0), (Special, 5.0)]),
+        ("DIV - RE 0.75 PER SH", vec![(Plain, 0.75)]),
+        ("Interim Dividend - Rs. - 18.0000", vec![(Interim, 18.0)]),
+        ("FINAL DIVIDEND - RS 5 PER SHARE OF RS 10 EACH", vec![(Final, 5.0)]),
+        ("DIVIDEND - RS 7/- PER SHARE AND BONUS 1:1", vec![(Plain, 7.0)]),
+        ("FACE VALUE SPLIT (SUB-DIVISION) - FROM RS 10/- PER SHARE TO RS 2/- PER SHARE", vec![]),
+        ("FV SPLT FRM RS 10 TO RS 2 / DIV - RS 4 PER SH", vec![(Plain, 4.0)]),
+        ("DIV - RS 4 PER SH / FV SPLT FRM RS 10 TO RS 2", vec![(Plain, 4.0)]),
+        ("BONUS 1:1", vec![]),
+        ("RGHTS 119:758 PRM RS 218", vec![]),
+    ] {
+        assert_eq!(dividends(words), want, "{words}");
+    }
+}
+
+#[test]
+fn a_dividend_announced_again_is_one_and_two_true_ones_are_two() {
+    let on = |list: &[(&str, &str)]| paid_out(&list.iter().map(|(d, w)| (day(d), w.to_string())).collect::<Vec<_>>()).into_iter().map(|(d, sum)| (day_str(d), sum)).collect::<Vec<_>>();
+    let is = |list: &[(&str, &str)], want: &[(&str, f64)]| assert_eq!(on(list), want.iter().map(|(d, s)| (d.to_string(), *s)).collect::<Vec<_>>(), "{list:?}");
+    let d = "2026-11-04";
+    // Amended, a day apart or not; in other words; both together and apart.
+    is(&[(d, "INTDIV - RS 30 PER SH"), (d, "INTDIV - RS 33 PER SH")], &[(d, 33.0)]);
+    is(&[(d, "INTDIV - RS 30 PER SH"), ("2026-11-05", "DIVIDEND - RS 33 PER SHARE")], &[("2026-11-05", 33.0)]);
+    is(&[(d, "DIV - RS 50 PER SH"), (d, "FINAL DIV RS 30"), (d, "SPL DIV RS 20")], &[(d, 50.0)]);
+    is(&[(d, "DIV - RS 50 PER SH"), (d, "DIV - RS 30 PER SH"), (d, "SPL DIV RS 20")], &[(d, 50.0)]);
+    is(&[(d, "FINAL DIV RS 30 / SPL DIV RS 20"), (d, "FINAL DIV RS 30"), (d, "SPL DIV RS 20")], &[(d, 50.0)]);
+    // Put off nine days, and once more.
+    is(&[(d, "INTDIV - RS 30 PER SH"), ("2026-11-13", "INTDIV - RS 30 PER SH")], &[("2026-11-13", 30.0)]);
+    is(&[(d, "INTDIV - RS 30 PER SH"), ("2026-11-13", "INTDIV - RS 30 PER SH"), ("2026-12-20", "INTDIV - RS 30 PER SH")], &[("2026-12-20", 30.0)]);
+    // Amended and then put off; and one put off to near another.
+    is(&[(d, "INTDIV - RS 30 PER SH"), (d, "INTDIV - RS 33 PER SH"), ("2026-11-13", "INTDIV - RS 33 PER SH")], &[("2026-11-13", 33.0)]);
+    is(&[(d, "INTDIV - RS 90 PER SH"), ("2026-11-06", "INTDIV - RS 5 PER SH"), ("2026-11-20", "INTDIV - RS 5 PER SH")], &[(d, 90.0), ("2026-11-20", 5.0)]);
+    // Two true ones: apart on one day, weeks apart by another name or amount, a quarter apart by the same.
+    is(&[(d, "DIV - RS 30 PER SH"), (d, "SPL DIV - RS 20 PER SH")], &[(d, 50.0)]);
+    is(&[(d, "INTDIV - RS 12 PER SH"), (d, "FINAL DIV - RS 20 PER SH")], &[(d, 32.0)]);
+    is(&[(d, "INTDIV - RS 30 PER SH"), ("2026-11-25", "DIV - RS 30 PER SH")], &[(d, 30.0), ("2026-11-25", 30.0)]);
+    is(&[(d, "INTDIV - RS 30 PER SH"), ("2026-11-25", "INTDIV - RS 12 PER SH")], &[(d, 30.0), ("2026-11-25", 12.0)]);
+    is(&[(d, "INTDIV - RS 30 PER SH"), ("2027-02-03", "INTDIV - RS 30 PER SH")], &[(d, 30.0), ("2027-02-03", 30.0)]);
+    // The reviewer's: 300 paid and closed at, 30 amended to 33, the first stop 255 less 11%.
+    let held = book(&[("2026-11-02", 50.0, 300.0)], "2026-11-02");
+    let all = set(300.0, "2026-11-02", None, &days(week(&[300.0, 300.0])), &unlisted(), &held, evening(day("2026-11-03")));
+    let with = Days(week(&[300.0, 300.0, 267.0]), Vec::new(), vec![(day(d), "INTDIV - RS 30 PER SH".into()), (day(d), "INTDIV - RS 33 PER SH".into())]);
+    assert_eq!(at(&all, &with, &unlisted(), &held, evening(day(d))), 226.95);
 }
 
 // ---------------------------------------------------------------- when it does not work, and the telling
