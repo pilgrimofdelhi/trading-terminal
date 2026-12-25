@@ -115,6 +115,9 @@
  *   sent; each switch; no amounts when hidden; none of it in a saved picture until asked for; gone when sold; signed out,
  *   from the browser; no order ever sent (--mine-shot DIR).
  *
+ * - Frames: a chart's picture and the workspace's on a background: twenty of them, words that read, shapes, the chart's own
+ *   pixels, copy begun in the click, his own image in this browser alone, Reset, none (--frames-shot DIR).
+ *
  * - Chart settings: every switch of Show turned, seen on the chart, kept after a reload and turned back to the very same
  *   picture; every search result's row there; the dialog one size; the keyboard; the resets; links (--settings-shot DIR).
  *
@@ -5716,6 +5719,223 @@ async function chartSettings(browser) {
 }
 
 /**
+ * Frames round pictures (owner, 2026-12-25: "all nine, but make it customizable ... 15-20 different styles"): none until
+ * one is chosen; the chart's Frame button opens the window; each of the twenty backgrounds is its own and its words read
+ * on it; a framed chart is its own pixels to the last one, in the size and background chosen, copied and saved; the
+ * camera buttons then use it, the workspace's too; kept after a reload; his own image stays in this browser; Reset; none
+ * again. `--frames-shot DIR` keeps the pictures and the window.
+ */
+async function frames(browser) {
+  const dir = args.includes('--frames-shot') ? args[args.indexOf('--frames-shot') + 1] : null;
+  const { readFileSync, copyFileSync } = await import('node:fs');
+  const server = mineServer();
+  const { context, page, errors } = await open(browser, { ...CHART, buySell: undefined }, async () => null, { ...MP_SESSION, 'tradoor:export-handle': '@madeup' }, async (c) => {
+    await server.before(c);
+    // What is written to the clipboard, and whether it was begun in the click itself.
+    await c.addInitScript(() => {
+      navigator.clipboard.write = (items) => {
+        window.__inClick = !!window.event || navigator.userActivation.isActive;
+        window.__given = performance.now();
+        return items[0].getType('image/png').then((b) => { window.__copied = b; window.__made = performance.now(); });
+      };
+    });
+  });
+  const win = page.locator('.fr-dialog');
+  const camera = page.locator('.chartcol [data-tip^="Copy a 4K picture"]');
+  const opened = async (from = '.chartcol [data-tip^="Frame a picture of this chart"]') => {
+    await page.locator(from).first().click();
+    await win.waitFor({ timeout: 10_000 });
+    await page.locator('.fr-view canvas:not([hidden])').waitFor({ timeout: 40_000 });
+    await page.waitForTimeout(500);
+  };
+  const shut = async () => (await page.keyboard.press('Escape'), page.waitForTimeout(200));
+  /** A picture's size, and pixels of it: at shares of its width and height, or whole numbers from a corner. */
+  const read = (b64, at) => page.evaluate(async ([b64, at]) => {
+    const b = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+    const c = Object.assign(document.createElement('canvas'), { width: b.width, height: b.height });
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(b, 0, 0);
+    return { w: b.width, h: b.height, px: at.map(([x, y]) => [...g.getImageData(x < 1 ? Math.floor(x * b.width) : x, y < 1 ? Math.floor(y * b.height) : y, 1, 1).data].slice(0, 3)) };
+  }, [b64, at]);
+  const copied = async (press) => {
+    await page.evaluate(() => (window.__copied = undefined));
+    await press();
+    await page.waitForFunction(() => window.__copied, null, { timeout: 60_000 });
+    return page.evaluate(async () => {
+      const bytes = new Uint8Array(await window.__copied.arrayBuffer());
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 32_768) s += String.fromCharCode(...bytes.subarray(i, i + 32_768));
+      return btoa(s);
+    });
+  };
+  const saved = async (press, name) => {
+    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), press()]);
+    const path = await d.path();
+    if (dir) copyFileSync(path, `${dir}/${name}.png`);
+    return { name: d.suggestedFilename(), b64: readFileSync(path).toString('base64') };
+  };
+  const near = (a, b, by = 12) => a.every((v, i) => Math.abs(v - b[i]) <= by);
+  const say = (px) => px.map((p) => p.join(',')).join(' ');
+
+  // None until chosen: the camera's picture is the chart alone.
+  const plain = await read(await copied(() => camera.click()), [[2, 2], [0.5, 0.5]]);
+  check('frames: none until one is chosen, 4K across', plain.w === 3840, `${plain.w} × ${plain.h}`);
+  check('frames: the notice of a copied chart offers one', /put a frame around it/.test(await page.locator('.toast').last().innerText()));
+  await page.locator('.toast', { hasText: 'Chart copied' }).last().click();
+  await win.waitFor({ timeout: 10_000 });
+  check('frames: its click opens the window with No frame chosen', (await win.locator('.fr-none').getAttribute('aria-pressed')) === 'true');
+  const same = await read(await copied(() => win.locator('button', { hasText: /^\s*Copy$/ }).click()), [[2, 2]]);
+  check('frames: No frame copies the picture as it was', same.w === plain.w && same.h === plain.h);
+  await shut();
+  await opened();
+
+  // Every background: its own look, and words that read.
+  await win.locator('.fr-tile[data-bg="aurora"]').click();
+  await win.locator('.cs-show', { hasText: 'Title' }).click();
+  await win.locator('.cs-show', { hasText: 'Your name' }).click();
+  const ids = await win.locator('.fr-tile').evaluateAll((l) => l.map((e) => e.dataset.bg));
+  const looks = new Set();
+  const poor = [];
+  for (const id of ids) {
+    await win.locator(`.fr-tile[data-bg="${id}"]`).click();
+    await page.waitForTimeout(150);
+    const got = await page.evaluate(() => {
+      const c = document.querySelector('.fr-view canvas');
+      const g = c.getContext('2d');
+      const lum = (p) => [0.2126, 0.7152, 0.0722].reduce((s, k, i) => s + k * ((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))(p[i] / 255), 0);
+      // The title's band, as wide as its letters: its darkest and lightest are the ink and what it stands on.
+      const band = (y0, y1) => {
+        const d = g.getImageData(Math.round(c.width * 0.44), Math.round(c.height * y0), Math.round(c.width * 0.1), Math.max(2, Math.round(c.height * (y1 - y0)))).data;
+        const l = [];
+        for (let i = 0; i < d.length; i += 4) l.push(lum([d[i], d[i + 1], d[i + 2]]));
+        l.sort((a, b) => a - b);
+        return (l.at(-3) + 0.05) / (l[2] + 0.05);
+      };
+      const spot = [[0.02, 0.03], [0.97, 0.04], [0.03, 0.95], [0.96, 0.96], [0.5, 0.985]].map(([x, y]) => [...g.getImageData(Math.floor(x * c.width), Math.floor(y * c.height), 1, 1).data].slice(0, 3).map((v) => v >> 3).join());
+      return { title: band(0.06, 0.1), spot: spot.join(' ') };
+    });
+    looks.add(got.spot);
+    if (got.title < 4.4) poor.push(`${id} ${got.title.toFixed(1)}`);
+    if (dir) await win.screenshot({ path: `${dir}/window-${id}.png` });
+  }
+  check('frames: twenty backgrounds and a colour of his own, no two alike', ids.length === 21 && looks.size === 21, `${ids.length}, ${looks.size} looks`);
+  check('frames: the title reads on every one', poor.length === 0, poor.join(', '));
+
+  // One colour, square: size, corners and the chart's own pixels.
+  await win.locator('.fr-tile[data-bg="plain"]').click();
+  await win.locator('.fr-shapes button', { hasText: '1:1' }).click();
+  await win.locator('input[aria-label="Your own words"]').fill('Breaking out');
+  await win.locator('.cs-show', { hasText: 'Window bar' }).click();
+  const said = (await win.locator('.fr-size').innerText()).match(/(\d+) × (\d+)/);
+  const bare = await saved(() => win.locator('button', { hasText: 'Download' }).click(), 'chart-square');
+  const square = await read(bare.b64, [[2, 2], [0.99, 0.01], [0.01, 0.99], [0.99, 0.99]]);
+  check('frames: a square picture as large as it says, the chart not made smaller', square.w === square.h && square.w === Number(said[1]) && square.w > 3840, `${square.w} × ${square.h}, says ${said?.[0]}`);
+  check('frames: the colour chosen in every corner', square.px.every((p) => near(p, [47, 109, 246], 2)), say(square.px));
+  const whole = await page.evaluate(async ([a, b]) => {
+    const pixels = async (b64) => {
+      const m = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+      const c = Object.assign(document.createElement('canvas'), { width: m.width, height: m.height });
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(m, 0, 0);
+      return { w: m.width, h: m.height, g };
+    };
+    const [p, q] = [await pixels(a), await pixels(b)];
+    const x0 = Math.round((q.w - p.w) / 2);
+    // Where the card is: down the middle, the row whose strip is the chart's own.
+    const strip = p.g.getImageData(400, 600, 2600, 1).data;
+    for (let y = 600; y < q.h; y++) {
+      const got = q.g.getImageData(x0 + 400, y, 2600, 1).data;
+      let bad = 0;
+      for (let i = 0; i < got.length && bad < 8; i++) if (Math.abs(got[i] - strip[i]) > 1) bad++;
+      if (bad >= 8) continue;
+      const y0 = y - 600;
+      const [m, n] = [p.g.getImageData(80, 200, p.w - 480, p.h - 260).data, q.g.getImageData(x0 + 80, y0 + 200, p.w - 480, p.h - 260).data];
+      let off = 0;
+      for (let i = 0; i < m.length; i += 4) if (Math.abs(m[i] - n[i]) + Math.abs(m[i + 1] - n[i + 1]) + Math.abs(m[i + 2] - n[i + 2]) > 3) off++;
+      if (off < 4000) return { y0, off, fits: y0 + p.h < q.h };
+    }
+    return null;
+  }, [(await saved(async () => { await win.locator('.fr-none').click(); await win.locator('button', { hasText: 'Download' }).click(); }, 'chart-none')).b64, bare.b64]);
+  check('frames: the chart in it is the chart, pixel for pixel, nothing cut', !!whole && whole.off === 0 && whole.fits, JSON.stringify(whole));
+  await win.locator('.fr-tile[data-bg="plain"]').click();
+  await shut();
+  check('frames: Escape shuts it', (await win.count()) === 0);
+
+  // The camera uses it from then on, a reload between; the write begun in the click.
+  await page.reload({ waitUntil: 'load' });
+  await page.locator('.mypos').waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(1200);
+  const after = await read(await copied(() => camera.click()), [[2, 2]]);
+  const timing = await page.evaluate(() => ({ inClick: window.__inClick, wait: window.__made - window.__given }));
+  check('frames: kept after a reload, the camera’s copy has it', after.w === square.w && after.h === square.h && near(after.px[0], [47, 109, 246], 2), `${after.w} × ${after.h} ${say(after.px)}`);
+  check('frames: the copy is begun before the picture is made, as Safari needs', timing.inClick && timing.wait > 20, JSON.stringify(timing));
+
+  // The workspace's: its button, its own words, and the camera.
+  await opened('.topbar [data-tip^="Frame a picture of the workspace"]');
+  await win.locator('input[aria-label="Your own words"]').fill('My morning');
+  await win.locator('.fr-shapes button', { hasText: '16:9' }).click();
+  await win.locator('.fr-tile[data-bg="graph"]').click();
+  await page.waitForTimeout(300);
+  if (dir) await win.screenshot({ path: `${dir}/window-workspace.png` });
+  const space = await read(await copied(() => win.locator('button', { hasText: /^\s*Copy$/ }).click()), [[3, 3], [0.5, 0.5]]);
+  await shut();
+  const spaceSaved = await saved(() => page.locator('.topbar [data-tip^="Save a sharp picture"]').click(), 'workspace-wide');
+  const space2 = await read(spaceSaved.b64, [[3, 3]]);
+  check('frames: the workspace framed, 16:9 and no smaller than it is without', Math.abs(space.w / space.h - 16 / 9) < 0.002 && space.w > 3000 && near(space.px[0], [251, 250, 244], 40), `${space.w} × ${space.h} ${say(space.px)}`);
+  check('frames: its camera button saves the same', space2.w === space.w && space2.h === space.h && /^stonky-workspace-/.test(spaceSaved.name), `${space2.w} × ${space2.h} ${spaceSaved.name}`);
+  // My position's lines and strip: in neither, as without a frame.
+  const rgb = (hex) => hex.match(/\w\w/g).map((v) => parseInt(v, 16));
+  const info = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--info').trim());
+  const { shares } = await page.evaluate(async ([b64, c]) => {
+    const m = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]));
+    const k = Object.assign(document.createElement('canvas'), { width: m.width, height: m.height });
+    const g = k.getContext('2d');
+    g.drawImage(m, 0, 0);
+    const d = g.getImageData(0, 0, m.width, m.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - c[0]) + Math.abs(d[i + 1] - c[1]) + Math.abs(d[i + 2] - c[2]) < 10) n++;
+    return { shares: n / (d.length / 4) };
+  }, [spaceSaved.b64, rgb(info)]);
+  check('frames: My position is in none of it', shares < 0.0002, String(shares));
+
+  // His own image: kept here, there after a reload, sent nowhere; Reset; none again.
+  const asked = [];
+  page.on('request', (r) => r.method() !== 'GET' && asked.push(`${r.method()} ${new URL(r.url()).pathname} ${(r.postDataBuffer()?.length ?? 0)}`));
+  await opened();
+  const red = await page.evaluate(() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 3000, height: 1000 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#c81e1e';
+    g.fillRect(0, 0, 3000, 1000);
+    return c.toDataURL('image/png').split(',')[1];
+  });
+  const pick = win.locator('input[aria-label="Background image"]');
+  await pick.setInputFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }]);
+  await page.waitForTimeout(400);
+  check('frames: a file that is no picture is said', /not a picture/.test(await win.locator('[role=alert]').innerText()));
+  await pick.setInputFiles([{ name: 'mine.png', mimeType: 'image/png', buffer: Buffer.from(red, 'base64') }]);
+  await win.locator('.fr-tile[data-bg="image"].on').waitFor({ timeout: 6000 });
+  await shut();
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3500);
+  const own = await read(await copied(() => camera.click()), [[2, 2], [0.99, 0.99]]);
+  check('frames: his own image, there after a reload', own.px.every((p) => near(p, [200, 30, 30], 6)), say(own.px));
+  check('frames: and sent nowhere', asked.every((a) => Number(a.split(' ')[2]) < 60_000 && !/image|frame|upload/.test(a)), asked.join(' | '));
+  await opened();
+  await win.locator('button', { hasText: 'Forget it' }).click();
+  await win.locator('button', { hasText: 'Reset' }).click();
+  await page.waitForTimeout(300);
+  check('frames: Reset is the frame as it came', (await win.locator('.fr-tile[data-bg="aurora"]').getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-shapes button', { hasText: 'As it is' }).getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-tile[data-bg="image"]').count()) === 0);
+  await win.locator('.fr-none').click();
+  check('frames: with none, the rest is greyed', await win.locator('.fr-shapes button').first().isDisabled());
+  await shut();
+  const last = await read(await copied(() => camera.click()), [[2, 2]]);
+  check('frames: No frame, and the camera’s picture is the chart alone again', last.w === plain.w && last.h === plain.h, `${last.w} × ${last.h}`);
+  check('frames: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * Holdings → Analytics (owner, 2026-12-23: "Trade analytics from your Zerodha tradebook, such as win rate, average gain
  * against loss, and which setups work for you"), beside a linked chart, on the invented tradebook of mock-tradebook.mjs.
  */
@@ -6172,7 +6392,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

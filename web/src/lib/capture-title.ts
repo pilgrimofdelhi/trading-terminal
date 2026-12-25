@@ -2,7 +2,7 @@
  * A chart picture's title, in its top-left corner where the legend stands on
  * screen: the market, its timeframe and exchange, the bar's prices, and when
  * the picture was taken — a picture passed on says what it is of. Drawn on
- * the page, in its own font and colours, and only then made a PNG. Loaded
+ * the page, in its own font and colours, before any frame goes round it. Loaded
  * with the first picture.
  */
 import type { CaptureTitle } from './capture';
@@ -24,7 +24,7 @@ async function logo(): Promise<HTMLImageElement | null> {
   return img.decode().then(() => img, () => null);
 }
 
-export async function titled({ picture, px }: { picture: ImageBitmap; px: number }, title: CaptureTitle): Promise<Blob> {
+export async function titled({ picture, px }: { picture: ImageBitmap; px: number }, title: CaptureTitle): Promise<HTMLCanvasElement> {
   const mark = title.mark ? await logo() : null;
   const canvas = document.createElement('canvas');
   canvas.width = picture.width;
@@ -105,7 +105,7 @@ export async function titled({ picture, px }: { picture: ImageBitmap; px: number
       ctx.globalAlpha = 1;
     }
   }
-  return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('the picture was not made'))), 'image/png'));
+  return canvas;
 }
 
 /** The logo's height in a picture, in CSS pixels: as on the live chart (.chart-logo, and MARK in crates/render). */
