@@ -157,6 +157,8 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .show-bar:hover { color: var(--primary); }
 @media (hover: none) { .show-bar { opacity: .7; pointer-events: auto; } .show-bar span { display: none; } }
 :root[data-shooting] .show-bar { display: none; }
+/* What is not for pictures (a position held, Markup's handles), while the tab itself is captured. */
+:root[data-shooting] [data-noshot] { visibility: hidden; }
 /* Stonky's letters (a white cut-out) in the theme's text colour, so they read on any theme. */
 .brand-logo, .chart-logo { display: block; background: var(--text); -webkit-mask: url(/stonky-logo.png) center / contain no-repeat; mask: url(/stonky-logo.png) center / contain no-repeat; }
 .brand-logo { width: 62px; height: 20px; }

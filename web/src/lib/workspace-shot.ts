@@ -175,6 +175,8 @@ async function captureTab(): Promise<void> {
   try {
     // Markup's toolbar and handles out of the way (markup.css).
     document.documentElement.toggleAttribute('data-shooting', true);
+    // The charts' own lines that are not for pictures too: drawn without them for as long as it takes.
+    setPicturing(true);
     const video = document.createElement('video');
     video.srcObject = stream;
     video.muted = true;
@@ -196,6 +198,7 @@ async function captureTab(): Promise<void> {
     toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', canvas.width, canvas.height) }, 5_000);
   } finally {
     document.documentElement.removeAttribute('data-shooting');
+    setPicturing(false);
     for (const t of stream.getTracks()) t.stop();
   }
 }

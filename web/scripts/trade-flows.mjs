@@ -5273,6 +5273,12 @@ async function myPosition(browser) {
     const { shares } = await sharesIn(page, await download.path(), [{ x: 0, y: 0, w: 1, h: 1, rgb: rgb(AVG) }, { x: 0, y: 0, w: 1, h: 1, rgb: rgb(STOP) }]);
     return shares;
   };
+  // The tab captured instead (Markup never opened): the strip is out of that as well.
+  const shot2 = (on) => page.evaluate((v) => {
+    document.documentElement.toggleAttribute('data-shooting', v);
+    return getComputedStyle(document.querySelector('.mypos')).visibility;
+  }, on);
+  check('my position: hidden while the tab is captured, back after', (await shot2(true)) === 'hidden' && (await shot2(false)) === 'visible');
   const without = await picture('picture-without');
   const back = await lineRows(page, AVG);
   await turn('Draw my position in pictures');
