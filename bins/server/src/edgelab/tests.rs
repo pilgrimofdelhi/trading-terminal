@@ -639,6 +639,14 @@ fn swing_plans_on_the_files_as_the_server_keeps_them() {
     assert!(p["setups"].as_array().unwrap().iter().map(|s| s["signals"].as_u64().unwrap()).sum::<u64>() > 0, "{}", p["setups"]);
     assert_eq!(v["variants"].as_array().map(Vec::len), Some(2));
     same_keys(&v, include_str!("../../../../web/scripts/mock-my-entry.json"));
+    // Buying in parts.
+    let parts = lab.start(RunConfig { mode: Mode::Parts, ..RunConfig::default() }).unwrap();
+    let v = finished(&lab, &parts);
+    assert_eq!(v["status"], "done", "{}", v["error"]);
+    let p = &v["result"]["parts"];
+    assert_eq!((p["rows"].as_array().map(Vec::len), p["accounts"].as_array().map(Vec::len), p["stocks"].as_u64()), (Some(10), Some(10), Some(95)));
+    assert_eq!((v["variants"].as_array().map(Vec::len), lab.start(RunConfig { mode: Mode::Parts, ..RunConfig::default() }).unwrap()), (Some(3), parts));
+    same_keys(&v, include_str!("../../../../web/scripts/mock-parts.json"));
     let mut other = cfg;
     other.plans.risk_pct = 2.0;
     let again = lab.start(other).unwrap();
@@ -660,7 +668,7 @@ fn time_the_swing_plans() {
         (lab.source)().gone(&AtomicBool::new(false));
         let left = started.elapsed();
         // My exit plan reads no older years: once is enough.
-        for (mode, file) in [(Mode::EntryPlan, "ENTRY_PLAN_JSON"), (Mode::ExitPlan, "EXIT_PLAN_JSON"), (Mode::Plans, "PLANS_JSON")].into_iter().filter(|m| older == 0 || m.0 == Mode::Plans) {
+        for (mode, file) in [(Mode::Parts, "PARTS_JSON"), (Mode::EntryPlan, "ENTRY_PLAN_JSON"), (Mode::ExitPlan, "EXIT_PLAN_JSON"), (Mode::Plans, "PLANS_JSON")].into_iter().filter(|m| older == 0 || m.0 == Mode::Plans) {
             // The most memory from here on: making the market took its own.
             let _ = std::fs::write("/proc/self/clear_refs", "5");
             let started = std::time::Instant::now();

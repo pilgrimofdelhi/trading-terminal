@@ -850,7 +850,7 @@ pub(super) fn orders_of(scripts: &[Script], orders: u32, closes: &Closes, days: 
     told((1..=orders as u64).map(|o| account::run(scripts, closes, days, from, days.len() - 1, rules, Order::Random(o.wrapping_mul(0x9e37_79b9_7f4a_7c15)), model)).collect(), days, from, rules, index)
 }
 
-fn told(runs: Vec<account::Run>, days: &[Day], from: usize, rules: Rules, index: Option<f64>) -> Lists {
+pub(super) fn told(runs: Vec<account::Run>, days: &[Day], from: usize, rules: Rules, index: Option<f64>) -> Lists {
     let years = ((days[days.len() - 1] - days[from]) as f64 / 365.25).max(1e-9);
     let runs: Vec<(Figures, account::Run)> = runs.into_iter().map(|r| (account::with_start(&r, rules.capital), r)).collect();
     let of = |f: &dyn Fn(&(Figures, account::Run)) -> f64| runs.iter().map(f).collect::<Vec<f64>>();

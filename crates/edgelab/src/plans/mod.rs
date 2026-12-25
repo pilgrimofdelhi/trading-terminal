@@ -47,6 +47,7 @@ use crate::stats::bootstrap_blocks;
 pub mod account;
 pub mod entries;
 pub mod mine;
+pub mod parts;
 pub mod setups;
 pub mod track;
 pub mod trade;

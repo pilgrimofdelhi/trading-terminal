@@ -127,6 +127,9 @@ pub struct RunResult {
     /// My entry and exit's answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_plan: Option<crate::plans::setups::SetupsResult>,
+    /// Buying in parts's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<crate::plans::parts::PartsResult>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -280,6 +283,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         crate::config::Mode::Plans => crate::plans::run(src, cfg, cancel, progress),
         crate::config::Mode::ExitPlan => crate::plans::mine::run(src, cfg, cancel, progress),
         crate::config::Mode::EntryPlan => crate::plans::setups::run(src, cfg, cancel, progress),
+        crate::config::Mode::Parts => crate::plans::parts::run(src, cfg, cancel, progress),
     }
 }
 
@@ -393,6 +397,7 @@ fn run_universe(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, prog
         plans: None,
         exit_plan: None,
         entry_plan: None,
+        parts: None,
         setup: setup.id().into(),
         setup_name: setup.name().into(),
         from: Some(day_str(days[0].1)),

@@ -469,6 +469,8 @@ fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option
             (Mode::ExitPlan, Some(r)) => r.exit_plan.iter().flat_map(|p| p.accounts.iter().filter(|a| a.risk == 1.0 && a.id.starts_with("day")).map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
             // The main setup as accounts at 1% risked, both ways in with each exit, the same figure.
             (Mode::EntryPlan, Some(r)) => r.entry_plan.iter().flat_map(|p| p.accounts.iter().filter(|a| a.risk == 1.0 && a.exit == "day5").map(|a| VariantMeta { id: a.trigger.clone(), label: a.trigger.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
+            // The plan and the two single buys as accounts, the same figure.
+            (Mode::Parts, Some(r)) => r.parts.iter().flat_map(|p| p.accounts.iter().take(3).map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
             _ => Vec::new(),
         },
         error,
@@ -631,6 +633,7 @@ impl EdgeLab {
             Mode::Plans => Some(tradoor_edgelab::plans::VERSION),
             Mode::ExitPlan => Some(tradoor_edgelab::plans::mine::VERSION),
             Mode::EntryPlan => Some(tradoor_edgelab::plans::setups::VERSION),
+            Mode::Parts => Some(tradoor_edgelab::plans::parts::VERSION),
             _ => None,
         };
         let stamp = version.and_then(|v| Some(format!("{v}|{}", (self.source)().stamp()?)));

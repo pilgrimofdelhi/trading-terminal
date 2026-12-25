@@ -58,7 +58,7 @@ const GAP: usize = 20;
 const STANDS: usize = 10;
 /// Random days kept a session, and the place of theirs after the setups.
 const PICKS: usize = 10;
-const RANDOM: u8 = SETUPS.len() as u8;
+pub(super) const RANDOM: u8 = SETUPS.len() as u8;
 /// Stops followed from a random day besides his four: one of the seven is as far away as a setup's low.
 const WIDER: [f64; 3] = [2.0, 8.0, 10.0];
 /// Sessions whose high and low stand for a setup with no range of its own.
@@ -383,7 +383,7 @@ pub(super) fn exits(p: &Path, buy: usize, paid: f64, low: f64) -> (f64, [Option<
     (far, [a, b, c, d, own, Some(mine::closes(p, buy, paid, TRAIL, last)), Some(mine::closes(p, buy, paid, EXITS[exit_at("avg200")].1, last))])
 }
 
-fn week(day: Day) -> i64 {
+pub(super) fn week(day: Day) -> i64 {
     (day + 3).div_euclid(7)
 }
 

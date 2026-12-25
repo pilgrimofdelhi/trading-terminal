@@ -414,6 +414,7 @@ const SCENES = [
   ['edgelab-plans-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }, unfold],
   ['edgelab-my-exit-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-101500-a7b8c9' }, unfold],
   ['edgelab-tracking-open', '.tk .el-chart', { type: 'edgelab', tab: 'tracking' }, unfold],
+  ['edgelab-parts-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }, unfold],
   ['edgelab-my-entry-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }, unfold],
   ['edgelab-universe', '.el-run', { type: 'edgelab', tab: 'run' }, click('.el-modes button:nth-child(2)', 600)],
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],

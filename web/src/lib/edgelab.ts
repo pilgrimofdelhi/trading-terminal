@@ -6,6 +6,7 @@
  * backtester and its assumptions are docs/edgelab/design.md.
  */
 import type { EntryPlan } from './my-entry';
+import type { PartsResult } from './parts';
 import type { ExitPlan } from './my-exit';
 import type { SwingPlans } from './swing-plans';
 import { NSE_HOLIDAYS } from './market-clock';
@@ -40,7 +41,7 @@ export interface RunSettings {
   [k: string]: unknown;
 }
 
-export type Mode = 'universe' | 'shortlists' | 'momentum' | 'plans' | 'exitPlan' | 'entryPlan';
+export type Mode = 'universe' | 'shortlists' | 'momentum' | 'plans' | 'exitPlan' | 'entryPlan' | 'parts';
 export type OrbStop = { kind: 'orLow' } | { kind: 'atrFrac'; frac: number };
 export type DipTrigger = { kind: 'downDays'; n: number } | { kind: 'rsi2'; below: number };
 export type DipEntry = { kind: 'open' } | { kind: 'limitBelow'; pct: number };
@@ -464,6 +465,8 @@ export interface RunResult {
   exitPlan?: ExitPlan | null;
   /** My entry and exit's (lib/my-entry). */
   entryPlan?: EntryPlan | null;
+  /** Buying in parts's (lib/parts). */
+  parts?: PartsResult | null;
 }
 
 export interface Progress {
@@ -1003,6 +1006,7 @@ const PLAN_PHASES: Record<string, [string, number, number]> = {
   myexits: ['Selling by your plan and the others: {0} of {1} stocks', 0.5, 0.85],
   setups: ['Finding your setups: {0} of {1} stocks', 0.2, 0.5],
   mysetups: ['Buying and selling them your way: {0} of {1} stocks', 0.5, 0.85],
+  parts: ['Buying and selling them in ten ways: {0} of {1} stocks', 0.5, 0.8],
   myaccount: ['Trading it as an account…', 0.85, 1],
 };
 

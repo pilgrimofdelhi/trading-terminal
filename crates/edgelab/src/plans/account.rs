@@ -131,6 +131,9 @@ pub struct Run {
     /// The average part of the account in stocks, percent, and signals passed over for want of a place or cash.
     pub invested: f64,
     pub passed: usize,
+    /// Signals bought, and positions held at a close on average.
+    pub taken: usize,
+    pub positions: f64,
 }
 
 /// `scripts` (by the session of their first buy) traded over the sessions `from..=to`.
@@ -221,6 +224,7 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
             let mut h = Held { script: i, next: 1, lot: Lot { plan, ..Lot::default() } };
             out.costs += buy(&mut h, s.fills[0].1, s.fills[0].2, &mut cash);
             held.insert(s.stock, h);
+            out.taken += 1;
         }
         // During the day: stops and targets, of what was bought this morning too.
         held.retain(|_, h| {
@@ -240,9 +244,11 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
         });
         let now = worth(&held, cash, at);
         invested += if now > 0.0 { 1.0 - cash / now } else { 0.0 };
+        out.positions += held.len() as f64;
         out.equity.push((days[at], now));
     }
     out.invested = invested / (to + 1 - from) as f64 * 100.0;
+    out.positions /= (to + 1 - from) as f64;
     out
 }
 
