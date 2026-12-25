@@ -327,6 +327,11 @@ impl Brokers {
         Arc::new(Self { dhan, clock, feed: Mutex::default(), notify_owner: RwLock::new(told), owner, owner_file, told: Mutex::default(), renew, account: Mutex::default(), check: Mutex::default(), check_now: tokio::sync::Notify::new() })
     }
 
+    /// The account `TRADOOR_OWNER` names, where the server is not in local mode.
+    pub fn owner(&self) -> Option<String> {
+        self.owner.clone()
+    }
+
     /// One broker, `adapter`, as Dhan's slot: for tests.
     #[cfg(test)]
     pub fn with_adapter(adapter: Arc<dyn Adapter>) -> Arc<Self> {

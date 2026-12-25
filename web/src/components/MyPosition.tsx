@@ -4,7 +4,7 @@
  * and what adding would do. The stop is a plan and, if asked for, a price alert:
  * no order is sent from here. Loaded with the first chart of a stock held.
  */
-import { createEffect, createMemo, createSignal, For, on, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, on, onMount, Show } from 'solid-js';
 import { useDismiss } from '../lib/dismiss';
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
@@ -12,7 +12,10 @@ import { useFeed } from '../lib/live-market';
 import { healthFeed } from '../lib/market-feeds';
 import { stockExchange } from '../lib/markets';
 import { dayWords, gainOf, ifAdded, MINE, mineOn, pc, rs, shareCount, stopFacts } from '../lib/my-position';
-import { clearStop, mineOf, planStop } from '../lib/my-position-live';
+import { clearStop, mineOf, planStop, planTrails, trailOf, trailWith } from '../lib/my-position-live';
+import { stopsKept } from '../lib/my-stops';
+import { toast } from '../lib/toasts';
+import { percentOk, TRAIL_FIRST, TRAIL_UNDER } from '../lib/trail';
 import './my-position.css';
 
 export interface MyPositionProps {
@@ -83,6 +86,9 @@ export default function MyPosition(props: MyPositionProps) {
                 <Show when={mine().alert === 'on'}>
                   <span class="dim">{tl('alert on')}</span>
                 </Show>
+                <Show when={mine().stop?.trail}>
+                  <span class="dim">{tl('trailing')}</span>
+                </Show>
               </button>
               <button class="mypos-b" aria-expanded={open() === 'add'} data-tip="What buying more would do to your average, your size and the loss at your stop. Nothing is saved or sent" onClick={() => flip('add')}>
                 {tl('If I add…')}
@@ -107,7 +113,12 @@ export default function MyPosition(props: MyPositionProps) {
 /** A small box under the strip that keeps the keyboard, and gives it back with Escape. */
 function Pop(props: { label: string; onClose(): void; children: import('solid-js').JSX.Element }) {
   let box!: HTMLDivElement;
-  onMount(() => box.querySelector<HTMLElement>('input')?.focus({ preventScroll: true }));
+  onMount(() => {
+    // No taller than the chart leaves room for: the rest is scrolled to.
+    const foot = box.closest('.canvasbox')?.getBoundingClientRect().bottom;
+    if (foot) box.style.maxHeight = `${Math.max(180, foot - box.getBoundingClientRect().top - 8)}px`;
+    box.querySelector<HTMLElement>('input')?.focus({ preventScroll: true });
+  });
   return (
     <div
       ref={box}
@@ -128,7 +139,128 @@ function Pop(props: { label: string; onClose(): void; children: import('solid-js
 
 const num = (s: string) => (s.trim() === '' ? Number.NaN : Number(s.replace(/,/g, '')));
 
+/** My stop: a price that stays, or one that trails; one clear choice between them. */
 function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
+  const [trails, setTrails] = createSignal(mineOf(props.market).stop?.trail !== undefined);
+  return (
+    <Pop label={tl('My stop')} onClose={props.onClose}>
+      <div class="mypos-kind" role="radiogroup" aria-label={tl('Kind of stop')}>
+        <button role="radio" aria-checked={!trails()} classList={{ on: !trails() }} onClick={() => setTrails(false)}>
+          <b>{tl('Fixed')}</b>
+          <span>{tl('one price that stays')}</span>
+        </button>
+        <button role="radio" aria-checked={trails()} classList={{ on: trails() }} onClick={() => setTrails(true)}>
+          <b>{tl('Trailing')}</b>
+          <span>{tlf('{0}% first, then {1}% under the highest close', mineOf(props.market).stop?.trail?.first ?? TRAIL_FIRST, mineOf(props.market).stop?.trail?.trail ?? TRAIL_UNDER)}</span>
+        </button>
+      </div>
+      <Show when={trails()} fallback={<FixedStop {...props} />}>
+        <TrailingStop {...props} />
+      </Show>
+    </Pop>
+  );
+}
+
+function TrailingStop(props: MyPositionProps & { hide: boolean; onClose(): void }) {
+  const mine = () => mineOf(props.market);
+  const p = () => mine().position!;
+  const kept = mine().stop?.trail;
+  const [first, setFirst] = createSignal(String(kept?.first ?? TRAIL_FIRST));
+  const [under, setUnder] = createSignal(String(kept?.trail ?? TRAIL_UNDER));
+  const [since, setSince] = createSignal(kept?.since ?? '');
+  const [busy, setBusy] = createSignal(false);
+  const ok = () => percentOk(num(first())) && percentOk(num(under()));
+  const [got] = createResource(
+    () => ok() && { first: num(first()), trail: num(under()), since: since() },
+    // What it says is what it would do: worked out from the stock's own closes before anything is kept.
+    (x) => trailOf(props.market, x.first, x.trail, x.since || undefined).then((v) => v ?? null),
+  );
+  const seen = () => (got.error || !ok() ? null : (got.latest ?? null));
+  const facts = () => (seen() ? stopFacts(p(), seen()!.walk.level, props.last) : null);
+  const today = () => new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+  const byFirst = () => seen()!.walk.level > (seen()!.walk.high?.price ?? 0) * (1 - seen()!.rule.trail / 100) + 0.006;
+  const keep = async () => {
+    const v = seen();
+    if (!v) return;
+    setBusy(true);
+    const wrong = await planTrails([{ market: props.market, rule: v.rule, level: v.walk.level }]);
+    setBusy(false);
+    if (wrong) toast({ tone: 'warn', title: 'Stop not saved', body: wrong }, 8_000);
+    else props.onClose();
+  };
+  return (
+    <>
+      <div class="mypos-row">
+        <label>
+          {tl('First, % under my average')}
+          <input class="box num" inputmode="decimal" value={first()} onInput={(e) => setFirst(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Enter' && void keep()} />
+        </label>
+        <label>
+          {tl('Then, % under highest close')}
+          <input class="box num" inputmode="decimal" value={under()} onInput={(e) => setUnder(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Enter' && void keep()} />
+        </label>
+      </div>
+      <Show when={!p().lots.length}>
+        <label class="mypos-date">
+          {tl('First bought on')}
+          <input class="box" type="date" max={today()} value={since() || today()} onChange={(e) => setSince(e.currentTarget.value)} />
+          <span class="mypos-note">{tl('Dhan does not say when. The highest close is counted from this day.')}</span>
+        </label>
+      </Show>
+      <Show when={ok()} fallback={<p class="mypos-out">{tl('Each from 1 to 90 percent.')}</p>}>
+        <Show when={seen()} fallback={<p class="mypos-out" role="status">{got.error ? tl('Its daily closes could not be read: try again.') : tl('Reading its closes…')}</p>}>
+          {(v) => (
+            <>
+              <p class="mypos-out">
+                <b>{tlf('₹{0} for the next close', v().walk.level.toFixed(2))}</b>
+                {': '}
+                {byFirst() ? tlf('{0}% under your average.', v().rule.first) : tlf('{0}% under the highest close, ₹{1} on {2}.', v().rule.trail, v().walk.high!.price.toFixed(2), dayWords(v().walk.high!.day))}{' '}
+                <Show when={!props.hide} fallback={tlf('{0} from your average.', pc(facts()!.fromAvg))}>
+                  {facts()!.locks ? tlf('Locks in {0} there ({1}).', rs(facts()!.rs), pc(facts()!.fromAvg)) : tlf('{0} against what you paid ({1}).', rs(facts()!.rs), pc(facts()!.fromAvg))}
+                </Show>
+              </p>
+              <Show when={v().walk.sold}>
+                {(s) => (
+                  <p class="mypos-warn" role="alert">
+                    {tlf('Already hit: it would have sold on {0} at ₹{1}.', dayWords(s().day), s().price.toFixed(2))}{' '}
+                    {v().walk.close?.under ? tl('The last close is under it still.') : tl('The price is back over it: kept now, it waits for the next close under it.')}
+                  </p>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+      </Show>
+      <p class="mypos-note">
+        {tl('Decided once a day, on the close. It rises with the highest close and never falls, but for a split or bonus. If you buy more, or sell a part, the first stop follows your new average; past it, only the highest close since your first buy counts.')}
+      </p>
+      <p class="mypos-note">
+        {stopsKept().where === 'browser'
+          ? tl('Kept in this browser only: nobody looks at the close for you, and there is no message. Signed in as this server’s owner, there is.')
+          : stopsKept().tells === false
+            ? tl('When a day closes at or under it, one message comes the ways your alerts do. You have none on: connect one in Settings → Notifications.')
+            : tl('When a day closes at or under it, one message comes the ways your alerts do, after 16:30.')}{' '}
+        {tl('This is a plan and an alert, not an order: nothing is sent to your broker and nothing is sold.')}
+      </p>
+      <div class="mypos-go">
+        <Show when={mine().stop}>
+          <button class="mypos-b" disabled={busy()} onClick={() => void clearStop(props.market).then(props.onClose)}>
+            {tl('Clear stop')}
+          </button>
+        </Show>
+        <span class="spacer" />
+        <button class="mypos-b" onClick={props.onClose}>
+          {tl('Cancel')}
+        </button>
+        <button class="mypos-b primary" disabled={busy() || got.loading || !seen()} onClick={() => void keep()}>
+          {tl('Keep')}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function FixedStop(props: MyPositionProps & { hide: boolean; onClose(): void }) {
   const mine = () => mineOf(props.market);
   const p = () => mine().position!;
   const health = useFeed(() => healthFeed(stockExchange(props.market) === 'BSE' ? 'bse' : 'nse'));
@@ -136,7 +268,7 @@ function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
   const [typed, setTyped] = createSignal(mine().stop ? mine().stop!.now.toFixed(2) : '');
   /** The stop the box was opened on: what is typed over it is in its terms. */
   const was = mine().stop?.now;
-  const [how, setHow] = createSignal(mine().stop?.how ?? 'price');
+  const [how, setHow] = createSignal(mine().stop?.trail ? 'price' : (mine().stop?.how ?? 'price'));
   const [alert, setAlert] = createSignal(mine().stop?.alert != null);
   const [busy, setBusy] = createSignal(false);
   const price = () => num(typed());
@@ -152,7 +284,7 @@ function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
     if (ok) props.onClose();
   };
   return (
-    <Pop label={tl('My stop')} onClose={props.onClose}>
+    <>
       <div class="mypos-row">
         <label>
           {tl('Price')}
@@ -209,7 +341,7 @@ function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
           {tl('Keep')}
         </button>
       </div>
-    </Pop>
+    </>
   );
 }
 
@@ -221,7 +353,7 @@ function AddBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
   const [price, setPrice] = createSignal(props.last === null ? '' : props.last.toFixed(2));
   const after = () => {
     const v = num(amount());
-    return v > 0 ? ifAdded(p(), by() === 'shares' ? { shares: v } : { rupees: v }, num(price()), mine().stop?.now ?? null) : null;
+    return v > 0 ? ifAdded(p(), by() === 'shares' ? { shares: v } : { rupees: v }, num(price()), mine().stop?.trail ? (avg) => trailWith(mine().stop!, avg) : (mine().stop?.now ?? null)) : null;
   };
   return (
     <Pop label={tl('If I add…')} onClose={props.onClose}>
@@ -255,7 +387,7 @@ function AddBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
                 {tlf('{0} shares', shareCount(a().qty))} <span class="dim">{tlf('+{0} for {1}', shareCount(a().shares), rs(a().spent).slice(1))}</span>
               </Show>
             </dd>
-            <dt>{tl('At my stop')}</dt>
+            <dt>{mine().stop?.trail ? tlf('At my trail, ₹{0}', trailWith(mine().stop!, a().avg).toFixed(2)) : tl('At my stop')}</dt>
             <dd>
               <Show when={a().stop} fallback={<span class="dim">{tl('no stop set')}</span>}>
                 {(s) => (

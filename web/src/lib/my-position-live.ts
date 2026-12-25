@@ -10,9 +10,11 @@ import { accountState, watchAccount } from './account';
 import { createAlert, deleteAlert, editAlert, restartAlert } from './alert-actions';
 import { alertState } from './alerts';
 import { mineShapes, type MyPosition, positionOf } from './my-position';
-import { keepStop, loadStops, plannedStop, type PlannedStop, stopKey, stopsKept } from './my-stops';
+import { followHeld, type HeldNow, keepStop, keepStops, loadStops, plannedStop, type PlannedStop, stopKey, stopsKept } from './my-stops';
 import { session } from './owner';
 import { toast } from './toasts';
+import { closesOf, levelOf, type TrailRule, type TrailWalk, walkTrail } from './trail';
+import { tlf } from './i18n';
 import { marketFinder, type OpenRound, roundsOf } from './trade-analytics';
 import { contextAsked, isins, loadContext, loadIsins, loadTradebook, tradebook, tradebookContext, tradebookFacts, tradebookKept } from './tradebook-store';
 import { closedSince } from './tradebook-upto';
@@ -34,6 +36,49 @@ const open = createRoot(() => {
     return new Map(roundsOf(tradebook(), tradebookContext()).open.flatMap((o) => { const m = at(o); return m ? [[m, o] as const] : []; }));
   });
 });
+/**
+ * The trailing stops follow what is held: a changed average, or nothing left, is told to where they are kept. Only what
+ * every source has answered for: a broker or a tradebook out of reach is not shares sold.
+ */
+createRoot(() => {
+  let said = '';
+  createEffect(() => {
+    if (watching() === 0 || !isins().of.size) return;
+    const { where, stops } = stopsKept();
+    const a = accountState();
+    const [lots, c] = [open(), contextAsked().state];
+    if ((where !== 'server' && where !== 'browser') || !lots || c === 'failed') return;
+    // No broker set up here is an answer; one that did not answer is none.
+    const none = !session() || (a.kind === 'error' && (a.trouble.kind === 'no-broker' || a.trouble.kind === 'not-owner'));
+    if (!none && (a.kind !== 'ok' || a.account.stale)) return;
+    if (none && !tradebook().length) return;
+    const account = a.kind === 'ok' && !none ? a.account.holdings.flatMap((h) => (h.market ? [h.market] : [])) : [];
+    const markets = new Map([...lots.keys(), ...account].map((m) => [stopKey(m, isins()), m]));
+    const held: Record<string, HeldNow | null> = {};
+    for (const [key, s] of Object.entries(stops)) {
+      if (!s.trail) continue;
+      const market = markets.get(key);
+      const { position, why } = market ? mineOf(market) : { position: null, why: null };
+      // A cost in doubt says nothing of what is held.
+      if (why) continue;
+      if (!position) {
+        if (!s.trail.gone) held[key] = null;
+        continue;
+      }
+      const now = heldNow(position);
+      if (Math.abs(now.avg - s.trail.avg) > 0.011 || (now.since && now.since < s.trail.since) || (s.trail.gone && now.entry && now.entry <= s.trail.since)) held[key] = now;
+    }
+    const what = JSON.stringify(held);
+    // The same thing said twice changes nothing: once is enough.
+    if (what === '{}' || what === said) return;
+    said = what;
+    void followHeld(held);
+  });
+});
+
+/** A position as a trailing stop follows it. Its beginning is known only of the tradebook's: with Dhan's shares beside them, nobody says. */
+const heldNow = (p: MyPosition): HeldNow => ({ avg: digits(p.avg), since: p.lots[0]?.date ?? null, entry: p.parts.some((x) => x.broker === 'Dhan') ? null : p.since });
+
 /** What feeds it, while a chart shows it; returns the release. */
 export function watchPosition(): () => void {
   setWatching((n) => n + 1);
@@ -74,7 +119,9 @@ export function mineOf(market: string): Mine {
   const account = a.kind === 'loading' ? null : a.kind === 'ok' ? a.account : (a.account ?? null);
   const dhan = account?.holdings.find((h) => (h.market ? names.includes(h.market) : isins().same({ isin: h.isin, symbol: h.symbol }, market))) ?? null;
   const { position, why } = positionOf(held, dhan && { qty: dhan.qty, avg: dhan.avgCost });
-  const stop = plannedStop(stopKey(market, isins()), held && !why ? held.entry : null);
+  const key = stopKey(market, isins());
+  // One left over by shares sold is shown only to be cleared.
+  const stop = position ? plannedStop(key, held && !why ? held.entry : null) : (stopsKept().stops[key] ?? null);
   const alert = stop?.alert == null ? undefined : alertState.alerts.find((x) => x.id === stop.alert);
   const notes: string[] = [];
   if (held) {
@@ -106,7 +153,7 @@ export function mineLines(market: string, look: Record<string, string | undefine
   let at = seen.get(market);
   if (last !== null && (!at || Date.now() - at.at >= 1_000)) seen.set(market, (at = { at: Date.now(), price: last }));
   const page = css('--bg', '');
-  return mineShapes(position, stop?.now ?? null, at?.price ?? null, look, { avg: css('--info', '#5ab6ff'), stop: css('--warn', '#ffc247'), buy: css('--muted', '#8a8a8a'), back: /^#[0-9a-f]{6}$/i.test(page) ? `${page}d9` : '' });
+  return mineShapes(position, stop?.now ?? null, at?.price ?? null, look, { avg: css('--info', '#5ab6ff'), stop: css('--warn', '#ffc247'), buy: css('--muted', '#8a8a8a'), back: /^#[0-9a-f]{6}$/i.test(page) ? `${page}d9` : '' }, stop?.trail !== undefined);
 }
 
 // ---------------------------------------------------------------- the stop
@@ -154,6 +201,30 @@ export async function planStop(market: string, price: number, how: string, last:
   return true;
 }
 
+/** What a trailing stop on a position would be: its rule with the average he has, and its level by the closes so far. */
+export async function trailOf(market: string, first: number, trail: number, since?: string): Promise<{ rule: TrailRule; walk: TrailWalk; known: boolean } | null> {
+  const p = mineOf(market).position;
+  if (!p) return null;
+  const day = p.lots[0]?.date;
+  const rule = { first, trail, avg: digits(p.avg), since: since || day || new Date(Date.now() + 19_800_000).toISOString().slice(0, 10) };
+  return { rule, walk: walkTrail(rule, await closesOf(market)), known: day !== undefined };
+}
+
+const nameOf = (market: string) => ({ symbol: market.replace(/^index:/, '').replace(/_(NS|BO)$/, ''), isin: isins().of.get(market) ?? '' });
+
+/** Trailing stops set on these, each at the level shown. An alert of a fixed one goes: the server looks at the closes itself. Why not, if not. */
+export async function planTrails(list: { market: string; rule: TrailRule; level: number }[]): Promise<string | null> {
+  const before = list.map((x) => stopsKept().stops[stopKey(x.market, isins())]?.alert ?? null);
+  const wrong = await keepStops(Object.fromEntries(list.map(({ market, rule, level }) => [stopKey(market, isins()), { ...nameOf(market), price: level, how: 'trail', alert: null, trail: rule }])));
+  if (!wrong) for (const id of before) if (id !== null && alertState.alerts.some((a) => a.id === id)) await deleteAlert(id).catch(() => toast({ tone: 'warn', title: 'The old stop’s alert is still there', body: 'Delete it in Alerts.' }, 8_000));
+  return wrong;
+}
+/** Those just set, taken off again. */
+export const unplan = (markets: string[]): Promise<string | null> => keepStops(Object.fromEntries(markets.map((m) => [stopKey(m, isins()), null])));
+
+/** Where a kept trailing stop would stand with another average: what adding does to it. */
+export const trailWith = (s: PlannedStop, avg: number): number => levelOf({ ...s.trail!, avg }, s.trail!.high?.price ?? 0);
+
 export async function clearStop(market: string): Promise<void> {
   const key = stopKey(market, isins());
   const before = stopsKept().stops[key];
@@ -174,7 +245,9 @@ export async function clearStop(market: string): Promise<void> {
 export async function dropMine(market: string, style: Record<string, string | number | boolean> | undefined, price: number | undefined, last: number | null): Promise<void> {
   const { stop } = mineOf(market);
   if (price && price > 0) {
-    if (style?.mine === 'stop') await planStop(market, price, 'price', last);
+    if (style?.mine === 'stop' && stop?.trail) {
+      if (confirm(tlf('Your stop trails by itself. Make it a fixed stop at ₹{0} instead? It would then stay there.', digits(price).toFixed(2)))) await planStop(market, price, 'price', last);
+    } else if (style?.mine === 'stop') await planStop(market, price, 'price', last);
     else if (style?.mine === 'avg' && !stop) await planStop(market, price, 'price', last);
     else if (style?.mine === 'avg') toast({ tone: 'info', title: 'Your average is what you paid', body: 'Drag the stop’s own line to move the stop.' }, 4_000);
   }
