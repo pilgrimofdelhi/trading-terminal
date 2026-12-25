@@ -18,7 +18,7 @@ import { analyse, flowsOf, isLong, salesOf, xirr, type Book, type Closed, type O
 import { contextAsked, forgetTradebook, importTradebooks, isins, loadContext, loadIsins, loadTradebook, tradebookContext, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
 import { MarketLogo } from '../lib/exchanges';
 import { Icon } from '../lib/icons';
-import { loadStops, plannedStop, stopKey } from '../lib/my-stops';
+import { asleepStop, loadStops, plannedStop, stopKey } from '../lib/my-stops';
 import { TradebookUpTo } from '../components/TradebookUpTo';
 import { loadHoldings, mergeHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Merged, type Position, type StopRule } from '../lib/holdings';
 import { symbolOf } from '../lib/markets';
@@ -32,7 +32,8 @@ import { useFeed } from '../lib/live-market';
 import { healthFeed, screensFeed } from '../lib/market-feeds';
 import { lazy } from '../lib/lazy';
 
-/** Loaded when its view is first opened. */
+/** Loaded when their view is first opened. */
+const StopChecks = lazy(() => import('../components/StopChecks'));
 const TradeAnalytics = lazy(() => import('./TradeAnalytics').then((m) => ({ default: m.TradeAnalytics })));
 
 /** NIFTY 50's daily closes, for its returns beside the holdings'. */
@@ -140,6 +141,15 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     };
     return out.sort((a, b) => val(b) - val(a));
   });
+  const [picked, setPicked] = createSignal<ReadonlySet<string> | null>(null);
+  const shown = () => (picked() ? rows().filter((r) => picked()!.has(r.market)) : rows());
+  const ownStop = (r: Position) => (r.planned ? plannedStop(stopKey(r.market, isins())) : null);
+  /** Which stop a row shows: his own, how that stands, or none of his. */
+  const stopWord = (r: Position) => {
+    const t = ownStop(r)?.trail;
+    if (asleepStop(stopKey(r.market, isins()))) return tl('asleep');
+    return t?.odd ? tl('on hold') : t?.late ? tl('late') : t ? tl('trail') : r.planned ? tl('mine') : '';
+  };
   const sum = createMemo(() => summarise(rows()));
   /** The holdings' worth by sector, in percent, largest first; unknown last. */
   const bySector = createMemo(() => {
@@ -374,6 +384,9 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             </For>
           </div>
         </Show>
+        <Suspense>
+          <StopChecks rows={rows()} cash={source() === 'csv' ? null : (dhan()?.funds?.available ?? null)} mtf={source() !== 'csv' && (dhan()?.holdings ?? []).some((h) => h.mtfQty > 0)} onPick={setPicked} />
+        </Suspense>
         <div class="sc-list">
           <div class="hd-head">
             <span>{tl('Stock')}</span>
@@ -384,11 +397,12 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             {head('rs', 'RS', 'Relative strength, 1 to 99, among liquid NSE stocks')}
             {head('offHigh', tl('Off high'), 'From the 52-week high')}
             {head(null, tl('Long-term'), 'From the tradebook: shares held more than 12 months now, of those it leaves open, or when the next lot becomes long-term')}
-            {head(null, tl('Stop'), 'The stop you planned on the stock’s chart where there is one, marked mine; else by the rule chosen above')}
+            {head(null, tl('Stop'), 'The stop you planned on the stock’s chart where there is one, marked mine, or trail where it follows the highest close; else by the rule chosen above')}
+            {head(null, tl('To stop'), 'From today’s price to the stop; over 0, the price is under it')}
             {head('risk', tl('Risk'), 'Lost from today’s price if the stop is hit')}
             <span class="sc-note-h">{tl('Today’s screens')}</span>
           </div>
-          <KeyedFor each={rows()} by={(r) => r.market}>
+          <KeyedFor each={shown()} by={(r) => r.market}>
             {(r) => (
               <>
               <div class="hd-row" classList={{ active: marketOf(props.panel) === r().market, flagged: r().flags.length > 0 }} onClick={() => open(r().market)} data-tip={[`${r().holding.instrument}: ${r().holding.qty} at ₹${fixed(r().holding.avg, 2)}${r().health ? `, now ₹${fixed(r().health!.close, 2)}` : ''}`, ...(r().health?.sector ? [`${r().health!.sector}${r().health!.industry ? ` · ${r().health!.industry}` : ''}${r().health!.themes?.length ? ` · ${r().health!.themes!.join(', ')}` : ''}`] : []), ...(r().health?.delivery != null ? [`delivery ${fixed(r().health!.delivery, 0)}% (20-day average ${fixed(r().health!.delivery_avg, 0)}%)`] : []), ...r().flags].join(' · ')}>
@@ -425,12 +439,13 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                     return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? DATE(h.next) : '–';
                   })()}
                 </span>
-                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop!, 'hd-own': r().planned }} data-tip={r().planned ? 'The stop you planned on this stock’s chart, in place of the rule' : undefined}>
+                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop!, 'hd-own': stopWord(r()) !== '' }} data-tip={asleepStop(stopKey(r().market, isins())) ? 'Your trailing stop is asleep: the shares it was for were sold. This is the rule’s until you set it again' : ownStop(r())?.trail?.odd ? `On hold: price adjusted or unusual (${ownStop(r())!.trail!.odd!.words}). Check it in its box on the chart` : ownStop(r())?.trail?.late ? `Not checked: ${ownStop(r())!.trail!.late}` : ownStop(r())?.trail ? `Your trailing stop for the next close: ${ownStop(r())!.trail!.first}% under your average first, then ${ownStop(r())!.trail!.trail}% under the highest close` : r().planned ? 'The stop you planned on this stock’s chart, in place of the rule' : undefined}>
                   {fixed(r().stop, 2)}
-                  <Show when={r().planned}>
-                    <i>{tl('mine')}</i>
+                  <Show when={stopWord(r())}>
+                    <i>{stopWord(r())}</i>
                   </Show>
                 </span>
+                <span class="num r" classList={{ bear: r().stop !== null && !!r().health && r().health!.close <= r().stop! }}>{r().stop !== null && r().health ? signed((r().stop! / r().health!.close - 1) * 100) : '–'}</span>
                 <span class="num r">{r().risk > 0 ? rupees(r().risk) : '–'}</span>
                 <span class="sc-note">{hits().get(r().market)?.join(', ') ?? ''}</span>
               </div>

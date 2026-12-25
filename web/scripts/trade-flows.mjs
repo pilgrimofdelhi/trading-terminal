@@ -115,6 +115,9 @@
  *   sent; each switch; no amounts when hidden; none of it in a saved picture until asked for; gone when sold; signed out,
  *   from the browser; no order ever sent (--mine-shot DIR).
  *
+ * - Trailing stop: 15% under his average, then 20% under the highest close, in the stop's box and on the chart; under
+ *   water said; the average followed; Holdings' checks and all at once, undone; signed out (--trail-shot DIR).
+ *
  * - Frames: a chart's picture and the workspace's on a background: twenty of them, words that read, shapes, the chart's own
  *   pixels, copy begun in the click, his own image in this browser alone, Reset, none (--frames-shot DIR).
  *
@@ -2519,6 +2522,69 @@ async function gear(page) {
   await page.waitForSelector('.dsettings', { timeout: 4000 });
 }
 
+/** Pictures are for somebody else (owner, 2026-12-25, sample A): each chart's name and timeframe over it, none of its tools; nothing moves on the page or under a mark. */
+async function cleanPictures(browser) {
+  const dir = args.includes('--clean-shot') ? args[args.indexOf('--clean-shot') + 1] : null;
+  const look = args.includes('--clean-theme') ? JSON.parse(readFileSync(args[args.indexOf('--clean-theme') + 1], 'utf8')) : {};
+  const mk = (id, type, more = {}) => [id, { link: null, market: MOCK_STOCK, timeframe: '1d', type, ...more }];
+  const tabs = (id, ...panels) => ({ kind: 'tabs', id, panels, active: panels[0] });
+  const split = (id, dir_, sizes, ...children) => ({ kind: 'split', id, dir: dir_, sizes, children });
+  const docOf = (root, ...panels) => ({ ...workspace({ type: 'chart' }), theme: look, root, panels: Object.fromEntries(panels) });
+  const beside = docOf(split('s1', 'row', [0.74, 0.26], tabs('t1', 'c', 'w'), tabs('t2', 'f')), mk('c', 'chart'), mk('w', 'watchlist'), mk('f', 'financials'));
+  const two = docOf(split('s1', 'row', [0.5, 0.5], tabs('t1', 'c'), tabs('t2', 'd')), mk('c', 'chart'), mk('d', 'chart', { timeframe: '1w' }));
+  const start = async (doc) => {
+    const o = await open(browser, { type: 'chart' }, async () => null, { 'tradoor:workspace': JSON.stringify(doc) });
+    await o.page.waitForTimeout(1500);
+    return o;
+  };
+  const saved = async (page, sel, name) => {
+    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator(sel).first().click()]);
+    const file = await d.path();
+    if (dir) await d.saveAs(`${dir}/${name}.png`);
+    return file;
+  };
+  const size = (file) => { const b = readFileSync(file); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
+  const SAVE = '.topbar [data-tip^="Save a sharp picture"]';
+  {
+    const { context, page, errors } = await start(beside);
+    const at = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('.tabs, .toolbar, .canvasbox, .rail, .rangebar, .legend')].map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })));
+    const was = await at();
+    const main = await page.evaluate(() => { const r = document.querySelector('.shell > main').getBoundingClientRect(); const c = document.querySelector('.canvasbox').getBoundingClientRect(); return { w: r.width, h: r.height, left: c.left - r.left }; });
+    const [w, h] = size(await saved(page, SAVE, 'beside'));
+    const k = h / main.h;
+    check('clean pictures: the tools at the left are cut off, the rest to scale, 4K across', main.left > 30 && w >= 3830 && Math.abs(w / k - (main.w - main.left)) < 4, JSON.stringify({ w, h, main }));
+    check('clean pictures: nothing on the page moves or keeps a mark of it', (await at()) === was && (await page.locator('[data-ground], [data-heads], [data-oneline]').count()) === 0);
+    // A chart alone: its head over it.
+    const box = await page.locator('.canvasbox').first().boundingBox();
+    const [cw, ch] = size(await saved(page, '.chartcol [data-tip^="Download a 4K picture"]', 'chart'));
+    check('clean pictures: a chart alone has its name over it', cw === 3840 && Math.abs((ch / cw) * box.width - box.height - 44) < 2, JSON.stringify({ cw, ch, box }));
+    // Marked: one written over the tools keeps them in the picture, bare.
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.keyboard.press('t');
+    await page.mouse.click(12, 500);
+    await page.keyboard.type('Breakout soon');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('a');
+    await page.mouse.click(300, 600);
+    await page.mouse.move(500, 400, { steps: 3 });
+    await page.mouse.click(500, 400);
+    const [mw, mh] = size(await saved(page, '.mk-bar [data-tip^="Save the workspace"]', 'marked'));
+    check('clean pictures: nothing cut off a mark', Math.abs(mw / mh - main.w / main.h) < 0.01, JSON.stringify({ mw, mh }));
+    check('clean pictures: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await start(two);
+    const main = await page.evaluate(() => { const r = document.querySelector('.shell > main').getBoundingClientRect(); return { w: r.width, h: r.height, rail: document.querySelector('.rail').getBoundingClientRect().right - r.left, bar: r.bottom - document.querySelector('.rangebar').getBoundingClientRect().top }; });
+    const [w, h] = size(await saved(page, SAVE, 'two'));
+    const k = w / (main.w - main.rail);
+    check('clean pictures: two charts, the shared tools and the rows under them cut off', Math.abs(h / k - (main.h - main.bar)) < 4, JSON.stringify({ w, h, main }));
+    check('clean pictures: no page errors with two', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
 /** Where `rgb` is in a picture: a box a row of text. */
 async function inkRows(page, png, rgb) {
   return page.evaluate(
@@ -2547,6 +2613,55 @@ async function inkRows(page, png, rgb) {
     },
     [png.toString('base64'), rgb],
   );
+}
+
+/** A text on the chart in each font there is for words (owner, 2026-12-25): Jost to begin with, drawn as wide as the page has it. */
+async function noteFonts(browser) {
+  const dir = args.includes('--note-shot') ? args[args.indexOf('--note-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const [x, y] = [box.x + box.width * 0.3, box.y + box.height * 0.8];
+  const words = 'Buy at ₹1,425 & wait';
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(x, y);
+  await page.locator('textarea.ct-type').waitFor({ timeout: 4000 });
+  const typing = await page.locator('textarea.ct-type').evaluate((e) => getComputedStyle(e).fontFamily);
+  await typeNote(page, words);
+  await page.mouse.dblclick(x + 25, y - 8);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  const font = page.locator('.dsettings .dfont');
+  check('note fonts: a new text is typed and kept in Jost', typing.startsWith('WordsJost') && (await font.inputValue()) === 'jost', `${typing} ${await font.inputValue()}`);
+  await page.locator('.dsettings select.dinput.narrow').first().selectOption('28');
+  const ids = await font.locator('option').evaluateAll((l) => l.map((o) => o.value));
+  const head = await page.locator('.dsettings .dhead, .dsettings header').first().boundingBox();
+  await page.mouse.move(head.x + 40, head.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 380, box.y + 40, { steps: 4 });
+  await page.mouse.up();
+  const got = {};
+  for (const id of ids) {
+    await font.selectOption(id);
+    // Its file comes, and the chart is drawn again.
+    await page.waitForTimeout(1200);
+    const clip = { x: x - 30, y: y - 60, width: 520, height: 80 };
+    const png = (await page.screenshot({ clip })).toString('base64');
+    if (dir) await page.screenshot({ path: `${dir}/note-font-${id || 'own'}.png`, clip });
+    // The words' own blue: between the frame's handles, which are white.
+    const rows = await inkRows(page, png, [41, 98, 255]);
+    const wide = rows.length ? Math.max(...rows.map((r) => r.r)) - Math.min(...rows.map((r) => r.l)) : 0;
+    const page_ = await page.evaluate(async ([stack, words]) => {
+      if (!stack) return 0;
+      await document.fonts.load(`28px ${stack}`, 'a₹');
+      const g = document.createElement('canvas').getContext('2d');
+      g.font = `28px ${stack}`;
+      return g.measureText(words).width;
+    }, [await font.evaluate((e) => e.style.fontFamily), words]);
+    got[id || 'own'] = [Math.round(wide), Math.round(page_)];
+  }
+  check('note fonts: six, each drawn as wide as its letters are', ids.length === 6 && Object.entries(got).every(([id, [w, p]]) => id === 'own' || Math.abs(w - p) <= 5) && new Set(Object.values(got).map(([w]) => w)).size === 6, JSON.stringify(got));
+  check('note fonts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 /** Words typed on the chart itself: new and old, in lines and colours, wrapped, in a lower pane; what finishes them, and what must not happen meanwhile. */
@@ -4269,6 +4384,178 @@ const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => 
   return { width: img.width, height: img.height, shares };
 }, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
 
+/** Markup's text in each of its fonts (owner, 2026-12-25): the frame fits the words, kept through a reload, and so in the picture. */
+async function markupFonts(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  const start = async () => {
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+  };
+  await start();
+  const { main } = await markupState(page);
+  await page.keyboard.press('t');
+  check('markup fonts: a new text is in Jost', (await page.locator('.mk-face').innerText()).trim() === 'Jost');
+  const sizes = await page.locator('.mk-bar [data-tip$="px high"]').evaluateAll((l) => l.map((e) => `${e.textContent.trim()} ${e.dataset.tip.match(/\d+/)[0]}`));
+  check('markup fonts: XS is 12 px and S 14', sizes.slice(0, 2).join() === 'XS 12,S 14', sizes.join());
+  await page.locator('.mk-bar .mk-w', { hasText: /^L$/ }).click();
+  await page.locator('.mk-face').click();
+  const names = await page.locator('.mk-faces button').allInnerTexts();
+  const odd = [];
+  for (const [i, name] of names.entries()) {
+    await page.keyboard.press('t');
+    await page.locator('.mk-faces button').nth(i).click();
+    await page.mouse.click(main.x + 80, main.y + 90 + i * 62);
+    await page.keyboard.type(`${name}: buy at ₹1,425 & wait`);
+    await page.waitForTimeout(350);
+    const typed = await page.locator('textarea.mk-type').evaluate((e) => [getComputedStyle(e).fontFamily, e.scrollWidth - e.clientWidth]);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    const look = () => page.evaluate(() => {
+      const t = [...document.querySelectorAll('.mk-art [data-mark="text"] text')].at(-1);
+      const f = document.querySelector('.mk-ui .mk-frame').getBoundingClientRect();
+      return [getComputedStyle(t).fontFamily, Math.round(f.width - 6 - t.getComputedTextLength())];
+    });
+    // Its file may still be coming: the frame is right once it has.
+    let seen = await look();
+    for (let n = 0; n < 25 && Math.abs(seen[1]) > 2; n += 1) {
+      await page.waitForTimeout(100);
+      seen = await look();
+    }
+    if (typed[0] !== seen[0] || typed[1] > 0 || Math.abs(seen[1]) > 2) odd.push([name, typed, seen]);
+  }
+  check('markup fonts: in each, typed and drawn alike, the frame as wide as the words', names.length === 6 && odd.length === 0, JSON.stringify(odd));
+  const all = () => page.locator('.mk-art [data-mark="text"] text').evaluateAll((l) => l.map((e) => `${getComputedStyle(e).fontFamily} ${Math.round(e.getComputedTextLength())}`));
+  const before = await all();
+  check('markup fonts: each its own', new Set(before).size === 6, before.join(' | '));
+  if (dir) await page.screenshot({ path: `${dir}/fonts-screen.png` });
+  if (dir) {
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar [data-tip^="Save the workspace"]').click()]);
+    await file.saveAs(`${dir}/fonts-picture.png`);
+  }
+  await page.waitForTimeout(500);
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await start();
+  await page.waitForTimeout(800);
+  check('markup fonts: kept through a reload', JSON.stringify(await all()) === JSON.stringify(before), (await all()).join(' | '));
+  check('markup fonts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** The part of the workspace a picture shows: less the drawing tools at its left and the row at its foot, where nothing else is in them. */
+const pictured = (page, main) => page.evaluate((main) => {
+  const seen = (sel) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect()).filter((b) => b.width > 0 && b.height > 0);
+  const things = [...seen('.canvasbox'), ...seen('.tabs:not(:has(.chartcol))'), ...seen('.mk-art [data-mark]')];
+  const x = Math.max(main.x, ...seen('.rail').filter((b) => b.left - main.x < 8).map((b) => b.right));
+  const foot = main.y + main.h;
+  const y = Math.min(foot, ...seen('.rangebar').filter((b) => foot - b.bottom < 8).map((b) => b.top));
+  const left = things.every((b) => b.left > x - 2) ? x : main.x;
+  const bottom = things.every((b) => b.bottom < y + 2) ? y : foot;
+  return { x: left, y: main.y, w: main.x + main.w - left, h: bottom - main.y };
+}, main);
+
+/** Markup's palette dragged by its head to the foot of the page, at the left: off the marks. */
+const barAside = async (page) => {
+  const b = await page.locator('.mk-head').boundingBox();
+  if (b.x < 100) return;
+  await page.mouse.move(b.x + 60, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(70, 5_000, { steps: 3 });
+  await page.mouse.up();
+};
+
+/** Markup's lines and boxes take two clicks, as the chart's tools do, or one drag (owner, 2026-12-25); its words have no edge around them. */
+async function markupClicks(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  await page.keyboard.press('Alt+Shift+D');
+  await page.waitForSelector('.mk-layer', { timeout: 6000 });
+  await page.waitForTimeout(300);
+  const { main } = await markupState(page);
+  const at = (fx, fy) => [main.x + main.w * fx, main.y + main.h * fy];
+  const marks = async (kind) => (await markupState(page)).marks.filter((m) => m.kind === kind);
+  const odd = [];
+  const tools = [['l', 'line'], ['a', 'arrow'], ['r', 'rect'], ['u', 'round'], ['o', 'ellipse']];
+  for (const [i, [key, kind]] of tools.entries()) {
+    const [x, y] = at(0.08 + i * 0.16, 0.35);
+    await page.keyboard.press(key);
+    await page.mouse.click(x, y);
+    await page.mouse.move(x + 40, y + 30, { steps: 3 });
+    await page.mouse.move(x + 90, y + 60, { steps: 3 });
+    const follows = (await marks(kind))[0];
+    await page.mouse.click(x + 90, y + 60);
+    await page.mouse.move(x + 100, y + 160, { steps: 3 });
+    const clicked = await marks(kind);
+    // And dragged, as before.
+    await page.mouse.move(x, y + 130);
+    await page.mouse.down();
+    await page.mouse.move(x + 90, y + 190, { steps: 4 });
+    await page.mouse.up();
+    const both = await marks(kind);
+    const wide = (m) => m && m.w > 80 && m.w < 125 && m.h > 50 && m.h < 95;
+    if (!(wide(follows) && clicked.length === 1 && wide(clicked[0]) && both.length === 2 && wide(both[1]))) odd.push([kind, follows, clicked, both]);
+  }
+  check('markup clicks: each line and box by click, move, click, and by a drag', odd.length === 0, JSON.stringify(odd).slice(0, 700));
+  const count = async () => (await markupState(page)).marks.length;
+  const all = await count();
+  await page.keyboard.press('a');
+  await page.mouse.click(...at(0.2, 0.85));
+  await page.mouse.move(...at(0.4, 0.9), { steps: 3 });
+  const begun = await count();
+  await page.keyboard.press('Escape');
+  check('markup clicks: Esc drops one only begun', begun === all + 1 && (await count()) === all, `${all} ${begun} ${await count()}`);
+  await page.mouse.click(...at(0.2, 0.85));
+  await page.mouse.move(...at(0.4, 0.9), { steps: 3 });
+  await page.keyboard.press('t');
+  check('markup clicks: so does taking another tool', (await count()) === all);
+  await page.mouse.click(...at(0.45, 0.12));
+  await page.keyboard.type('No edge');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  const words = page.locator('.mk-art [data-mark="text"] text');
+  const look = await words.evaluateAll((l) => l.map((e) => { const s = getComputedStyle(e); return [s.stroke, s.textShadow, s.filter]; }));
+  check('markup text: plain letters, nothing around them', JSON.stringify(look) === '[["none","none","none"]]', JSON.stringify(look));
+  // Three lines, wrapped: each way they can stand, as drawn and as typed.
+  await page.locator('.mk-bar [data-tip^="Clear every"]').click();
+  await page.keyboard.press('t');
+  await page.mouse.click(...at(0.3, 0.3));
+  await page.keyboard.type('Wait for a tight base near the 20 day line, then buy');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Stop below');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  const east = (await markupState(page)).handles.find((h) => h.at === 'e');
+  await page.mouse.move(east.x + east.w / 2, east.y + east.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(at(0.3, 0.3)[0] + 260, east.y, { steps: 5 });
+  await page.mouse.up();
+  const sides = {};
+  for (const [name, tip] of [['left', 'Align left'], ['center', 'Align to the middle'], ['right', 'Align right'], ['justify', 'Justify']]) {
+    await page.locator(`.mk-bar [data-tip^="${tip}"]`).click();
+    await page.waitForTimeout(80);
+    sides[name] = await page.evaluate(() => {
+      const f = document.querySelector('.mk-ui .mk-frame').getBoundingClientRect();
+      return [...document.querySelectorAll('.mk-art [data-mark="text"] text > tspan')].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left - f.left), Math.round(f.right - r.right)]; });
+    });
+    if (dir) await page.screenshot({ path: `${dir}/align-${name}.png` });
+  }
+  const near = (v) => v >= 0 && v <= 7;
+  const lines = sides.left.length;
+  check('markup text: left, middle, right and justified', lines >= 3 && sides.left.every(([l]) => near(l)) && sides.center.every(([l, r]) => Math.abs(l - r) <= 2) && sides.right.every(([, r]) => near(r)) && sides.justify.slice(0, -2).every(([l, r]) => near(l) && near(r)) && !near(sides.justify.at(-1)[1]), JSON.stringify(sides));
+  await page.locator('.mk-bar [data-tip^="Align right"]').click();
+  await page.mouse.dblclick(at(0.3, 0.3)[0] + 200, at(0.3, 0.3)[1] + 12);
+  await page.waitForTimeout(150);
+  check('markup text: and as it is typed', (await page.locator('textarea.mk-type').evaluate((e) => getComputedStyle(e).textAlign).catch(() => 'none')) === 'right');
+  await page.keyboard.press('Escape');
+  if (dir) await page.screenshot({ path: `${dir}/markup-clicks.png` });
+  check('markup clicks: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** Markup's pen: 1 px thick, and an arrow at its end that goes on and off, for the next stroke and for one drawn. */
 async function markupPen(browser) {
   const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
@@ -4326,6 +4613,7 @@ async function markupTurn(browser) {
   const start = async () => {
     await page.keyboard.press('Alt+Shift+D');
     await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await barAside(page);
     await page.waitForTimeout(300);
   };
   await start();
@@ -4493,7 +4781,8 @@ async function markupWords(browser) {
   // The words on screen stand where they stood while typed, and the picture has the colours.
   const mark = (await markupState(page)).marks[0];
   check('markup words: they do not jump when the typing ends', Math.abs(mark.x - f.x) < 4 && Math.abs(mark.h - f.height) < 12, JSON.stringify({ mark, f }));
-  const parts = (hex, i) => ({ x: (mark.x - main.x) / main.w, y: (mark.y + (mark.h * i) / 3 - main.y) / main.h, w: mark.w / main.w, h: mark.h / 3 / main.h, rgb: hex.match(/\w\w/g).map((v) => parseInt(v, 16)) });
+  const shown = await pictured(page, main);
+  const parts = (hex, i) => ({ x: (mark.x - shown.x) / shown.w, y: (mark.y + (mark.h * i) / 3 - shown.y) / shown.h, w: mark.w / shown.w, h: mark.h / 3 / shown.h, rgb: hex.match(/\w\w/g).map((v) => parseInt(v, 16)) });
   const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar button', { hasText: 'Save picture' }).click()]);
   if (dir) await d.saveAs(`${dir}/words.png`);
   const { shares } = await sharesIn(page, await d.path(), [parts(green, 0), parts(blue, 1), parts('#ff00aa', 2), parts(green, 1)]);
@@ -4568,6 +4857,7 @@ async function markup(browser) {
   const before = await page.screenshot({ clip: plot });
   await page.locator('.topbar [data-tip^="Mark up"]').click();
   await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await barAside(page);
   await page.waitForTimeout(300);
   const { main, inert } = await markupState(page);
   check('markup: the panels beneath are held still', inert);
@@ -4688,7 +4978,8 @@ async function markup(browser) {
     return g.fillStyle.match(/\w\w/g).map((v) => parseInt(v, 16));
   });
   const doneBox = await page.locator('.mk-done').boundingBox();
-  const frac = (b, rgb) => ({ x: (b.x - main.x) / main.w, y: (b.y - main.y) / main.h, w: b.w / main.w, h: b.h / main.h, rgb });
+  const shown = await pictured(page, main);
+  const frac = (b, rgb) => ({ x: (b.x - shown.x) / shown.w, y: (b.y - shown.y) / shown.h, w: b.w / shown.w, h: b.h / shown.h, rgb });
   const [rect, ell, label] = ['rect', 'ellipse', 'text'].map((k) => at(k));
   const ink = await hex('.mk-art rect[data-mark="rect"]', 'stroke');
   const red = await hex('.mk-art ellipse', 'stroke');
@@ -4712,7 +5003,7 @@ async function markup(browser) {
   if (dir) await download.saveAs(`${dir}/saved.png`);
   const pic = await sharesIn(page, file, want);
   const [side, foot, within, top, lbl, bar, ...handles] = pic.shares;
-  check('markup: the saved picture is 4K of the workspace', pic.width >= 3800 && Math.abs(pic.height / pic.width - main.h / main.w) < 0.002, `${pic.width} × ${pic.height}`);
+  check('markup: the saved picture is 4K of the workspace', pic.width >= 3800 && Math.abs(pic.height / pic.width - shown.h / shown.w) < 0.002, `${pic.width} × ${pic.height}`);
   check('markup: the marks are in it, where they were on screen', side > 0.9 && foot > 0.9 && within < 0.1 && top > 0.5 && lbl > 0.9, JSON.stringify(pic.shares.slice(0, 5)));
   check('markup: the toolbar and the handles are not', bar < 0.2 && handles.every((h) => h < 0.2), JSON.stringify([bar, ...handles]) + JSON.stringify(barBox));
   // The top bar's camera the same.
@@ -5341,7 +5632,7 @@ const MP_SESSION = { 'tradoor:session': 'a'.repeat(64) };
 /** A server that holds stops and alerts, and a Dhan account with one stock, as bins/server does. */
 function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
   const trade = tradeServer({ trades, fills: [], status });
-  const state = { stops: {}, alerts: [], next: 700, orders: 0, scale: 1, dhan, trade: trade.state };
+  const state = { stops: {}, puts: [], made: 100, down: false, stand: {}, tells: true, close: null, alerts: [], next: 700, orders: 0, scale: 1, dhan, trade: trade.state };
   const json = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
   return {
     state,
@@ -5360,9 +5651,33 @@ function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
       await c.route(/\/api\/stops(\/|$)/, (route) => {
         if (status !== 200) return json(route, { error: 'sign in' }, status);
         const [how, key] = [route.request().method(), decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')];
-        if (how === 'PUT') state.stops[key] = { ...route.request().postDataJSON(), on: '2026-12-15', put: state.scale };
+        const body = how === 'PUT' ? route.request().postDataJSON() : null;
+        const [one, sub] = [key, new URL(route.request().url()).pathname.split('/')[4]];
+        const put = (k, v) => (state.stops[k] = { ...v, on: '2026-12-15', put: state.scale, made: (state.made += 1) });
+        if (how !== 'GET') state.puts.push([how, sub ? `${one}/${sub}` : one, body ?? route.request().postDataJSON()]);
+        if (state.down) return json(route, { error: 'the disk is full' }, 500);
+        const set = [];
+        // What one would be, by a server that knows of a dividend or a demerger since the buy.
+        if (how === 'POST' && key === 'preview') {
+          state.puts.pop();
+          (state.previews ??= []).push(Object.keys(route.request().postDataJSON().stops).length);
+          const at = (v) => Math.max(state.stand.avg * (1 - v.trail.first / 100), state.stand.high.price * (1 - v.trail.trail / 100));
+          const would = state.stand.scaled ? Object.fromEntries(Object.entries(route.request().postDataJSON().stops).map(([k, v]) => [k, { ...v, now: at(v), trail: { gone: false, sold: null, ...v.trail, ...state.stand } }])) : {};
+          return json(route, { tells: true, stops: {}, would });
+        }
+        if (how === 'PUT' && !key) {
+          for (const [k, v] of Object.entries(body.stops)) {
+            if (body.onlyNew && state.stops[k]) continue;
+            if (v) (put(k, v), set.push(k));
+            else delete state.stops[k];
+          }
+        } else if (how === 'PUT' && key !== 'held') put(key, body);
+        else if (how === 'POST' && key === 'undo') {
+          for (const [k, m] of Object.entries(route.request().postDataJSON().made)) if (state.stops[k]?.made === m) delete state.stops[k];
+        } else if (how === 'POST' && sub === 'checked') state.stand = {};
         if (how === 'DELETE') delete state.stops[key];
-        return json(route, { stops: Object.fromEntries(Object.entries(state.stops).map(([k, v]) => [k, { ...v, now: +((v.price * state.scale) / v.put).toFixed(2), moved: false }])) });
+        const trail = { gone: false, goneOn: '', checked: '2026-12-14', odd: null, late: null, note: null, waits: false, high: { day: '2026-10-16', price: 1500 }, sold: null };
+        return json(route, { tells: state.tells, set, stops: Object.fromEntries(Object.entries(state.stops).map(([k, v]) => [k, { ...v, now: +((v.price * state.scale) / v.put).toFixed(2), moved: false, close: state.close, ...(v.trail && { trail: { ...trail, ...v.trail, ...state.stand } }) }])) });
       });
       await c.route(/\/api\/alerts(\/\d+)?(\?|$)/, (route) => {
         const how = route.request().method();
@@ -5554,9 +5869,10 @@ async function myPosition(browser) {
   check('my position: hidden while the tab is captured, back after', (await shot2(true)) === 'hidden' && (await shot2(false)) === 'visible');
   const without = await picture('picture-without');
   const back = await lineRows(page, AVG);
-  await turn('Draw my position in pictures');
+  await turn('Draw my lines in pictures');
   const withIt = await picture('picture-with');
-  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] * 3 && withIt[0] > 0.00005, JSON.stringify({ without, withIt }));
+  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] && withIt[0] > 0.00005, JSON.stringify({ without, withIt }));
+  check('my position: its strip is in no picture, asked for or not', await page.locator('.mypos').evaluate((e) => e.hasAttribute('data-noshot')));
   check('my position: still on the chart after the picture', back.rows.length === 1);
 
   // The right-click menu's.
@@ -5689,6 +6005,315 @@ async function applyCharts(browser) {
   check('apply charts: the position on both again', (await strips()) === 2);
   check('apply charts: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
+}
+
+/**
+ * The trailing stop (owner, 2026-12-25: "Build trail & tracking"): 15% under his average first, then 20% under the highest
+ * close; set in the stop's box, by hand-worked closes; under water said; its line on the chart, dragged only after a word;
+ * an old alert gone with the fixed stop; adding; the average followed; Holdings' checks, each a filter; set on all without
+ * one, unticked and undone; signed out, in this browser, with no message and that said. No order (--trail-shot DIR).
+ */
+async function trailingStop(browser) {
+  const dir = args.includes('--trail-shot') ? args[args.indexOf('--trail-shot') + 1] : null;
+  const server = mineServer();
+  const { state } = server;
+  const DAY = 86_400_000;
+  // Daily closes of his stock, by hand: from 1,450 up to 1,810 in November, 1,700 the last.
+  const closes = (peak = 1810, dip = null) => {
+    const rows = [];
+    for (let d = Date.UTC(2026, 7, 3); d <= Date.UTC(2026, 11, 14); d += DAY) {
+      if ([0, 6].includes(new Date(d).getUTCDay())) continue;
+      const day = new Date(d).toISOString().slice(0, 10);
+      const c = day === '2026-11-20' ? peak : dip && day === '2026-12-02' ? dip : day < '2026-11-20' ? 1450 : 1700;
+      rows.push([d, c, c + 8, c - 8, c, 1_000_000]);
+    }
+    return rows;
+  };
+  let bars = closes();
+  const before = async (c) => {
+    await server.before(c);
+    await c.route('**/api/index/candles?**', (route) => {
+      const u = new URL(route.request().url()).searchParams;
+      return u.get('symbol') === 'MACPOWER_NS' && u.get('interval') === '1d' && u.get('limit') === '2000' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(bars) }) : route.fallback();
+    });
+  };
+  const { context, page, errors } = await open(browser, { ...CHART }, async () => null, MP_SESSION, before);
+  const shot = (name, p = page) => (dir ? p.screenshot({ path: `${dir}/trail-${name}.png` }) : null);
+  const STOP = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--warn').trim());
+  const strip = page.locator('.mypos');
+  await strip.waitFor({ timeout: 10_000 });
+  const box = page.locator('.mypos-box');
+  const openStop = async () => {
+    await strip.locator('button', { hasText: /My stop|Set a stop/ }).click();
+    await box.waitFor({ timeout: 4000 });
+  };
+  const text = async (l) => (await l.innerText()).replace(/\s+/g, ' ');
+  const trailing = () => box.locator('[role=radio]', { hasText: 'Trailing' });
+  // A fixed one with an alert first: as it always was, and its alert goes with it.
+  await openStop();
+  check('trailing stop: the box opens on the fixed kind', (await box.locator('[role=radio]', { hasText: 'Fixed' }).getAttribute('aria-checked')) === 'true' && (await box.locator('.mypos-picks').count()) === 1);
+  await box.locator('button', { hasText: /^10%$/ }).click();
+  await box.locator('.set-check input').check();
+  await box.locator('button', { hasText: /^Keep$/ }).click();
+  await page.waitForTimeout(700);
+  check('trailing stop: a fixed one is sent as before, with nothing new in it', !('trail' in state.stops.INE000M01) && state.alerts.length === 1, JSON.stringify(state.stops));
+  await openStop();
+  await trailing().click();
+  await box.locator('b', { hasText: 'for the next close' }).waitFor({ timeout: 6000 });
+  // 1,442 less 15% is 1,225.70; 1,810 less 20% is 1,448: +600 on 100 shares.
+  const said = await text(box);
+  check('trailing stop: 20% under the highest close, worked out before it is kept', /₹1448\.00 for the next close: 20% under the highest close, ₹1810\.00 on 20 Nov 26/.test(said) && /Locks in \+₹600 there \(\+0\.4%\)/.test(said), said);
+  check('trailing stop: 15 and 20 the usual, and what buying more does', (await box.locator('input').nth(0).inputValue()) === '15' && (await box.locator('input').nth(1).inputValue()) === '20' && /If you buy more, or sell a part, the first stop follows your new average/.test(said) && /not an order/.test(said), said);
+  check('trailing stop: not under water, not said so', !/would have sold/.test(said));
+  await shot('box');
+  await box.locator('input').nth(1).fill('35');
+  await page.waitForTimeout(400);
+  check('trailing stop: the percent changed, the first stop is the higher', /₹1225\.70 for the next close: 15% under your average/.test(await text(box)), await text(box));
+  await box.locator('input').nth(1).fill('200');
+  check('trailing stop: nonsense is refused', /Each from 1 to 90 percent/.test(await text(box)) && (await box.locator('button', { hasText: /^Keep$/ }).isDisabled()));
+  await box.locator('input').nth(1).fill('20');
+  await box.locator('b', { hasText: '1448.00' }).waitFor({ timeout: 6000 });
+  await box.locator('button', { hasText: /^Keep$/ }).click();
+  await page.waitForTimeout(900);
+  const kept = state.stops.INE000M01;
+  check('trailing stop: kept with its rule, his average and first buy, the old alert gone', kept.trail.first === 15 && kept.trail.trail === 20 && kept.trail.avg === 1442 && kept.trail.since === '2026-09-22' && kept.price === 1448 && kept.alert === null && state.alerts.length === 0, JSON.stringify([kept, state.alerts]));
+  check('trailing stop: the strip says it trails', /My stop 1448\.00 ?trailing/.test(await text(strip)), await text(strip));
+
+  // Its line, and dragging it.
+  const line = await lineRows(page, STOP);
+  check('trailing stop: one line on the chart', line.rows.length === 1, JSON.stringify(line.rows));
+  await page.mouse.move(line.xs[0] + 24, line.rows[0]);
+  await page.locator('.ct-x-tip').waitFor({ timeout: 5000 }).catch(() => undefined);
+  check('trailing stop: its line’s tip says how it moves', /moves by itself/.test((await page.locator('.ct-x-tip').getAttribute('aria-label').catch(() => '')) ?? ''));
+  await shot('chart');
+  const drag = async (accept) => {
+    let asked = '';
+    page.once('dialog', (d) => ((asked = d.message()), accept ? d.accept() : d.dismiss()));
+    const at = await lineRows(page, STOP);
+    await page.mouse.move(at.xs[0] + 24, at.rows[0]);
+    await page.mouse.down();
+    for (let k = 1; k <= 6; k++) await page.mouse.move(at.xs[0] + 24, at.rows[0] + 6 * k);
+    await page.mouse.up();
+    await page.waitForTimeout(900);
+    return asked;
+  };
+  const asked = await drag(false);
+  check('trailing stop: dragged, it asks, and no leaves it trailing', /Make it a fixed stop at ₹/.test(asked) && state.stops.INE000M01.price === 1448 && !!state.stops.INE000M01.trail, asked);
+  check('trailing stop: and the line goes back', Math.abs((await lineRows(page, STOP)).rows[0] - line.rows[0]) < 4);
+
+  // Adding: 100 more at 1,500 makes 1,471, 15% under which is no matter past the trail.
+  await strip.locator('button', { hasText: 'If I add' }).click();
+  await box.getByLabel('Shares to add').fill('100');
+  await box.getByLabel('At price').fill('2500');
+  check('trailing stop: adding far over moves the first stop past the trail', /At my trail, ₹1675\.35/.test(await text(box)), await text(box));
+  await page.keyboard.press('Escape');
+  check('trailing stop: yes makes it a fixed one there', /fixed stop/.test(await drag(true)) && !state.stops.INE000M01.trail && state.stops.INE000M01.price < 1448, JSON.stringify(state.stops));
+
+  // Under water: 1,447 on 2 December.
+  bars = closes(1810, 1447);
+  await page.reload({ waitUntil: 'load' });
+  await strip.waitFor({ timeout: 10_000 });
+  await openStop();
+  await trailing().click();
+  await box.locator('.mypos-warn').waitFor({ timeout: 6000 });
+  check('trailing stop: under water already is said, with the day and the price', /it would have sold on 2 Dec 26 at ₹1447\.00/.test(await text(box.locator('.mypos-warn'))) && /back over it/.test(await text(box.locator('.mypos-warn'))), await text(box.locator('.mypos-warn')));
+  await shot('under-water');
+  await box.locator('button', { hasText: /^Keep$/ }).click();
+  await page.waitForTimeout(700);
+
+  // More bought, by the tradebook: the server works out his average itself, and no page says a word of it.
+  state.trade.trades = [...MP_TRADES, ['MACPOWER', TM_ISIN, '2026-12-01', '2026-12-01T10:05:00', 'NSE', true, 100, 1700, '4', 'O4']];
+  state.puts.length = 0;
+  await page.reload({ waitUntil: 'load' });
+  await strip.waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(2500);
+  check('trailing stop: the page does not tell the server his average', state.puts.length === 0, JSON.stringify(state.puts));
+  // A page behind: what it shows is not what is kept, and that is said.
+  state.stand = { avg: 288.4 };
+  await openStop();
+  await box.locator('b', { hasText: 'for the next close' }).waitFor({ timeout: 6000 });
+  await box.locator('button', { hasText: /^Keep$/ }).click();
+  await page.waitForTimeout(700);
+  const sent = state.puts.find(([h]) => h === 'PUT')?.[2];
+  check('trailing stop: his average goes with the day whose shares it is of', /^2026-\d\d-\d\d$/.test(sent?.trail?.terms ?? ''), JSON.stringify(sent));
+  check('trailing stop: another average on the server is said', /Your server has your average as ₹288\.40, not the ₹1571\.00/.test(await text(page.locator('.toasts'))), await text(page.locator('.toasts')));
+
+  // Checked up to, and what keeps it from being.
+  const stand = async (x) => {
+    state.stand = x;
+    await page.reload({ waitUntil: 'load' });
+    await strip.waitFor({ timeout: 10_000 });
+    await openStop();
+  };
+  await stand({});
+  check('trailing stop: checked up to a day', /Checked up to 14 Dec 26\./.test(await text(box)), await text(box));
+  await stand({ checked: '2026-12-10', late: 'its prices of 14 Dec 2026 have not come: the last here are of 10 Dec 2026', waits: true });
+  check('trailing stop: a check that stopped is said, and why', /Checked up to 10 Dec 26\. Not since: its prices of 14 Dec 2026 have not come/.test(await text(box)) && /A message about it is waiting/.test(await text(box)), await text(box));
+  await shot('late');
+  // After a large dividend: the server's own average and highest close, and why the level is lower.
+  await stand({ scaled: true, avg: 900, high: { day: '2026-10-16', price: 1000 }, note: 'the level is 18% lower for the dividend of 4 Dec 2026, which you were paid' });
+  await box.locator('b', { hasText: 'for the next close' }).waitFor({ timeout: 6000 });
+  check('trailing stop: a large dividend took the level down, and the box says so', /₹800\.00 for the next close/.test(await text(box)) && /The level is 18% lower for the dividend of 4 Dec 2026/.test(await text(box)) && /A dividend of 5% of the price or more takes it down/.test(await text(box)), await text(box));
+  await shot('dividend');
+  // A new one on the same shares: the box says what the server would keep, before it is kept, and the word after says why.
+  {
+    const was = state.stops;
+    state.stops = {};
+    await page.reload({ waitUntil: 'load' });
+    await strip.waitFor({ timeout: 10_000 });
+    await openStop();
+    await trailing().click();
+    await box.locator('b', { hasText: '₹800.00 for the next close' }).waitFor({ timeout: 6000 }).catch(() => {});
+    check('trailing stop: a new one is shown lowered for a dividend since the buy', /₹800\.00 for the next close/.test(await text(box)) && /The level is 18% lower for the dividend of 4 Dec 2026/.test(await text(box)), await text(box));
+    await shot('dividend-new');
+    await box.locator('button', { hasText: /^Keep$/ }).click();
+    await page.waitForTimeout(700);
+    const said = await text(page.locator('.toasts'));
+    check('trailing stop: kept, and that the average counts as less is said', /Kept at ₹800\.00/.test(said) && /Your average counts as ₹900\.00 here, not ₹1571\.00/.test(said) && Object.keys(state.stops).length === 1, said);
+    state.stops = was;
+  }
+  // On hold for an odd price.
+  await stand({ odd: { day: '2026-12-09', words: 'it closed 48% lower in a day', asks: true } });
+  check('trailing stop: an odd price is asked about, the stop on hold', /Price adjusted or unusual: check this stop\. On 9 Dec 26: it closed 48% lower in a day/.test(await text(box)) && /on hold/.test(await text(strip)) && /you are reminded each week/.test(await text(box)), await text(box));
+  await shot('odd');
+  await box.locator('button', { hasText: 'It was a split' }).click();
+  await page.waitForTimeout(700);
+  check('trailing stop: settled as an adjustment, it is at work again', JSON.stringify(state.puts.at(-1)) === '["POST","INE000M01/checked",{"real":false}]' && !/on hold/.test(await text(strip)), JSON.stringify(state.puts.at(-1)));
+  await stand({ odd: { day: '2026-12-09', words: 'a demerger', asks: false } });
+  check('trailing stop: one the exchange adjusted for is only kept again', (await box.locator('.mypos-odd button').count()) === 1 && /a demerger/.test(await text(box)));
+  // Asleep, with something else bought: shown as that.
+  await stand({ gone: true, goneOn: '2026-12-10' });
+  check('trailing stop: asleep is said, and is not no stop', /My stop: asleep/.test(await text(strip)) && /Asleep since 10 Dec 26: the shares it was for were sold/.test(await text(box)), `${await text(strip)} ${await text(box)}`);
+  await shot('asleep');
+  // Sold out: offered to be cleared.
+  state.trade.trades = [...state.trade.trades, ['MACPOWER', TM_ISIN, '2026-12-10', '2026-12-10T10:05:00', 'NSE', false, 180, 1700, '5', 'O5']];
+  state.dhan = 0;
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(4000);
+  check('trailing stop: nothing held any more, it is offered to be cleared', /You no longer hold this/.test(await text(strip)), await text(strip));
+  check('trailing stop: no order was ever sent', state.orders === 0);
+  check('trailing stop: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+
+  // Holdings: the checks, the filter, and all at once.
+  {
+    const h = mineServer();
+    bars = closes();
+    const p2 = await open(browser, { type: 'holdings', source: 'both', view: 'holdings' }, async () => null, { ...MP_SESSION, 'tradoor:holdings': JSON.stringify([{ instrument: 'RELIANCE', qty: 10, avg: 1_400, isin: 'INE000R01010' }, { instrument: 'SAILIFE', qty: 50, avg: 812.3 }]) }, async (c) => {
+      const s2 = server.state;
+      await h.before(c);
+      h.state.trade.trades = [...MP_TRADES, ['RELIANCE', 'INE000R01010', '2026-10-05', '2026-10-05T10:00:00', 'NSE', true, 10, 1400, '9', 'O9']];
+      await c.route('**/api/tradebook/context', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ left: 0, last: '2026-12-22', stocks: { INE000M01: { market: 'index:MACPOWER_NS', events: [], days: {} }, INE000R01: { market: 'index:RELIANCE_NS', events: [], days: {} } } }) }));
+      await c.route('**/api/index/candles?**', (route) => {
+        const u = new URL(route.request().url()).searchParams;
+        return u.get('interval') === '1d' && u.get('limit') === '2000' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(bars) }) : route.fallback();
+      });
+      void s2;
+    });
+    const p = p2.page;
+    const check3 = (id) => p.locator(`.st-check[data-check="${id}"]`);
+    const count = async (id) => Number(await check3(id).locator('b').innerText());
+    await check3('none').waitFor({ timeout: 10_000 });
+    await p.waitForTimeout(1500);
+    const rows = () => p.locator('.hd-row .name').allInnerTexts();
+    check('trailing stop: Holdings counts the stocks with no stop', (await count('none')) === 3 && (await rows()).length === 3, `${await count('none')} of ${await rows()}`);
+    const tip = await check3('risk').getAttribute('data-tip');
+    check('trailing stop: the account’s size is said, and what it is taken from', /The account is taken as ₹[\d,]+: what these holdings are worth/.test(tip), tip);
+    await p.locator('.st-all').click();
+    await p.locator('.st-list label.st-row').nth(1).waitFor({ timeout: 10_000 });
+    await p.waitForTimeout(600);
+    const list = await text(p.locator('.st-list'));
+    check('trailing stop: all without one, each level shown before anything is saved', /MACPOWER 1442\.00 1810\.00 1448\.00/.test(list) && /RELIANCE 1400\.00 1810\.00 1448\.00/.test(list) && /Not here: SAILIFE/.test(list) && Object.keys(h.state.stops).length === 0, list);
+    check('trailing stop: what all of them would be is asked of the server once', h.state.previews?.join() === '2', `${h.state.previews}`);
+    await shot('holdings-all', p);
+    await p.locator('.st-list label.st-row', { hasText: 'RELIANCE' }).locator('input').uncheck();
+    await p.locator('.st-go .primary').click();
+    await p.locator('.st-done', { hasText: 'set on' }).waitFor({ timeout: 5000 });
+    check('trailing stop: one unticked is left out, one set', Object.keys(h.state.stops).join() === 'INE000M01' && h.state.stops.INE000M01.trail.avg === 1442 && (await count('none')) === 2, JSON.stringify(h.state.stops));
+    check('trailing stop: its row says which stop, and how far', /1448\.00 ?trail/.test(await text(p.locator('.hd-row', { hasText: 'MACPOWER' }))) && /%/.test(await text(p.locator('.hd-row', { hasText: 'MACPOWER' }))), await text(p.locator('.hd-row', { hasText: 'MACPOWER' })));
+    await check3('none').click();
+    await p.waitForTimeout(300);
+    check('trailing stop: a check is a filter', !(await rows()).includes('MACPOWER') && (await rows()).length === 2, (await rows()).join());
+    await p.locator('.st-link', { hasText: 'Show all' }).click();
+    await shot('holdings', p);
+    await p.locator('.st-done .st-link').click();
+    await p.waitForTimeout(600);
+    check('trailing stop: Undo takes them off', Object.keys(h.state.stops).length === 0 && (await count('none')) === 3 && (await p.locator('.st-done').count()) === 0, JSON.stringify(h.state.stops));
+    // One of them set in another tab since the list was made: it stands. Undone, one changed since stands too.
+    await p.locator('.st-all').click();
+    await p.locator('.st-list label.st-row').nth(1).waitFor({ timeout: 10_000 });
+    await p.waitForTimeout(600);
+    h.state.stops.INE000R01 = { price: 1200, on: '2026-12-15', how: 'price', symbol: 'RELIANCE', isin: 'INE000R01010', alert: 5, put: 1, made: 3 };
+    await p.locator('.st-go .primary').click();
+    await p.locator('.st-done', { hasText: 'set on' }).waitFor({ timeout: 5000 });
+    check('trailing stop: one set meanwhile in another tab stands', h.state.stops.INE000R01.price === 1200 && !!h.state.stops.INE000M01.trail && /1 had one by now, and kept it/.test(await text(p.locator('.st-done', { hasText: 'set on' }))), await text(p.locator('.st-done', { hasText: 'set on' })));
+    h.state.stops.INE000M01 = { price: 1300, on: '2026-12-15', how: 'price', symbol: 'MACPOWER', isin: TM_ISIN, alert: 9, put: 1, made: 999 };
+    await p.locator('.st-done .st-link').click();
+    await p.waitForTimeout(600);
+    check('trailing stop: Undo leaves what was changed since', h.state.stops.INE000M01.price === 1300 && h.state.stops.INE000R01.price === 1200, JSON.stringify(h.state.stops));
+    // Not working: asleep is told from none, and what is late is said.
+    h.state.stops = { INE000M01: { price: 1448, how: 'trail', symbol: 'MACPOWER', isin: TM_ISIN, alert: null, put: 1, made: 5, trail: { first: 15, trail: 20, avg: 1442, since: '2026-09-22', gone: true, goneOn: '2026-12-10' } }, INE000R01: { price: 1448, how: 'trail', symbol: 'RELIANCE', isin: 'INE000R01010', alert: null, put: 1, made: 6, trail: { first: 15, trail: 20, avg: 1400, since: '2026-10-05', checked: '2026-12-09', late: 'its prices of 14 Dec 2026 have not come: the last here are of 9 Dec 2026' } } };
+    await p.reload({ waitUntil: 'load' });
+    await check3('look').waitFor({ timeout: 10_000 });
+    await p.waitForTimeout(1500);
+    check('trailing stop: Holdings tells what is not working, and up to when it was checked', (await count('look')) === 2 && (await count('none')) === 1 && /asleep/.test(await text(p.locator('.hd-row', { hasText: 'MACPOWER' }))) && /late/.test(await text(p.locator('.hd-row', { hasText: 'RELIANCE' }))) && /checked up to 9 Dec 26\. RELIANCE: its prices of 14 Dec 2026 have not come/.test(await text(p.locator('.st-late'))), `${await count('look')} ${await count('none')} ${await text(p.locator('.st'))}`);
+    await shot('holdings-look', p);
+    // The stops not to be read: nothing is said to have none, and nothing can be set on all.
+    h.state.down = true;
+    await p.reload({ waitUntil: 'load' });
+    await p.locator('.st p', { hasText: 'could not be read' }).waitFor({ timeout: 10_000 });
+    check('trailing stop: with the stops not read, no counts and no "all"', !(await check3('none').isVisible()) && (await p.locator('.st-all').count()) === 0);
+    h.state.down = false;
+    await p.locator('.st .st-link', { hasText: 'Try again' }).click();
+    await check3('none').waitFor({ timeout: 6000 });
+    h.state.stops = {};
+    // Under its stop at the last close, and past the percent.
+    h.state.close = { day: '2026-12-14', price: 1700, under: true };
+    h.state.stops.INE000M01 = { price: 100, on: '2026-12-01', how: 'price', symbol: 'MACPOWER', isin: TM_ISIN, alert: null, put: 1 };
+    await p.reload({ waitUntil: 'load' });
+    await check3('none').waitFor({ timeout: 10_000 });
+    await p.waitForTimeout(1500);
+    check('trailing stop: closed under its stop, and too much at risk', (await count('under')) === 1 && (await count('risk')) === 1, `${await count('under')} ${await count('risk')}`);
+    await p.locator('.st-n input').fill('100');
+    await p.keyboard.press('Tab');
+    check('trailing stop: his own percent', (await count('risk')) === 0 && (await p.evaluate(() => localStorage.getItem('tradoor:stop-risk-pct'))) === '100');
+    check('trailing stop: Holdings, no order and no page errors', h.state.orders === 0 && p2.errors.length === 0, p2.errors.join(' | '));
+    await p2.context.close();
+  }
+
+  // Signed out: in this browser, by its own sums; no message, and that said.
+  {
+    const out = mineServer({ status: 401, dhan: 0 });
+    bars = closes();
+    const o = await open(browser, { ...CHART }, async () => null, { 'tradoor:tradebook': JSON.stringify({ v: 1, trades: MP_TRADES }) }, async (c) => {
+      await out.before(c);
+      await c.route('**/api/index/candles?**', (route) => (new URL(route.request().url()).searchParams.get('limit') === '2000' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(bars) }) : route.fallback()));
+    });
+    const p = o.page;
+    if (!(await p.locator('.mypos').count())) {
+      await p.locator('.chartcol .cs-gear').click();
+      await p.locator('.cs-dialog .set-nav button', { hasText: 'My trades' }).click();
+      const csv = tmCsv(MP_TRADES.map((t) => [t[0], t[1], t[2], t[3].slice(11), t[5] ? 'buy' : 'sell', t[6], t[7], t[8], t[9].slice(1)]));
+      await p.locator('.trs input[type=file]').setInputFiles([{ name: 'a.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) }]);
+      await p.waitForSelector('.trs-files li', { timeout: 6000 });
+      await p.locator('.cs-dialog > header .x').click();
+    }
+    await p.locator('.mypos').waitFor({ timeout: 8000 });
+    await p.locator('.mypos button', { hasText: 'Set a stop' }).click();
+    await p.locator('.mypos-box [role=radio]', { hasText: 'Trailing' }).click();
+    await p.locator('.mypos-box b', { hasText: 'for the next close' }).waitFor({ timeout: 6000 });
+    check('trailing stop: signed out, it says nobody looks', /Kept in this browser only: nobody looks at the close for you, and there is no message/.test(await text(p.locator('.mypos-box'))));
+    await p.locator('.mypos-box button', { hasText: /^Keep$/ }).click();
+    await p.waitForTimeout(600);
+    // A higher close since: 2,000 less 20%.
+    bars = closes(2000);
+    await p.reload({ waitUntil: 'load' });
+    await p.locator('.mypos').waitFor({ timeout: 8000 });
+    await p.waitForTimeout(1500);
+    check('trailing stop: kept there, and up with a higher close', /My stop 1600\.00 ?trailing/.test(await text(p.locator('.mypos'))), await text(p.locator('.mypos')));
+    check('trailing stop: no page errors signed out', o.errors.length === 0, o.errors.join(' | '));
+    await o.context.close();
+  }
 }
 
 /**
@@ -6010,13 +6635,16 @@ async function frames(browser) {
     const [p, q] = [await pixels(a), await pixels(b)];
     const x0 = Math.round((q.w - p.w) / 2);
     // Where the card is: down the middle, the row whose strip is the chart's own.
-    const strip = p.g.getImageData(400, 600, 2600, 1).data;
-    for (let y = 600; y < q.h; y++) {
-      const got = q.g.getImageData(x0 + 400, y, 2600, 1).data;
+    // Several rows, blank ones among them match anywhere: the whole is compared only where all do.
+    const rows = [600, 900, 1100, 1300, 1500].map((y) => [y, p.g.getImageData(400, y, 2600, 1).data]);
+    const same = ([y, strip], y0) => {
+      const got = q.g.getImageData(x0 + 400, y0 + y, 2600, 1).data;
       let bad = 0;
       for (let i = 0; i < got.length && bad < 8; i++) if (Math.abs(got[i] - strip[i]) > 1) bad++;
-      if (bad >= 8) continue;
-      const y0 = y - 600;
+      return bad < 8;
+    };
+    for (let y0 = 0; y0 + 1500 < q.h; y0++) {
+      if (!rows.every((row) => same(row, y0))) continue;
       const [m, n] = [p.g.getImageData(80, 200, p.w - 480, p.h - 260).data, q.g.getImageData(x0 + 80, y0 + 200, p.w - 480, p.h - 260).data];
       let off = 0;
       for (let i = 0; i < m.length; i += 4) if (Math.abs(m[i] - n[i]) + Math.abs(m[i + 1] - n[i + 1]) + Math.abs(m[i + 2] - n[i + 2]) > 3) off++;
@@ -6561,7 +7189,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['breadth charts', breadthCharts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

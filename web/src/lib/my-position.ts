@@ -101,14 +101,15 @@ export interface Added {
   /** At the stop with the new size, where there is one. */
   stop: StopFacts | null;
 }
-/** The position with more bought at `price`: a number of shares, or as many whole ones as `rupees` buys. Null for none. */
-export function ifAdded(p: MyPosition, by: { shares: number } | { rupees: number }, price: number, stop: number | null): Added | null {
+/** The position with more bought at `price`: a number of shares, or as many whole ones as `rupees` buys. Null for none. `stop`: a price, or where a trailing one goes with the new average. */
+export function ifAdded(p: MyPosition, by: { shares: number } | { rupees: number }, price: number, stop: number | null | ((avg: number, qty: number) => number)): Added | null {
   if (!(price > 0)) return null;
   const shares = Math.floor('shares' in by ? by.shares : by.rupees / price + 1e-9);
   if (!(shares > 0) || !Number.isFinite(shares)) return null;
   const [qty, cost] = [p.qty + shares, p.cost + shares * price];
   const after = { qty, cost, avg: cost / qty };
-  return { shares, spent: shares * price, ...after, stop: stop === null ? null : stopFacts(after, stop, price) };
+  const at = typeof stop === 'function' ? stop(after.avg, qty) : stop;
+  return { shares, spent: shares * price, ...after, stop: at === null ? null : stopFacts(after, at, price) };
 }
 
 // ---------------------------------------------------------------- words
@@ -126,9 +127,10 @@ export function averageLabel(p: MyPosition, last: number | null, hide: boolean):
   return ['Avg', ...(hide ? [] : [`₹${inr.format(p.cost)}`]), ...(g ? [pc(g.pct)] : [])].join(' · ');
 }
 
-export function stopLabel(p: MyPosition, stop: number, last: number | null, hide: boolean): string {
+export function stopLabel(p: MyPosition, stop: number, last: number | null, hide: boolean, trails?: 'trail' | 'hold'): string {
+  if (trails === 'hold') return 'Trail · on hold: check it';
   const f = stopFacts(p, stop, last);
-  return ['Stop', ...(hide ? [] : [rs(f.rs)]), pc(f.fromAvg), ...(f.hit ? ['price is under it'] : [])].join(' · ');
+  return [trails ? 'Trail' : 'Stop', ...(hide ? [] : [rs(f.rs)]), pc(f.fromAvg), ...(f.hit ? ['price is under it'] : [])].join(' · ');
 }
 
 // ---------------------------------------------------------------- on the chart
@@ -140,6 +142,9 @@ export interface Inks {
   /** Behind the words, so candles do not run through them; none where the page's colour is no plain one. */
   back: string;
 }
+
+/** What the trailing stop's line says when pointed at. */
+const TRAIL_TIP = 'Your trailing stop for the next close: it moves by itself, up with the highest close. Checked once a day on the close. Dragging it asks first whether to make it a fixed stop there. A plan, never an order.';
 
 /** A level stands at no time; the engine asks for one all the same, and one that stays the same. */
 const ANY_TIME = Date.UTC(2026, 0, 1);
@@ -155,12 +160,12 @@ const line = (price: number, label: string | null, color: string, dash: 'solid' 
  * picked and dragged to set a first stop; the stop, dragged to move it;
  * the buys behind them. Their colours are none of a paper order's or position's (trade/paper-lines).
  */
-export function mineShapes(p: MyPosition | null, stop: number | null, last: number | null, look: Look, inks: Inks): Shape[] {
+export function mineShapes(p: MyPosition | null, stop: number | null, last: number | null, look: Look, inks: Inks, trails?: 'trail' | 'hold'): Shape[] {
   if (!p || !mineOn(look, MINE.on)) return [];
   const hide = mineOn(look, MINE.hide);
   const out: Shape[] = [];
   if (mineOn(look, MINE.buys)) for (const l of p.lots) out.push(line(l.price, `Bought ${hide ? '' : `${shareCount(l.qty)} · `}${dayWords(l.date)}`, inks.buy, 'dotted', 1, inks.back));
   if (mineOn(look, MINE.avg)) out.push(line(p.avg, averageLabel(p, last, hide), inks.avg, 'solid', 1.5, inks.back, { live: 'mine', mine: 'avg' }));
-  if (stop !== null && mineOn(look, MINE.stop)) out.push(line(stop, stopLabel(p, stop, last, hide), inks.stop, 'dashed', 1.5, inks.back, { live: 'mine', mine: 'stop', grab: '1' }));
+  if (stop !== null && mineOn(look, MINE.stop)) out.push(line(stop, stopLabel(p, stop, last, hide, trails), inks.stop, 'dashed', 1.5, inks.back, { live: 'mine', mine: 'stop', grab: '1', ...(trails && { tip: TRAIL_TIP }) }));
   return out;
 }

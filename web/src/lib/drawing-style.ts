@@ -107,7 +107,7 @@ export function factoryStyle(kind: string): Style {
     case 'cross':
       return { color: '#2962ff', width: 1.5 };
     case 'text':
-      return { textColor: '#2962ff', textSize: 14 };
+      return { textColor: '#2962ff', textSize: 14, textFont: 'jost' };
     case 'callout':
       return { color: '#2962ff', textSize: 13 };
     case 'marker':
@@ -137,7 +137,7 @@ export function templates(): Record<string, Style> {
  *  drawing to the next of its kind, and make a saved style. Extending a line,
  *  its arrows, a position's size and the like stay with the drawing. */
 export const LOOK_KEYS = [
-  'color', 'width', 'dash', 'fill', 'fillOn', 'textColor', 'textSize', 'textBg', 'levels', 'levelLabels', 'trendOn', 'trendWidth', 'trendDash', 'showPrices', 'showLevels', 'levelsAs', 'labelH', 'labelV', 'textOn', 'textH', 'textV', 'bold', 'italic', 'wrap', 'wrapW', 'smooth', 'logLevels', 'profitFill', 'stopFill', 'profitLine', 'stopLine',
+  'color', 'width', 'dash', 'fill', 'fillOn', 'textColor', 'textSize', 'textFont', 'textBg', 'levels', 'levelLabels', 'trendOn', 'trendWidth', 'trendDash', 'showPrices', 'showLevels', 'levelsAs', 'labelH', 'labelV', 'textOn', 'textH', 'textV', 'bold', 'italic', 'wrap', 'wrapW', 'smooth', 'logLevels', 'profitFill', 'stopFill', 'profitLine', 'stopLine',
   // An anchored VWAP's and a volume profile's settings: the next one is drawn as the last was set.
   'source', 'bandMode', 'bands', 'rowsBy', 'rows', 'volume', 'valueArea', 'profileOn', 'values', 'valuesColor', 'profileWidth', 'placement',
   'upColor', 'downColor', 'vaUpColor', 'vaDownColor', 'poc', 'vah', 'val', 'devPoc', 'devVa', 'boxColor', 'scaleLabels',

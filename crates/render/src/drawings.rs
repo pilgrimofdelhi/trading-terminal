@@ -10,7 +10,7 @@ use crate::color::Color;
 use crate::glyphs;
 use crate::freehand;
 use crate::geometry::{distance_to_drawing, distance_to_segment};
-use crate::paint::{Align, Baseline, Frame, Rect, BOLD, ITALIC};
+use crate::paint::{Align, Baseline, Frame, Rect, BOLD, FONT_SHIFT, ITALIC, WORD_FONTS};
 use crate::scale::PriceScale;
 use crate::theme::Theme;
 
@@ -618,6 +618,8 @@ pub struct DrawingStyle {
     pub text_h: Option<u8>,
     pub bold: bool,
     pub italic: bool,
+    /// The font its words are in, 1 + its place in [`WORD_FONTS`]; 0, the chart's.
+    pub font: u8,
     /// Its text broken into lines to fit, as TradingView's "Text wrap": a box's
     /// at its inside width, any other's at `wrap_w` (px, [`WRAP_PX`] unset).
     pub wrap: bool,
@@ -730,6 +732,7 @@ impl DrawingStyle {
             "textV" => (self.fib.text_v, self.text_v) = (place(value), Some(place(value))),
             "bold" => self.bold = flag(),
             "italic" => self.italic = flag(),
+            "textFont" => self.font = WORD_FONTS.iter().position(|f| *f == value).map_or(0, |i| i as u8 + 1),
             "wrap" => self.wrap = flag(),
             "smooth" => self.smooth = Some(flag()),
             "wrapW" => self.wrap_w = size().map(|w| w.within(20.0, 2000.0)),
@@ -801,6 +804,11 @@ impl DrawingStyle {
     /// How wide and how large its words are, as `other`'s.
     pub fn sized_as(&mut self, other: &Self) {
         (self.wrap, self.wrap_w, self.text_size) = (other.wrap, other.wrap_w, other.text_size);
+    }
+
+    /// The face its words are written and measured in.
+    fn face(&self) -> u8 {
+        u8::from(self.bold) * BOLD | u8::from(self.italic) * ITALIC | self.font << FONT_SHIFT
     }
 
     /// The width its text wraps at, when it wraps and is not in a box.
@@ -1459,11 +1467,12 @@ fn breaks_after(prev: Option<char>, c: char, next: char) -> bool {
 /// it ([`words_px`]): broken at spaces and after hyphens, a word longer
 /// than the width broken inside it, the lines already written kept. Spaces
 /// stay as typed, but for those a line is broken at.
-pub fn wrap_lines(text: &str, max_px: f32, size: f32, bold: bool) -> Vec<String> {
+pub fn wrap_lines(text: &str, max_px: f32, size: f32, face: impl Into<u8>) -> Vec<String> {
+    let face = face.into();
     // A hair over, so a width of a whole number of glyphs holds them all.
-    let share = glyph_px(size, bold);
-    let fits = |line: &str, more: &str| match glyphs::px(more, size, bold) {
-        Some(w) => glyphs::px(line, size, bold).unwrap_or(0.0) + w <= max_px + 1e-3,
+    let share = glyph_px(size, face & BOLD != 0);
+    let fits = |line: &str, more: &str| match glyphs::px(more, size, face) {
+        Some(w) => glyphs::px(line, size, face).unwrap_or(0.0) + w <= max_px + 1e-3,
         None => line.chars().count() + more.chars().count() <= ((max_px / share + 1e-3).floor() as usize).max(1),
     };
     let blank = |c: &char| matches!(c, ' ' | '\t' | '\r');
@@ -1851,7 +1860,7 @@ fn marker_outline(a: (f32, f32), b: (f32, f32)) -> [(f32, f32); 6] {
 /// broad part of its body where they fit there, else over it. An alignment chosen puts them there instead.
 fn marker_text(a: (f32, f32), b: (f32, f32), lines: &[String], size: f32, style: &DrawingStyle, plot: Rect) -> Option<(TextPlace, bool)> {
     let len = (b.0 - a.0).hypot(b.1 - a.1);
-    let w = lines.iter().map(|l| words_px(l, size, style.bold)).fold(0.0, f32::max);
+    let w = lines.iter().map(|l| words_px(l, size, style.face())).fold(0.0, f32::max);
     let high = lines.len() as f32 * (size + LINE_GAP);
     let chosen = style.text_v.is_some() || style.text_h.is_some();
     // From where the body is as thick as the words are high, to where the head narrows to that.
@@ -1967,7 +1976,7 @@ pub fn note_words(d: &Placed<'_>, theme: &Theme) -> Option<NoteWords> {
     let size = style.text_size.unwrap_or(usual);
     let text = d.shape.label.as_deref().unwrap_or_default();
     let lines = match style.wrap_px() {
-        Some(w) => wrap_lines(text, w, size, style.bold),
+        Some(w) => wrap_lines(text, w, size, style.face()),
         None => text.split('\n').map(String::from).collect(),
     };
     // One that sits on its anchor grows up from it.
@@ -1983,7 +1992,7 @@ fn write_note(frame: &mut Frame, d: &Placed<'_>, theme: &Theme, color: Color, bg
     if text.is_empty() && (d.shape.kind == DrawingKind::Text || d.shape.label.is_none() && d.shape.kind == DrawingKind::Callout) {
         return;
     }
-    let face = if style.bold { BOLD } else { 0 } | if style.italic { ITALIC } else { 0 };
+    let face = style.face();
     for (i, line) in words.lines.iter().enumerate() {
         frame.text(words.x, words.y + i as f32 * (words.size + LINE_GAP), line.as_str(), color, words.align, words.baseline, words.size, bg, Some(d.plot));
         frame.restyle_last((1.0, 0.0), face);
@@ -2004,13 +2013,13 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
     let fill = if style.fill_on.unwrap_or(true) { Some(style.fill.unwrap_or(base.with_alpha(26))) } else { None };
     let prices: Vec<f64> = d.shape.points.iter().map(|p| p.price).collect();
     let fp = |v: f64| if d.billions { format_billions(v, 0.0) } else { format_price(v, Some(d.precision)) };
-    let face = if style.bold { BOLD } else { 0 } | if style.italic { ITALIC } else { 0 };
+    let face = style.face();
     // Wrapped, its text in lines no wider than a line's width or a box's inside;
     // unwrapped, one line as it always was.
     let line_w = style.wrap_px();
     let inner = |l: f32, r: f32| style.wrap.then(|| (r.min(plot.right()) - l.max(plot.x) - 8.0).max(1.0));
     let wrapped = |text: &str, w: Option<f32>, size: f32| match w {
-        Some(w) => wrap_lines(text, w, size, style.bold),
+        Some(w) => wrap_lines(text, w, size, style.face()),
         None => vec![text.to_string()],
     };
     let label = |frame: &mut Frame, x: f32, y: f32, text: String, align: Align, baseline: Baseline| {
@@ -2354,7 +2363,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                 frame.pen(see_through, |frame| frame.stroke(&[tail, n1, h1, tip, h2, n2, tail], (len * 0.012).clamp(1.0, 5.0), color));
                 if let Some(text) = d.shape.label.as_deref().filter(|t| !t.trim().is_empty()) {
                     let lines = match line_w {
-                        Some(w) => wrap_lines(text, w, font, style.bold),
+                        Some(w) => wrap_lines(text, w, font, style.face()),
                         None => text.split('\n').map(String::from).collect(),
                     };
                     let at = marker_text(a, b, &lines, font, style, plot);
@@ -2716,8 +2725,9 @@ fn run_to(entry: f64, end: f64, qty: f64, legs: &[(u8, f64, f64)], dir: f64) -> 
 
 /// How wide `text` is drawn at `size`: its glyphs in a font that was measured,
 /// [`glyph_px`] a character in the usual monospace.
-pub fn words_px(text: &str, size: f32, bold: bool) -> f32 {
-    glyphs::px(text, size, bold).unwrap_or_else(|| text.chars().count() as f32 * glyph_px(size, bold))
+pub fn words_px(text: &str, size: f32, face: impl Into<u8>) -> f32 {
+    let face = face.into();
+    glyphs::px(text, size, face).unwrap_or_else(|| text.chars().count() as f32 * glyph_px(size, face & BOLD != 0))
 }
 
 /// A monospace glyph's width for its size: the usual font is a monospace
@@ -2741,14 +2751,14 @@ fn note_box(d: &Placed<'_>, full: bool) -> Option<((f32, f32, f32, f32), f32)> {
     // Wrapped as `paint` wraps them, or as written.
     let lines = |size: f32| -> Vec<String> {
         match style.wrap_px() {
-            Some(w) => wrap_lines(text, w, size, style.bold),
+            Some(w) => wrap_lines(text, w, size, style.face()),
             None => text.split('\n').map(String::from).collect(),
         }
     };
     let least = style.wrap_px().filter(|_| full).unwrap_or(0.0);
     let block = |size: f32| {
         let l = lines(size);
-        (l.len() as f32, l.iter().map(|l| words_px(l, size, style.bold)).fold(least, f32::max))
+        (l.len() as f32, l.iter().map(|l| words_px(l, size, style.face())).fold(least, f32::max))
     };
     match d.shape.kind {
         DrawingKind::Text => {
@@ -3259,6 +3269,16 @@ mod tests {
         assert!(near(glyph_px(10.0, false), 6.0) && near(glyph_px(10.0, true), 6.4));
         // A width a whole number of glyphs holds them all, rounding aside.
         assert_eq!(wrap_lines("abcde fghi", 64.0, 10.0, true), ["abcde fghi"]);
+    }
+
+    #[test]
+    fn words_have_a_font_of_their_own() {
+        let of = |pairs: &[(&str, &str)]| DrawingStyle::from_pairs(pairs.iter().copied());
+        assert_eq!((of(&[("textFont", "jost")]).face(), of(&[("textFont", "caveat"), ("bold", "1")]).face()), (1 << FONT_SHIFT, 5 << FONT_SHIFT | BOLD));
+        assert_eq!((of(&[("textFont", "")]).face(), of(&[("textFont", "comic")]).face(), of(&[]).face()), (0, 0, 0));
+        // Narrower letters than the chart's monospace: more of them to a line.
+        assert_eq!(wrap_lines("abcde fghi", 55.0, 10.0, 0), ["abcde", "fghi"]);
+        assert_eq!(wrap_lines("abcde fghi", 55.0, 10.0, 1 << FONT_SHIFT), ["abcde fghi"]);
     }
 
     #[test]

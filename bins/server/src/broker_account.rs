@@ -104,6 +104,9 @@ pub struct Saved {
     pub holdings: Vec<Holding>,
     pub orders: Vec<BookOrder>,
     pub trades: Vec<Trade>,
+    /// When the holdings were last answered for, none held being an answer (epoch ms).
+    #[serde(default)]
+    pub holdings_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -264,6 +267,12 @@ impl AccountSync {
         Some(sync)
     }
 
+    /// The holdings as the broker last answered, and when; none where it never has.
+    pub fn holdings(&self) -> Option<(Vec<Holding>, i64)> {
+        let st = lock(&self.state);
+        Some((st.saved.holdings.clone(), st.saved.holdings_at?))
+    }
+
     /// The groups due at `now`, or none while paused.
     fn due(&self, st: &SyncState, now: i64, token: TokenInfo) -> Vec<Group> {
         if st.unsupported || now < st.not_before || !token.valid || st.refused == Some(token) {
@@ -301,7 +310,10 @@ impl AccountSync {
             let r = match g {
                 Group::Fast => self.read_fast(now).await,
                 Group::Funds => self.account.funds().await.map(|f| lock(&self.state).saved.funds = Some(f)),
-                Group::Holdings => self.account.holdings().await.map(|h| lock(&self.state).saved.holdings = h),
+                Group::Holdings => self.account.holdings().await.map(|h| {
+                    let mut st = lock(&self.state);
+                    (st.saved.holdings, st.saved.holdings_at) = (h, Some(now));
+                }),
             };
             match r {
                 Ok(()) => {
@@ -827,7 +839,7 @@ mod tests {
             id: "1".into(), market: None, symbol: "X".into(), exchange: "NSE".into(), side: Side::Sell, qty: 5, filled_qty: 0, remaining_qty: 5, price: 1.0, trigger_price: 2.0, avg_price: 0.0,
             kind: Some(OrderKind::SlM), product: Product::Mtf, validity: "DAY".into(), status: "rejected".into(), time_ms: Some(3), updated_ms: Some(4), error: Some("no".into()), tag: None,
         }];
-        let saved = Saved { as_of: Some(1), funds: Some(a.funds), positions: a.positions, holdings: a.holdings, orders: a.orders, trades: a.trades };
+        let saved = Saved { as_of: Some(1), funds: Some(a.funds), positions: a.positions, holdings: a.holdings, orders: a.orders, trades: a.trades, holdings_at: None };
         let v = view("dhan", &saved, &|_| None, false, None);
         let keys = |v: &Value| { let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect(); k.sort(); k };
         let sorted = |s: &[&str]| { let mut k: Vec<String> = s.iter().map(|x| x.to_string()).collect(); k.sort(); k };

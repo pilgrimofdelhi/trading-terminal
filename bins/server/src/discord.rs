@@ -162,6 +162,27 @@ impl Discord {
         told
     }
 
+    /// The same, sent now: whether Discord took it for any of them.
+    pub async fn deliver_to_owner(&self, owner: &str, text: &str) -> bool {
+        let users = match self.users(owner).await {
+            Ok(users) => users,
+            Err(e) => {
+                tracing::warn!(error = %e.1, "reading the discord users to notify");
+                return false;
+            }
+        };
+        let mut took = false;
+        for user in users.into_iter().filter(|u| !u.muted) {
+            let sent = self.send_now(user.dm_channel, text).await;
+            if let Err(e) = &sent {
+                tracing::warn!(user = user.user_id, error = %e, "sending a discord message");
+            }
+            crate::notify::count(&self.pool, "discord", if sent.is_ok() { Outcome::Sent } else { Outcome::Failed }).await;
+            took |= sent.is_ok();
+        }
+        took
+    }
+
     /// One message, now rather than queued, for the answer it gets.
     async fn send_now(&self, channel: i64, text: &str) -> Result<Value, Refused> {
         let body = json!({ "content": clip(text), "flags": SUPPRESS_EMBEDS, "allowed_mentions": { "parse": [] } });

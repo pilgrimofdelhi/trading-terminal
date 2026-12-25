@@ -277,10 +277,18 @@ impl ChartEngine {
         if ok && (family.is_some() || key == "fontPx" || key == "fontBold") {
             self.text.bold = self.chart.theme().font_bold;
             text::set_family(family, self.text.bold);
+            text::set_words(None, self.text.bold);
             let width = self.text.char_width(self.chart.theme().font_px);
             self.chart.set_char_width(width);
         }
         ok
+    }
+
+    /// A font words can be in, by its id, as CSS families: given before one is first drawn, and again to every
+    /// chart once its file has come, to be measured and drawn anew.
+    pub fn set_word_font(&mut self, id: &str, stack: &str) {
+        text::set_words(Some((id, stack)), self.text.bold);
+        self.chart.touch();
     }
 
     /// Another market's candles are on the way: hold what is drawn, dimmed.

@@ -75,6 +75,10 @@ pub struct TextCmd {
 
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
+/// Over them, the font it is in: none is the chart's own, else 1 + its place in [`WORD_FONTS`].
+pub const FONT_SHIFT: u8 = 2;
+/// The fonts words can be in, as the page names them (web lib/word-fonts).
+pub const WORD_FONTS: [&str; 5] = ["jost", "inter", "oswald", "architects", "caveat"];
 
 /// A badge the platform draws for us — the venue's own mark, whose artwork the
 /// engine never holds. Only where, how big, and how strongly it shows.

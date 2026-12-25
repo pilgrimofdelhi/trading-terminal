@@ -5,10 +5,14 @@
  * `fit` carries them to an area of another size.
  */
 import { HEX, readRuns, type Run } from '../lib/text-runs.ts';
+import { FIRST_FONT, WORD_FONTS } from '../lib/word-fonts.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
 
 export type Kind = 'pen' | 'hl' | 'line' | 'arrow' | 'rect' | 'round' | 'ellipse' | 'spot' | 'text';
 export type Fill = 'none' | 'tint' | 'solid';
+/** How a text's lines stand in its box; justified, a line that was wrapped is spread to both sides. */
+export const ALIGNS = ['left', 'center', 'right', 'justify'] as const;
+export type Align = (typeof ALIGNS)[number];
 
 export interface Mark {
   id: number;
@@ -28,6 +32,10 @@ export interface Mark {
   size?: number;
   wrap?: number;
   bg?: boolean;
+  /** Left where there is none. */
+  align?: Align;
+  /** Its font (lib/word-fonts); the page's where there is none. */
+  font?: string;
   /** Words in colours of their own, in order and apart; the rest is in the text's. */
   runs?: Run[];
 }
@@ -57,13 +65,17 @@ export const LEADING = 1.3;
 export const LABEL_PAD = 0.32;
 export const TEXT_SIZES = { min: 9, max: 200 };
 
-/** How wide a line of text is, at a size: the page's own measure (a canvas's), a guess until it is given. */
-export type Measure = (line: string, size: number) => number;
+/** How wide a line of text is, at a size and in a font: the page's own measure (a canvas's), a guess until it is given. */
+export type Measure = (line: string, size: number, font?: string) => number;
+/** The measure of a mark's own font. */
+export const inFont = (m: Mark, measure: Measure): Measure => (m.font ? (line, size) => measure(line, size, m.font) : measure);
 
 /** A line as drawn, and where in the text it begins. */
 export interface Row {
   from: number;
   text: string;
+  /** Wrapped: the words go on in the next. */
+  on?: boolean;
 }
 
 /** The lines a text is drawn in: where it was broken, and at `wrap` px between words (a word longer than that, within it). */
@@ -80,7 +92,7 @@ export function rowsOf(text: string, size: number, wrap: number, measure: Measur
     let line = '';
     for (const word of para.split(/(?<=\s)/)) {
       if (line && measure((line + word).trimEnd(), size) > wrap) {
-        out.push({ from, text: line.trimEnd() });
+        out.push({ from, text: line.trimEnd(), on: true });
         from += line.length;
         line = '';
       }
@@ -90,7 +102,7 @@ export function rowsOf(text: string, size: number, wrap: number, measure: Measur
         let n = chars.length - 1;
         while (n > 1 && measure(chars.slice(0, n).join(''), size) > wrap) n -= 1;
         const head = chars.slice(0, n).join('');
-        out.push({ from, text: head });
+        out.push({ from, text: head, on: true });
         from += head.length;
         line = chars.slice(n).join('');
       }
@@ -102,6 +114,14 @@ export function rowsOf(text: string, size: number, wrap: number, measure: Measur
 }
 
 export const linesOf = (text: string, size: number, wrap: number, measure: Measure): string[] => rowsOf(text, size, wrap, measure).map((r) => r.text);
+
+/** Where a row of a text `w` wide begins, or is centred or ends, and the room added at each of its spaces. */
+export function rowAt(r: Row, align: Align | undefined, w: number, size: number, measure: Measure): { x: number; anchor: 'start' | 'middle' | 'end'; space: number } {
+  if (align === 'center') return { x: w / 2, anchor: 'middle', space: 0 };
+  if (align === 'right') return { x: w, anchor: 'end', space: 0 };
+  const gaps = align === 'justify' && r.on ? r.text.trimStart().split(' ').length - 1 : 0;
+  return { x: 0, anchor: 'start', space: gaps ? Math.max(0, w - measure(r.text, size)) / gaps : 0 };
+}
 
 function around(pts: readonly Pt[]): Box {
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -118,8 +138,9 @@ function around(pts: readonly Pt[]): Box {
 export function boundsOf(m: Mark, measure: Measure): Box {
   if (m.kind !== 'text') return around(m.pts);
   const size = m.size ?? 20;
-  const lines = linesOf(m.text ?? '', size, m.wrap ?? 0, measure);
-  const w = m.wrap || Math.max(size * 0.5, ...lines.map((l) => measure(l, size)));
+  const wide = inFont(m, measure);
+  const lines = linesOf(m.text ?? '', size, m.wrap ?? 0, wide);
+  const w = m.wrap || Math.max(size * 0.5, ...lines.map((l) => wide(l, size)));
   return { x: m.pts[0]![0], y: m.pts[0]![1], w, h: lines.length * size * LEADING };
 }
 
@@ -406,7 +427,10 @@ function readMark(v: unknown, id: number): Mark | null {
   if (typeof m.text !== 'string' || !m.text.trim()) return null;
   const text = m.text.slice(0, 5000);
   const runs = readRuns(m.runs, text.length);
-  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(runs && { runs }) };
+  // One no longer offered is in the usual one for a text.
+  const font = typeof m.font === 'string' ? (WORD_FONTS.find((f) => f.id === m.font)?.id ?? FIRST_FONT) : undefined;
+  const align = ALIGNS.find((a) => a === m.align && a !== 'left');
+  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(align && { align }), ...(font && { font }), ...(runs && { runs }) };
 }
 
 /** What was kept, whatever is in the store: a sheet that makes no sense is left out, as is such a mark. */

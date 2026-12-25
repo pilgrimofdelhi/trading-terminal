@@ -50,7 +50,7 @@ const ChartSettings = lazy(() => import('../components/ChartSettings'));
 import { VenueTag } from '../lib/exchanges';
 import { WatchlistToggle } from '../components/WatchlistToggle';
 import { liquidationVenues } from '../lib/liquidation-venues';
-import { formatAlertTime, formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
+import { formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
 import { INFO_BOX, dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
 import { serializeTpo, tpoValue } from '../lib/tpo-settings';
 import { isGroupIndex, isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
@@ -825,11 +825,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const openTicket = (side: 'buy' | 'sell', type?: 'limit' | 'stop', at?: number, quick?: boolean) => tradable() && setTicket({ side, type, price: at, n: Date.now(), quick });
   createEffect(on(market, () => setTicket(null), { defer: true }));
   const [overPaper, setOverPaper] = createSignal<{ id: number; y: number } | null>(null);
-  const paperShape = (shapeId: number) => (paperShapes()[market()] ?? [])[-5_000_000 - shapeId];
+  const paperShape = (shapeId: number) => (shapeId <= -6_000_000 ? mineLines()[-6_000_000 - shapeId] : (paperShapes()[market()] ?? [])[-5_000_000 - shapeId]);
   /** A working paper order's line under the pointer: its × to cancel it (or a line's tip, a ladder's stop orders). */
   const hoveredPaper = () => {
     const h = overPaper() ?? legend()?.live ?? null;
-    const st = h && h.id <= -5_000_000 && h.id > -6_000_000 ? paperShape(h.id)?.style : undefined;
+    const st = h && h.id <= -5_000_000 && h.id > -7_000_000 ? paperShape(h.id)?.style : undefined;
     return h && (st?.cancel || st?.tip) ? h : null;
   };
   const hoveredAlert = () => {
@@ -1618,15 +1618,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** A picture of this chart, to the clipboard — or to a file when `save`, or to the Frame window. */
   const capture = (save: boolean, frame = false) => {
     const l = legend();
-    const at = replayAt();
     const tpo = split() ? ` · TPO ${tl(TPO_SPLITS.find((t) => t.value === split())?.label)}` : '';
     const title = {
       symbol: symbolOf(market()),
       detail: `${tfLabel(timeframe())}${tpo} · ${venueLabel(market())}`,
-      ohlc: l?.ohlc ?? '',
-      change: l?.change ?? '',
-      up: l?.up !== false,
-      time: `${at === null ? '' : 'Replay · '}${formatAlertTime(at ?? Date.now())} ${zoneLabel(timeZone())}`,
       mark: l?.mark ? { x: l.mark.x, y: l.mark.y } : undefined,
     };
     const name = `Stonky ${symbolOf(market())} ${tfLabel(timeframe())} ${formatFileTime(Date.now())}.png`;
@@ -2255,7 +2250,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const isMaximized = () => tabsOf(doc.root, id)?.panels.includes(maximized() ?? '') === true;
 
   return (
-    <div class="panelcol chartcol" data-own={own()?.tone} style={{ position: 'relative', ...own()?.vars }}>
+    <div class="panelcol chartcol" data-symbol={symbolOf(market())} data-tf={timeframe()} data-own={own()?.tone} style={{ position: 'relative', ...own()?.vars }}>
       <div
         class="toolbar"
         ref={bar}

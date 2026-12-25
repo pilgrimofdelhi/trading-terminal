@@ -7,7 +7,7 @@
  * results on the page as CSS variables; styles.css holds the same for Stonky.
  */
 
-type Rgb = [number, number, number];
+export type Rgb = [number, number, number];
 
 export function hexRgb(hex: string): Rgb {
   const h = hex.replace('#', '');

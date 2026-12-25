@@ -145,7 +145,7 @@ export default function TradesSettings(props: TradesSettingsProps) {
           <Tick k={MINE.hide} label="Hide amounts, show percent only" />
         </Row>
         <Row label="In pictures" tip="Off: a picture you save or copy has none of your position in it, whatever is on the screen">
-          <Tick k={MINE.pics} label="Draw my position in pictures of the chart" />
+          <Tick k={MINE.pics} label="Draw my lines in pictures of the chart" />
         </Row>
       </Group>
 

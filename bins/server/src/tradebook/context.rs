@@ -118,6 +118,10 @@ pub trait Prices: Send + Sync {
     fn universe(&self) -> Vec<String> {
         Vec::new()
     }
+    /// A stock's corporate actions as the exchange words them, by ex-date.
+    fn purposes(&self, _symbol: &str) -> Vec<(i64, String)> {
+        Vec::new()
+    }
 }
 
 /// The ratio of small numbers a split's or bonus's factor is, by its size alone (1 for 2, 5 for 1, 2 for 3), exact: the
@@ -582,6 +586,10 @@ impl Prices for Stores {
     fn universe(&self) -> Vec<String> {
         // Companies: a fund's price is not a stock's.
         self.indices.nse_stocks().map(|b| b.symbols()).unwrap_or_default().into_iter().filter(|(_, _, isin)| isin.starts_with("INE")).map(|(symbol, ..)| symbol).collect()
+    }
+
+    fn purposes(&self, symbol: &str) -> Vec<(i64, String)> {
+        [crate::bhavcopy::Exch::Nse, crate::bhavcopy::Exch::Bse].into_iter().find_map(|e| self.indices.exchange(e).and_then(|b| b.stock_of(symbol).map(|s| b.actions_of(&s.ticker)))).unwrap_or_default()
     }
 
     fn regime(&self) -> BTreeMap<i64, u8> {

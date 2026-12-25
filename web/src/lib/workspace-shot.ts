@@ -4,6 +4,7 @@ import { errorText } from './api';
 import { heatShots } from './heat-shots';
 import { canWrite, finished, type FrameJob, frameHint, keep, openFrame } from './frame-out';
 import { tl, tlf } from './i18n';
+import { groundOf, type Head, headOf, paintHead } from './picture-head';
 import { dismiss, notice, toast } from './toasts';
 import { shotScale, workspaceBand } from './workspace-band';
 
@@ -14,7 +15,10 @@ import { shotScale, workspaceBand } from './workspace-band';
  * charts and heatmaps are drawn by workers, where the page cannot read them, so
  * each chart's engine draws it again at the size the picture needs, and that
  * goes into the copy in place of the chart's canvases, under its legend,
- * buttons and logo, which the copy has as on screen.
+ * buttons and logo, which the copy has as on screen. What is only for working
+ * with is left out: over each chart stands its name and timeframe in place of
+ * its toolbar and legend, the drawing tools and the row under it are bare, and
+ * cut off where they are the picture's edge.
  *
  * Where that cannot be done the notice offers the browser's own tab capture
  * instead (it asks which tab to share, and gives the screen's pixels only).
@@ -87,10 +91,13 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
   if (!root) throw new Error(tl('no workspace on this page'));
   const r = root.getBoundingClientRect();
   if (!(r.width > 0 && r.height > 0)) throw new Error(tl('the workspace has no size'));
-  const scale = shotScale(r.width, r.height);
+  // What is cut off is not counted in how wide the picture is.
+  const { left, bottom } = bareEdges(root);
+  const scale = shotScale(r.width - left, r.height - bottom);
 
   // Each chart seen, drawn again by its engine at the picture's size; its heatmap as it stands.
   const charts = new Map<string, Promise<string[]>>();
+  const heads = new Map<string, Head>();
   // Asked for in the order sent: each chart is drawn without what is not for pictures, and has it back at once.
   setPicturing(true);
   for (const box of root.querySelectorAll<HTMLElement>('.canvasbox[data-slot]')) {
@@ -100,7 +107,11 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
     const slot = box.dataset.slot!;
     charts.set(slot, Promise.all([
       ...heats.map((f) => f().catch(() => null)),
-      call('capture', { id: slot, wide: Math.round(b.width * scale), mark: false }).then((s) => s.picture),
+      call('capture', { id: slot, wide: Math.round(b.width * scale), mark: false }).then(async (s) => {
+        const head = await headOf(slot, groundOf(s.picture));
+        if (head) heads.set(slot, head);
+        return s.picture;
+      }),
     ]).then((pictures) => Promise.all(pictures.filter((p) => p !== null).map(dataUrl))));
   }
   setPicturing(false);
@@ -108,12 +119,14 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
   for (const [slot, p] of charts) pictures.set(slot, await p);
 
   const { domToCanvas } = await import('modern-screenshot');
-  return await domToCanvas(root, {
+  const lines = oneLiners(root);
+  const covers = headsOver(root, heads, scale);
+  const copy = await domToCanvas(root, {
     scale,
     backgroundColor: backgroundOf(root),
     // What a worker draws cannot be read: those canvases are left out and their pictures put in.
     // Markup's handles are for working with, not for the picture; its marks are in it.
-    filter: (node) => !(node instanceof HTMLCanvasElement && node.dataset.offscreen !== undefined) && !(node instanceof Element && node.hasAttribute('data-noshot')),
+    filter: (node) => !(node instanceof HTMLCanvasElement && node.dataset.offscreen !== undefined) && !(node instanceof Element && (node.hasAttribute('data-noshot') || node.matches(TOOLS) || !!node.parentElement?.matches(BARE))),
     features: { restoreScrollPosition: true },
     onCloneEachNode: (node) => {
       if (!(node instanceof HTMLElement)) return;
@@ -121,6 +134,19 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
       if (node instanceof HTMLInputElement && (node.type === 'checkbox' || node.type === 'radio')) node.toggleAttribute('checked', node.checked);
       // No scrollbars: a box a pixel short in the copy would show some it does not have on the page.
       if (/auto|scroll/.test(`${node.style.overflow} ${node.style.overflowX} ${node.style.overflowY}`)) node.style.setProperty('scrollbar-width', 'none');
+      if (node.dataset.oneline === 'flex') node.style.setProperty('flex-wrap', 'nowrap');
+      if (node.dataset.oneline === 'text') node.style.setProperty('white-space', 'nowrap');
+      const ground = node.dataset.ground;
+      if (ground) {
+        node.style.setProperty('background', ground);
+        node.style.setProperty('border-color', 'transparent');
+      }
+      for (const { src, at } of covers.get(node.dataset.heads ?? '') ?? []) {
+        const img = document.createElement('img');
+        img.src = src;
+        img.setAttribute('style', `position:absolute;${at};z-index:4;display:block`);
+        node.append(img);
+      }
       if (node.dataset.slot === undefined) return;
       const urls = pictures.get(node.dataset.slot);
       if (!urls) return;
@@ -131,7 +157,96 @@ async function drawWorkspace(): Promise<HTMLCanvasElement> {
         return img;
       }));
     },
+  }).finally(() => {
+    for (const el of lines) delete el.dataset.oneline;
+    for (const el of root.querySelectorAll<HTMLElement>('[data-ground], [data-heads]')) {
+      delete el.dataset.ground;
+      delete el.dataset.heads;
+    }
   });
+  if (!left && !bottom) return copy;
+  const cut = document.createElement('canvas');
+  [cut.width, cut.height] = [copy.width - Math.round(left * scale), copy.height - Math.round(bottom * scale)];
+  cut.getContext('2d')!.drawImage(copy, -Math.round(left * scale), 0);
+  return cut;
+}
+
+/** For working with, not for looking at: left out of a picture. */
+const TOOLS = '.tabtools, .tab:not(.active), .tab .close, .tab .linkbtn, .chartcol .legend, .pane-tools, .favbar, .dtoolbar, .si-head button';
+/** What stays as a bare strip of the chart's own ground, for nothing beside it to move. */
+const BARE = '.rail, .rangebar';
+
+/**
+ * Each chart's head as a picture over its toolbar, and over its panel's tabs where they are right above it: by
+ * the panel's own number, which is written on it. The rails and rows left bare are told the ground they are on.
+ */
+function headsOver(root: HTMLElement, heads: Map<string, Head>, scale: number): Map<string, { src: string; at: string }[]> {
+  const out = new Map<string, { src: string; at: string }[]>();
+  for (const col of root.querySelectorAll<HTMLElement>('.chartcol')) {
+    const box = col.querySelector<HTMLElement>('.canvasbox[data-slot]');
+    const head = heads.get(box?.dataset.slot ?? '');
+    const [tabs, bar] = [col.closest<HTMLElement>('.tabs'), col.querySelector<HTMLElement>(':scope > .toolbar')];
+    if (!box || !head || !tabs || !bar) continue;
+    for (const el of col.querySelectorAll<HTMLElement>(BARE)) el.dataset.ground = head.back;
+    const [t, c, b] = [tabs.getBoundingClientRect(), col.getBoundingClientRect(), bar.getBoundingClientRect()];
+    const strip = tabs.querySelector('.tabstrip')?.getBoundingClientRect();
+    const top = strip && c.top - strip.bottom < 3 ? strip.top : b.top;
+    const [w, h] = [c.width, b.bottom - top];
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = [Math.ceil(w * scale), Math.ceil(h * scale)];
+    const g = canvas.getContext('2d')!;
+    g.scale(scale, scale);
+    paintHead(g, head, 0, 0, w, h, box.getBoundingClientRect().left - c.left + 14);
+    const id = (tabs.dataset.heads ??= String(out.size + 1));
+    // From inside its border, which is where a place in it is counted from.
+    const [x, y] = [c.left - t.left - tabs.clientLeft, top - t.top - tabs.clientTop];
+    out.set(id, [...(out.get(id) ?? []), { src: canvas.toDataURL(), at: `left:${x}px;top:${y}px;width:${w}px;height:${h}px` }]);
+  }
+  // Tools shared by several charts, at the workspace's side.
+  const any = [...heads.values()][0];
+  for (const el of root.querySelectorAll<HTMLElement>('.workspace > .rail')) if (any) el.dataset.ground = any.back;
+  return out;
+}
+
+/** How much of the picture's left and foot is nothing but bare strips, which are cut off: none where a mark or another panel is in them. */
+function bareEdges(root: HTMLElement): { left: number; bottom: number } {
+  const r = root.getBoundingClientRect();
+  const seen = (sel: string) => [...root.querySelectorAll(sel)].map((el) => el.getBoundingClientRect()).filter((b) => b.width > 0 && b.height > 0);
+  const things = [...seen('.canvasbox'), ...seen('.tabs:not(:has(.chartcol))'), ...seen('.mk-art [data-mark]')];
+  const left = Math.max(0, ...seen('.rail').filter((b) => b.left - r.left < 8).map((b) => b.right - r.left));
+  const bottom = Math.max(0, ...seen('.rangebar').filter((b) => r.bottom - b.bottom < 8).map((b) => r.bottom - b.top));
+  return {
+    left: things.every((b) => b.left - r.left > left - 2) ? left : 0,
+    bottom: things.every((b) => r.bottom - b.bottom > bottom - 2) ? bottom : 0,
+  };
+}
+
+/**
+ * What stands on one line on the page, marked to stay on it in the copy: letters drawn larger are a hair wider
+ * or narrower, and a figure that just fitted would go on to a second line, over the row under it.
+ */
+function oneLiners(root: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const level = (rects: DOMRect[]) => rects.length > 0 && Math.max(...rects.map((r) => r.top)) < Math.min(...rects.map((r) => r.bottom));
+  const range = document.createRange();
+  for (const el of root.querySelectorAll<HTMLElement>('*')) {
+    if (!(el instanceof HTMLElement)) continue;
+    const words = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim() !== '');
+    if (!words && el.childElementCount < 2) continue;
+    const cs = getComputedStyle(el);
+    const flex = cs.display.endsWith('flex') && cs.flexWrap === 'wrap';
+    if (!flex && !(words && cs.whiteSpace === 'normal')) continue;
+    let rects: DOMRect[];
+    if (flex) rects = [...el.children].map((c) => c.getBoundingClientRect());
+    else {
+      range.selectNodeContents(el);
+      rects = [...range.getClientRects()];
+    }
+    if (!level(rects.filter((r) => r.width > 0 && r.height > 0))) continue;
+    el.dataset.oneline = flex ? 'flex' : 'text';
+    out.push(el);
+  }
+  return out;
 }
 
 /** The first colour behind `el`, so the picture has no see-through corners. */

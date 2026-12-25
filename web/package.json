@@ -8,7 +8,7 @@
     "build": "deno run --allow-read=.. --allow-write=public/logos logos.ts && vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit",
-    "test": "deno test --quiet --allow-read=src/wasm,src/styles.css,public/fonts/ui",
+    "test": "deno test --quiet --allow-read=src/wasm,src/styles.css,public/fonts",
     "size": "size-limit"
   },
   "size-limit": [
@@ -20,7 +20,7 @@
     {
       "name": "engine worker js",
       "path": "dist/assets/worker-*.js",
-      "limit": "33.5 kB"
+      "limit": "34.5 kB"
     },
     {
       "name": "history worker js",
@@ -40,7 +40,7 @@
     {
       "name": "markup js (lazy: drawing over the workspace)",
       "path": ["dist/assets/Markup-*.js", "dist/assets/Markup-*.css"],
-      "limit": "14 kB"
+      "limit": "17 kB"
     },
     {
       "name": "heatmap wasm",

@@ -493,6 +493,13 @@ const SCENES = [
     await page.locator('.mypos-box input').first().fill('10');
     await page.waitForTimeout(400);
   }],
+  // The trailing kind of stop in the box, and Holdings' stops with the list for every stock without one.
+  ['trailing-stop', '.mypos', { type: 'chart', market: 'index:KAYNES_NS', link: null }, async (page) => {
+    await page.locator('.mypos .mypos-b').first().click({ timeout: 6000 });
+    await page.locator('.mypos-kind button').nth(1).click();
+    await page.waitForTimeout(1500);
+  }],
+  ['holdings-stops', '.st', { type: 'holdings', source: 'csv', view: 'holdings', _prefs: { holdings: JSON.stringify([{ instrument: 'KAYNES', qty: 25, avg: 5_800, isin: 'INE000K01010' }, { instrument: 'RELIANCE', qty: 10, avg: 1_400 }]) } }, click('.st-all', 2500)],
   // The Frame window with a frame on and its words, and with none (the rest greyed).
   ['frame-window', '.fr-dialog', { type: 'chart', _prefs: { frame: JSON.stringify({ on: true, bg: 'aurora', title: true, name: true, bar: true }) } }, click('.chartcol [data-tip^="Frame a picture of this chart"]', 2500)],
   ['frame-none', '.fr-dialog', { type: 'chart' }, click('.chartcol [data-tip^="Frame a picture of this chart"]', 2500)],

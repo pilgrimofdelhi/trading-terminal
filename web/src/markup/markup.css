@@ -5,9 +5,9 @@ main.marking { isolation: isolate; }
 .mk-layer { position: absolute; inset: 0; z-index: 1000; overflow: clip; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .mk-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: hidden; pointer-events: none; }
 .mk-dim { fill: #000; opacity: .58; }
+/* Its digits as the font has them, as the text is measured: not the page's, all of one width. */
+.mk-text, .mk-type { font-variant-numeric: normal; font-feature-settings: normal; }
 .mk-text { font-family: var(--font); font-weight: 600; white-space: pre; }
-/* Words with no label behind them: a thin edge of the page's colour, so they read over candles and figures. */
-.mk-text.bare { stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
 .mk-frame { fill: none; stroke: var(--primary); stroke-width: 1; stroke-dasharray: 4 3; }
 .mk-handle { fill: var(--surface); stroke: var(--primary); stroke-width: 1.5; }
 [data-h='turn'] { fill: var(--primary); }
@@ -19,21 +19,33 @@ main.marking { isolation: isolate; }
 /* The picture taken by the browser itself (workspace-shot's fallback): what is only for working is hidden from it. */
 :root[data-shooting] .mk-bar { visibility: hidden; }
 
-.mk-bar { position: fixed; z-index: 46; top: 60px; left: 50%; translate: -50% 0; display: flex; flex-direction: column; gap: 4px; width: max-content; max-width: calc(100vw - 16px); padding: 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 8px 28px var(--shade, #0009); }
-.mk-bar.placed { translate: none; }
+/* A palette about as wide as it is tall: its bar to drag it by, the tools, what the mark is drawn with, what is done to it, the picture. */
+.mk-bar { position: fixed; z-index: 46; top: 60px; right: 84px; display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; width: 264px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; padding: 0 8px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 8px 28px var(--shade, #0009); }
+.mk-bar.placed { right: auto; }
+.mk-head { display: flex; flex: none; align-items: center; gap: 8px; margin: 0 -8px; padding: 0 10px; height: 28px; border-bottom: 1px solid var(--border); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.mk-head:active { cursor: grabbing; }
+.mk-grip { flex: none; width: 10px; height: 14px; background: radial-gradient(circle, var(--dim) 1px, transparent 1.5px) 0 0 / 5px 5px; }
+.mk-name { font-size: .6875rem; font-weight: 600; }
 .mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
-.mk-style { min-height: 28px; padding-left: 18px; }
 .mk-set { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
-.mk-end { margin-left: auto; }
-.mk-grip { flex: none; align-self: stretch; width: 12px; min-height: 28px; margin-right: -4px; cursor: grab; touch-action: none; background: radial-gradient(circle, var(--dim) 1px, transparent 1.5px) 0 0 / 5px 5px; }
-.mk-grip:active { cursor: grabbing; }
+.mk-tools { display: grid; flex: none; grid-template-columns: repeat(5, 1fr); }
+/* As high for every tool, so that the buttons under it stay where they are. */
+.mk-style { flex: none; align-content: flex-start; min-height: 92px; padding: 6px 0; border: solid var(--border); border-width: 1px 0; }
+.mk-style > .mk-set { flex-wrap: wrap; }
+/* The font: its name in itself, and the list that opens under it. */
+.mk-bar .mk-face { flex: 1 1 100%; justify-content: space-between; border: 1px solid var(--border); color: var(--text); }
+.mk-face span, .mk-faces .mk-w { font-size: .8125rem; font-weight: 600; }
+.mk-faces { display: grid; flex: 1 1 100%; grid-template-columns: 1fr 1fr; gap: 2px; }
+.mk-faces > :first-child { grid-column: 1 / -1; }
+.mk-acts { flex: none; }
+.mk-acts > .mk-w { margin-left: auto; }
+.mk-end { display: grid; flex: none; grid-template-columns: 1fr 1fr; gap: 4px; }
 .mk-b, .mk-w { display: flex; flex: none; align-items: center; justify-content: center; min-width: 28px; height: 28px; border-radius: 5px; color: var(--muted); }
 .mk-w { padding: 0 8px; font-size: .6875rem; white-space: nowrap; }
 .mk-end .mk-w { border: 1px solid var(--border); color: var(--text); }
 .mk-b:hover:not(:disabled), .mk-w:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
 .mk-b.on, .mk-w.on, .mk-b.on:hover:not(:disabled), .mk-w.on:hover:not(:disabled), .mk-end .mk-done, .mk-end .mk-done:hover:not(:disabled) { color: var(--bg); background: var(--primary); }
-.mk-end { gap: 4px; }
-.mk-stock { max-width: 16ch; overflow: hidden; padding: 0 4px; color: var(--muted); font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
+.mk-stock { min-width: 0; margin-left: auto; overflow: hidden; color: var(--muted); font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .mk-end .mk-done { border-color: var(--primary); font-weight: 600; }
 .mk-bar .mk-any { width: 26px; height: 22px; margin-left: 4px; border-color: var(--muted); border-radius: 4px; }
 .mk-dot { border-radius: 50%; background: currentColor; }
@@ -41,23 +53,22 @@ main.marking { isolation: isolate; }
 .mk-fill.tint { background: color-mix(in srgb, currentColor 35%, transparent); }
 .mk-fill.solid { background: currentColor; }
 .mk-hint { color: var(--muted); font-size: .6875rem; }
-.mk-found { display: flex; align-items: center; gap: 4px; margin-left: auto; color: var(--muted); font-size: .6875rem; }
+.mk-found { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: var(--muted); font-size: .6875rem; }
 .mk-found .mk-w { border: 1px solid var(--border); color: var(--text); }
 
 /* A finger or a Pencil: targets it can hit. */
 @media (pointer: coarse) {
+  .mk-bar { width: 320px; }
+  .mk-head { height: 36px; }
   .mk-b, .mk-w { min-width: 40px; height: 40px; }
-  .mk-grip { width: 22px; min-height: 40px; margin-right: 0; }
   .mk-bar .mk-any { width: 38px; height: 32px; }
-  .mk-style { min-height: 40px; padding-left: 0; }
 }
-/* A phone: the bar as wide as the screen, each set of buttons on a line that scrolls sideways. */
+/* A phone: as wide as the screen and low, each set of buttons on a line that scrolls sideways. */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .mk-bar, .mk-bar.placed { left: 8px !important; right: 8px; top: 44px; width: auto; translate: none; }
+  .mk-bar, .mk-bar.placed { left: 8px !important; right: 8px; top: 44px; width: auto; gap: 4px; }
+  .mk-tools { display: flex; }
   .mk-bar .mk-set, .mk-style { overflow-x: auto; scrollbar-width: none; }
-  .mk-row > .mk-grip + .mk-set { flex: 1 1 calc(100% - 30px); }
-  .mk-style { flex-wrap: nowrap; padding: 3px; }
-  .mk-style > *, .mk-bar .mk-style .mk-set { flex: none; max-width: none; overflow: visible; }
-  .mk-end { margin-left: 0; }
-  .mk-row { gap: 4px; }
+  .mk-style { flex-wrap: nowrap; min-height: 0; padding: 3px; }
+  .mk-style > *, .mk-bar .mk-style .mk-set { flex: none; flex-wrap: nowrap; max-width: none; overflow: visible; }
+  .mk-end { grid-template-columns: repeat(4, auto); }
 }

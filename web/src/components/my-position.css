@@ -12,6 +12,10 @@
 .mypos-b.primary { color: var(--surface); background: var(--text); border-color: var(--text); }
 :root .legend .mypos-b.primary:is(:hover, :active) { color: var(--surface); background: var(--text); border-color: var(--text); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--surface) 35%, transparent); }
 .mypos-box { position: absolute; top: calc(100% + 4px); left: 0; z-index: 8; display: flex; flex-direction: column; gap: 8px; width: min(310px, 86vw); padding: 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 8px 28px var(--shade, #000a); }
+/* Over the lower panes' own legends, which it may reach. */
+.legend:has(.mypos-box) { z-index: 9; }
+.mypos-box { overflow-y: auto; overscroll-behavior: contain; }
+.mypos-box > * { flex: none; }
 .mypos-box p { margin: 0; line-height: 1.5; }
 .mypos-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
 .mypos-row label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
@@ -25,3 +29,13 @@
 .mypos-after { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
 .mypos-after dt { color: var(--muted); }
 .mypos-after dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.mypos-kind { display: grid; grid-template-columns: 2fr 3fr; gap: 6px; }
+.mypos-kind button { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; color: var(--muted); font: inherit; text-align: left; background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
+.mypos-kind button b { color: var(--text); font-weight: 600; }
+.mypos-kind button span { font-size: .625rem; line-height: 1.35; }
+.mypos-kind button:hover { background: var(--surface-3); }
+.mypos-kind button.on { border-color: var(--text); background: var(--surface-3); }
+.mypos-warn { padding: 5px 7px; color: var(--text); background: color-mix(in oklab, var(--warn) 14%, transparent); border-left: 2px solid var(--warn); }
+.mypos-date { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
+.mypos-odd { display: flex; flex-direction: column; gap: 6px; }
+.mypos-say:has(.mypos-odd) { max-width: 420px; }

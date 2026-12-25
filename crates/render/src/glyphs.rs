@@ -7,8 +7,37 @@
 
 use std::cell::RefCell;
 
+use crate::{BOLD, FONT_SHIFT, ITALIC};
+
 /// A glyph's width as a share of the font's size, regular or bold.
 pub type Measure = Box<dyn Fn(char, bool) -> f32>;
+
+/// The same in a font of the words' own, its face as a text's is written ([`crate::TextCmd`]).
+pub type WordMeasure = Box<dyn Fn(char, u8) -> f32>;
+
+#[derive(Default)]
+struct Words {
+    measure: Option<WordMeasure>,
+    known: Vec<(char, u8, f32)>,
+}
+
+impl Words {
+    fn em(&mut self, text: &str, face: u8) -> f32 {
+        // Without a measure, about what a plain font's letters are.
+        let Some(measure) = &self.measure else { return text.chars().count() as f32 * 0.5 };
+        let known = &mut self.known;
+        text.chars()
+            .map(|c| {
+                if let Some(k) = known.iter().find(|k| (k.0, k.1) == (c, face)) {
+                    return k.2;
+                }
+                let w = measure(c, face);
+                known.push((c, face, w));
+                w
+            })
+            .sum()
+    }
+}
 
 struct Face {
     measure: Measure,
@@ -44,6 +73,7 @@ impl Face {
 
 thread_local! {
     static FACE: RefCell<Option<Face>> = const { RefCell::new(None) };
+    static WORDS: RefCell<Words> = const { RefCell::new(Words { measure: None, known: Vec::new() }) };
 }
 
 /// The font's glyphs measured by `measure` from here on, or (none) the monospace one again.
@@ -65,13 +95,37 @@ pub fn cells(text: &str) -> f32 {
 }
 
 /// `text`'s width in pixels at `size`; none in monospace, where the caller's own share a character stands.
-pub fn px(text: &str, size: f32, bold: bool) -> Option<f32> {
-    FACE.with_borrow_mut(|f| f.as_mut().map(|f| f.em(text, bold) * size))
+/// `face`: bold, and the font words have of their own ([`crate::FONT_SHIFT`]), which is never monospace.
+pub fn px(text: &str, size: f32, face: impl Into<u8>) -> Option<f32> {
+    let face = face.into();
+    if face >> FONT_SHIFT != 0 {
+        return Some(WORDS.with_borrow_mut(|w| w.em(text, face & !ITALIC)) * size);
+    }
+    FACE.with_borrow_mut(|f| f.as_mut().map(|f| f.em(text, face & BOLD != 0) * size))
+}
+
+/// The fonts words have of their own, measured by `measure`: a glyph in a face, as a share of its size.
+pub fn set_words(measure: Option<WordMeasure>) {
+    WORDS.with_borrow_mut(|w| *w = Words { measure, known: Vec::new() });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_in_a_font_of_their_own_are_measured_in_it() {
+        let jost = 1 << FONT_SHIFT;
+        assert_eq!(px("abcd", 10.0, jost), Some(20.0), "not measured yet");
+        set_words(Some(Box::new(|c, face| if c == 'i' { 0.2 } else { 0.4 } + f32::from(face & BOLD) * 0.1 + f32::from(face >> FONT_SHIFT) * 0.01)));
+        let near = |got: Option<f32>, want: f32| assert!((got.unwrap() - want).abs() < 1e-4, "{got:?} for {want}");
+        near(px("ai", 10.0, jost), 6.2);
+        near(px("ai", 10.0, jost | ITALIC), 6.2);
+        near(px("ai", 10.0, jost | BOLD), 8.2);
+        near(px("ai", 10.0, 2 << FONT_SHIFT), 6.4);
+        assert_eq!(px("ai", 10.0, 0), None, "the chart's own is monospace still");
+        set_words(None);
+    }
 
     #[test]
     fn a_text_is_its_glyphs_wide_and_its_count_in_monospace() {

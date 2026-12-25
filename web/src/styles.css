@@ -80,6 +80,13 @@
 @font-face { font-family: StonkyRoboto; src: url(/fonts/ui/Roboto.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: StonkyPlex; src: url(/fonts/ui/IBMPlexSans.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: StonkyJetBrains; src: url(/fonts/ui/JetBrainsMono.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+/* The fonts words can be in (lib/word-fonts), on the chart and in Markup; the rupee sign from a file of its own where there is one. */
+@font-face { font-family: WordsJost; src: url(/fonts/words/jost-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: WordsOswald; src: url(/fonts/words/oswald-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: WordsOswald; src: url(/fonts/words/oswald-latin-ext-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+20B9; }
+@font-face { font-family: WordsArchitects; src: url(/fonts/words/architects-daughter-latin-400-normal.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: WordsCaveat; src: url(/fonts/words/caveat-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: WordsCaveat; src: url(/fonts/words/caveat-latin-ext-wght-normal.woff2) format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+20B9; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -1089,7 +1096,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-span b { font-weight: 600; color: var(--text); }
 .hd-alloc { display: flex; height: 5px; margin: 0; background: var(--surface-2); }
 .hd-alloc span { height: 100%; min-width: 1px; }
-.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 72px 86px 14ch minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 72px 92px 52px 14ch minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
 .hd-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
 .hd-head > :nth-child(n+2):not(.sc-note-h) { text-align: right; }
 .hd-row { cursor: pointer; color: var(--muted); }
@@ -1112,7 +1119,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-trend.up { color: var(--bull); }
 .hd-trend.weak { color: var(--bear); }
 .hd-trend.flat, .hd-trend.unknown { color: var(--dim); }
-@container (max-width: 740px) { .hd-head, .hd-row { grid-template-columns: minmax(90px, 1fr) 50px 58px 54px 54px 30px 52px 64px; } .hd-head > :nth-child(n+9), .hd-row > :nth-child(n+9) { display: none; } }
+@container (max-width: 800px) { .hd-head, .hd-row { grid-template-columns: minmax(90px, 1fr) 50px 58px 54px 54px 30px 52px 64px; } .hd-head > :nth-child(n+9), .hd-row > :nth-child(n+9) { display: none; } }
 /* Account (Dhan): the owner's broker account, read-only. Tables scroll sideways on a narrow panel rather than squeeze. */
 .acct { container-type: inline-size; }
 .acct-bar { gap: 6px; padding: 0 8px; }
@@ -1204,6 +1211,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .gn-mark { margin-left: 5px; padding: 0 5px; color: var(--muted); font-size: .5625rem; font-style: normal; background: var(--surface-3); border-radius: 8px; }
 p.gn-sub { margin: 0; line-height: 1.45; white-space: normal; }
 .gn-sub .tb, .tb-upto .tb { color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+.gn-sub .tb.on, .tb-upto .tb.on { color: var(--bg); border-color: var(--primary); }
 .tb-upto { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 6px 10px 0; font-size: .6875rem; line-height: 1.5; }
 .tb-upto b { color: var(--text); font-weight: 600; }
 .tb-upto .warn { color: var(--warn-ink); }
@@ -1644,6 +1652,7 @@ table.venues tr.off td { color: var(--dim); }
 .dvis-quick { display: flex; gap: 8px; margin-top: 8px; }
 .dinput { height: 26px; min-width: 0; width: 120px; padding: 0 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: .75rem; }
 .dinput.narrow { width: 74px; }
+.dinput.dfont { width: 150px; }
 .dinput.narrow.place { width: 92px; }
 .dinput.when { width: 172px; }
 .dinput:focus { border-color: var(--primary); outline: 0; }
