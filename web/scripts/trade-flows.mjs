@@ -126,6 +126,9 @@
  *
  * - Split alerts: an Indian stock's price alerts on a split's ex-date, in a page open since the day before: the first price
  *   of the new shares fires nothing, the alert says what it was set at, a true cross of the carried level is told.
+ * - My exit plan: its button beside the swing plans' one, one post, its progress; done, the answer first and each table
+ *   read against the run's own figures, by stop and by risk; the file saved (--my-exit-shot DIR).
+ *
  * - Exit test: Holdings → Analytics → Exit test: asked for only when opened, his rules' figures against the mock's own
  *   positions, both readings, a rule's positions, the verdicts in words; the weekly RSI table over each span, an episode
  *   opened on a weekly chart; the ways to build a position on both sets of days, how long uptrends last by both of its
@@ -158,7 +161,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
-import { MOCK_PLANS } from './mock-plans.mjs';
+import { MOCK_MY_EXIT, MOCK_PLANS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
@@ -734,6 +737,66 @@ async function swingPlans(browser) {
   await page.waitForSelector('.sp-first', { timeout: 6000 });
   check('swing plans: the same day again is the same answer, at once', posts.length === 3);
   check('swing plans: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Edge Lab's My exit plan, from its button to the saved file, on the server's own answer (mock-my-exit.json). */
+async function myExitPlan(browser) {
+  const dir = args.includes('--my-exit-shot') ? args[args.indexOf('--my-exit-shot') + 1] : null;
+  const plan = MOCK_MY_EXIT.result.exitPlan;
+  let state = 'none';
+  const posts = [];
+  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/runs**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = 'running'), json({ id: MOCK_MY_EXIT.id }, 202);
+      const { result, config, ...meta } = MOCK_MY_EXIT;
+      const now = { ...meta, status: state };
+      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
+      return json(state === 'done' ? MOCK_MY_EXIT : { ...now, config, result: null, progress: { phase: 'myexits', done: 1150, total: 2300, day: null, trades: 0 } });
+    });
+  });
+  const go = page.locator('.sp-mine');
+  await go.waitFor({ timeout: 8000 });
+  check('my exit plan: its button beside the swing plans’', (await go.textContent()) === 'Test my exit plan' && (await page.locator('.sp-go').count()) === 1);
+  if (dir) await page.screenshot({ path: `${dir}/run.png` });
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  check('my exit plan: one post', posts.length === 1 && posts[0].mode === 'exitPlan', JSON.stringify(posts));
+  check('my exit plan: its progress in words', (await page.locator('.el-progress').innerText()).includes('Selling by your plan and the others: 1150 of 2300 stocks'));
+  state = 'done';
+  await page.waitForSelector('.sp-first', { timeout: 8000 });
+  const said = await page.locator('.sp-said').innerText();
+  check('my exit plan: the answer opens, the date already looked at said', (await page.locator('.sp-said li').count()) === 7 && /already looked at once/.test(said) && !/undefined|NaN|\{\d/.test(said), said.slice(0, 200));
+  check('my exit plan: his entry in one sentence', /^A strong stock in an uptrend:/.test(await page.locator('.sp > p.sp-note').innerText()));
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const signed = (v) => (Math.abs(v) < 0.05 ? v.toFixed(1).replace('-', '') : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`);
+  const row = (id) => plan.rows.find((r) => r.id === id);
+  const ids = [3, 4, 5, 6, 8, 10, 15].map((s) => `day${s}`).concat(['avg200', 'avg50', 'trail20', 'time12']);
+  let t = await rows('.xp-results');
+  check('my exit plan: every exit in its fixed order', t.length === 11 && t.every((r, i) => r[4] === `${signed(row(ids[i]).all.ret)}%`), t.map((r) => `${r[0]} ${r[4]}`).join(' | '));
+  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+  t = await rows('.xp-back');
+  check('my exit plan: what was given back', t.length === 11 && t[7][4] === `${Math.round(row('avg200').back[0])}%` && t[7].at(-1) === '–', t[7].join(' '));
+  t = await rows('.xp-rule');
+  check('my exit plan: the 50-day rule begun later, beside his plan', t.length === 4 && t[0][0] === 'From the buy: your plan' && t[3][1] === `${signed(row('after50_5').all.ret)}%`, t.map((r) => r.join(' ')).join(' | '));
+  await page.locator('.el-fold', { has: page.locator('.xp-rule') }).locator('button', { hasText: '3%' }).click();
+  t = await rows('.xp-rule');
+  check('my exit plan: and with another stop', t[1][1] === `${signed(row('from10_3').all.ret)}%`);
+  check('my exit plan: endings, the close, before and after', (await rows('.xp-endings')).length === 11 && (await rows('.xp-close')).length === 7 && (await rows('.xp-sides'))[0].length === 9);
+  t = await rows('.xp-accounts');
+  const of = (id, risk) => plan.accounts.find((a) => a.id === id && a.risk === risk);
+  check('my exit plan: accounts, a fifth in a stock sizing the tight stops', t.length === 8 + plan.indices.length && t[0][1] === `${signed(of('day3', 1).later.aYear[1])}%` && t[0][5] === '20%' && t[0][6] === '0.60%', t[0].join(' '));
+  await page.locator('.el-fold button', { hasText: 'Risk 0.5%' }).click();
+  await page.locator('.el-fold button', { hasText: 'All years' }).click();
+  t = await rows('.xp-accounts');
+  check('my exit plan: at half the risk, over all years', t[3][1] === `${signed(of('day6', 0.5).whole.aYear[1])}%` && t[3][6] === '0.50%', t[3].join(' '));
+  if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('my exit plan: the file', file.suggestedFilename() === `stonky-my-exit-plan-${plan.to}.md` && ['exits', 'endings', 'before_after', 'accounts', 'indices'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
+  check('my exit plan: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -5896,7 +5959,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['my exit plan', myExitPlan], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

@@ -461,6 +461,8 @@ fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option
             (Mode::Momentum, Some(r)) => r.momentum.iter().flat_map(|m| m.portfolios.iter().map(|p| VariantMeta { id: p.id.clone(), label: p.label.clone(), trades: p.rebalances, expectancy_r: p.metrics.cagr_pct, verdict: String::new() })).collect(),
             // The accounts over the later part, percent a year; the choice's own verdict.
             (Mode::Plans, Some(r)) => r.plans.iter().flat_map(|p| p.accounts.iter().map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades, expectancy_r: a.later.figures.a_year, verdict: if a.id == "chosen" { p.choice.as_ref().map(|c| c.verdict.clone()).unwrap_or_default() } else { String::new() } })).collect(),
+            // His four stops as accounts at 1% risked, the middle list's percent a year over the later part.
+            (Mode::ExitPlan, Some(r)) => r.exit_plan.iter().flat_map(|p| p.accounts.iter().filter(|a| a.risk == 1.0 && a.id.starts_with("day")).map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
             _ => Vec::new(),
         },
         error,
@@ -611,11 +613,16 @@ impl EdgeLab {
         if let Some(j) = job.as_ref() {
             return Err(ApiError(StatusCode::CONFLICT, format!("run {} is still running: one at a time", j.id)));
         }
-        // The swing plans on the same days with the same account: the answer there is.
-        let stamp = if cfg.mode == Mode::Plans { (self.source)().stamp().map(|s| format!("{}|{s}", tradoor_edgelab::plans::VERSION)) } else { None };
+        // The swing plans, or my exit plan, on the same days with the same account: the answer there is.
+        let version = match cfg.mode {
+            Mode::Plans => Some(tradoor_edgelab::plans::VERSION),
+            Mode::ExitPlan => Some(tradoor_edgelab::plans::mine::VERSION),
+            _ => None,
+        };
+        let stamp = version.and_then(|v| Some(format!("{v}|{}", (self.source)().stamp()?)));
         if stamp.is_some() {
             let same = |f: &RunFile| f.config.plans == cfg.plans && f.config.charges == cfg.charges;
-            if let Some(f) = self.metas().into_iter().filter(|m| m.status == "done" && m.mode == Mode::Plans && m.stamp == stamp).filter_map(|m| self.load(&m.id)).find(same) {
+            if let Some(f) = self.metas().into_iter().filter(|m| m.status == "done" && m.mode == cfg.mode && m.stamp == stamp).filter_map(|m| self.load(&m.id)).find(same) {
                 return Ok(f.meta.id);
             }
         }

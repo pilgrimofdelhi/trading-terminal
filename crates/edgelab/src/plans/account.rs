@@ -32,6 +32,8 @@ pub struct Script {
     pub risk: f64,
     /// (session, units bought or under 0 sold, price), at that session's open.
     pub fills: Vec<(u32, f64, f64)>,
+    /// By fill: made during the day, not at its open. Its money is there the next day. Empty: all at the open.
+    pub within: Vec<bool>,
     /// The session after which a stock that stopped trading is written out at its last close.
     pub gone: Option<u32>,
 }
@@ -89,6 +91,17 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
     let charge = |buy: bool, rs: f64, at: usize| model.estimate(&[OrderFill { buy, qty: 1.0, price: rs, day: day_str(days[at]) }], true).total;
     let mut upcoming = scripts.partition_point(|s| (s.fills[0].0 as usize) < from);
     let mut invested = 0.0;
+    // A fill's part of what is held sold at its price: what came in, and the charges.
+    let sale = |h: &mut Held, units: f64, price: f64, at: usize| {
+        let part = (-units / h.whole).min(1.0);
+        let rs = h.units * part * price;
+        let c = charge(false, rs, at);
+        h.next += 1;
+        h.got += rs - c;
+        h.units *= 1.0 - part;
+        h.whole += units;
+        (rs - c, c)
+    };
     let mut seed = if let Order::Random(s) = order { s | 1 } else { 1 };
     for at in from..=to {
         let before = at.saturating_sub(1).max(from);
@@ -98,15 +111,9 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
         let mut done = Vec::new();
         for (&stock, h) in held.iter_mut() {
             let s = &scripts[h.script];
-            while let Some(&(_, units, price)) = s.fills.get(h.next).filter(|f| f.0 as usize == at && f.1 < 0.0) {
-                h.next += 1;
-                let part = (-units / h.whole).min(1.0);
-                let rs = h.units * part * price;
-                let c = charge(false, rs, at);
-                (cash, out.costs) = (cash + rs - c, out.costs + c);
-                h.got += rs - c;
-                h.units *= 1.0 - part;
-                h.whole += units;
+            while let Some(&(_, units, price)) = s.fills.get(h.next).filter(|f| f.0 as usize == at && f.1 < 0.0 && s.within.get(h.next) != Some(&true)) {
+                let (rs, c) = sale(h, units, price, at);
+                (cash, out.costs) = (cash + rs, out.costs + c);
             }
             if s.gone.is_some_and(|g| at > g as usize) && h.units > 0.0 {
                 let rs = h.units * close(stock, at);
@@ -185,6 +192,23 @@ pub fn run(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to: u
             out.costs += buy(&mut h, s.fills[0].1, s.fills[0].2, &mut cash);
             held.insert(s.stock, h);
         }
+        // During the day: stops and targets, of what was bought this morning too.
+        held.retain(|_, h| {
+            let s = &scripts[h.script];
+            if s.within.is_empty() {
+                return true;
+            }
+            while let Some(&(_, units, price)) = s.fills.get(h.next).filter(|f| f.0 as usize == at && f.1 < 0.0) {
+                let (rs, c) = sale(h, units, price, at);
+                (cash, out.costs) = (cash + rs, out.costs + c);
+            }
+            let left = h.whole > 1e-12 && h.units > 0.0;
+            if !left {
+                out.trades += 1;
+                out.won += (h.got > h.cost) as usize;
+            }
+            left
+        });
         let now = worth(&held, cash, at);
         invested += if now > 0.0 { 1.0 - cash / now } else { 0.0 };
         out.equity.push((days[at], now));
@@ -280,7 +304,7 @@ pub fn traded(scripts: &[Script], closes: &Closes, days: &[Day], from: usize, to
 }
 
 /// From the capital, the day before the first: the first day's own result counts.
-fn with_start(run: &Run, capital: f64) -> Figures {
+pub(super) fn with_start(run: &Run, capital: f64) -> Figures {
     let Some(first) = run.equity.first() else { return Figures::default() };
     let mut series = vec![(first.0 - 1, capital)];
     series.extend(&run.equity);

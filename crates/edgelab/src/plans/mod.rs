@@ -32,6 +32,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tradoor_engine::charges::ChargesModel;
 
 use crate::building::{ALPHA, PLANS, STRETCHES, t_tail};
 use crate::config::RunConfig;
@@ -45,6 +46,7 @@ use crate::stats::bootstrap_blocks;
 
 pub mod account;
 pub mod entries;
+pub mod mine;
 pub mod trade;
 
 use account::{Closes, Figures, Order, Rules, Script, Traded, traded};
@@ -411,11 +413,18 @@ fn look<'a>(stocks: Stocks<'a>, cancel: &AtomicBool, phase: &str, tell: Tell) ->
     })?;
     let liquid = scans.iter().filter(|s| s.liquid).count();
     let signals = entries::settle(scans, &stocks.market);
-    let mut of: BTreeMap<u32, std::ops::Range<usize>> = BTreeMap::new();
-    for (k, s) in signals.iter().enumerate() {
-        of.entry(s.stock).or_insert(k..k).end = k + 1;
+    Ok(Look::of(stocks, signals, liquid))
+}
+
+impl<'a> Look<'a> {
+    /// `signals`: each stock's together.
+    fn of(stocks: Stocks<'a>, signals: Vec<Signal>, liquid: usize) -> Self {
+        let mut of: BTreeMap<u32, std::ops::Range<usize>> = BTreeMap::new();
+        for (k, s) in signals.iter().enumerate() {
+            of.entry(s.stock).or_insert(k..k).end = k + 1;
+        }
+        Look { stocks, signals, of, liquid }
     }
-    Ok(Look { stocks, signals, of, liquid })
 }
 
 impl Look<'_> {
@@ -747,22 +756,10 @@ fn scripts(look: &Look, plans: &[(usize, usize, usize)], cancel: &AtomicBool, te
             let moves = entries::moves(&p, s.bar as usize, market);
             for (k, &(_, exit, way)) in plans.iter().enumerate().filter(|(_, plan)| plan.0 == s.entry as usize) {
                 let t = trade::run(&p, buy, PLANS[way].1, EXITS[exit].1, false, p.bars.len() - 1);
-                made.push((k, Script { stock: s.stock, moves, risk: EXITS[exit].1.risk(), fills: t.fills.iter().map(|f| (p.at[f.bar] as u32, f.units, f.price)).collect(), gone: (gone && t.left > 0.0).then(|| p.at[t.end] as u32) }));
+                made.push((k, Script { stock: s.stock, moves, risk: EXITS[exit].1.risk(), fills: t.fills.iter().map(|f| (p.at[f.bar] as u32, f.units, f.price)).collect(), within: Vec::new(), gone: (gone && t.left > 0.0).then(|| p.at[t.end] as u32) }));
             }
         }
-        // The stock's closes from its first buy on, the last standing where it did not trade.
-        let line = first.map(|first| {
-            let mut j = first;
-            let closes: Vec<f32> = (p.at[first]..=p.at[bars.len() - 1])
-                .map(|at| {
-                    while j + 1 < bars.len() && p.at[j + 1] <= at {
-                        j += 1;
-                    }
-                    bars[j].close as f32
-                })
-                .collect();
-            (p.at[first] as u32, closes)
-        });
+        let line = first.map(|first| line_from(&p, first));
         (list[k], made, line)
     })?;
     let mut out: Vec<Vec<Script>> = vec![Vec::new(); plans.len()];
@@ -780,9 +777,8 @@ fn scripts(look: &Look, plans: &[(usize, usize, usize)], cancel: &AtomicBool, te
 /// Changes with what the test works out: an answer kept from an older one is not given again.
 pub const VERSION: u32 = 1;
 
-pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<RunResult, RunError> {
-    let tell = |phase: &str, done: usize, total: usize| progress(Progress { phase: phase.into(), done, total, ..Progress::default() });
-    let stopped = || cancel.load(Ordering::Relaxed);
+/// Every company there is and was, over the store's own days; and how many of them no longer trade.
+fn everyone<'a>(src: &'a dyn DataSource, cancel: &AtomicBool, tell: Tell) -> Result<(Stocks<'a>, usize), RunError> {
     tell("delisted", 0, 1);
     let market = Calendar::new(&src.index_daily());
     let sessions = market.days.len();
@@ -790,22 +786,68 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         return Err(RunError::NoData(format!("the test needs two and a half years of NIFTY 50's days, and this server has {sessions} sessions")));
     }
     let listed: Vec<StockInfo> = src.companies();
-    let gone: Vec<(StockInfo, Vec<DayBar>)> = src.gone(cancel);
-    if stopped() {
+    let gone = src.gone(cancel);
+    if cancel.load(Ordering::Relaxed) {
         return Err(RunError::Cancelled);
     }
-    let gone: Vec<(String, Vec<DayBar>)> = gone.into_iter().map(|(s, b)| (s.symbol, trade::clean(b))).collect();
     if listed.is_empty() {
         return Err(RunError::NoData("no company's daily prices are here yet".into()));
     }
+    let gone: Vec<(String, Vec<DayBar>)> = gone.into_iter().map(|(s, b)| (s.symbol, trade::clean(b))).collect();
+    let (n, left) = (listed.len(), gone.len());
+    let names = listed.iter().map(|s| s.symbol.clone()).chain(gone.iter().map(|g| g.0.clone())).collect();
+    Ok((Stocks { names, bars: Box::new(move |i| if i < n { trade::clean(src.daily(&listed[i].symbol)) } else { gone[i - n].1.clone() }), market }, left))
+}
+
+/// The indices bought and held over the sessions from [`WARMUP`] on, and from `later` on, where they are kept that far back.
+fn indices(src: &dyn DataSource, days: &[Day], capital: f64, later: usize) -> Vec<IndexRow> {
+    [("nifty50", src.index_daily()), ("nifty200", src.benchmark_daily("NIFTY_200_NSEI")), ("nifty500", src.benchmark_daily("NIFTY_500_NSEI"))]
+        .into_iter()
+        .map(|(id, bars)| {
+            let of = |from: usize| bench_series(&bars, &days[from..], capital).map(|s| account::figures(&s));
+            IndexRow { id: id.into(), whole: of(WARMUP), later: of(later) }
+        })
+        .filter(|r| r.whole.is_some() || r.later.is_some())
+        .collect()
+}
+
+/// The closes, for the accounts, of each stock with a signal to `keep`: from its first buy on.
+fn closes_of(look: &Look, cancel: &AtomicBool, tell: Tell, keep: impl Fn(&Signal) -> bool + Sync) -> Result<Closes, RunError> {
+    let list: Vec<u32> = look.of.iter().filter(|(_, r)| look.signals[(*r).clone()].iter().any(&keep)).map(|x| *x.0).collect();
+    let got = each(list.len(), cancel, &|_| tell("myaccount", 0, 1), |k| {
+        let bars = (look.stocks.bars)(list[k] as usize);
+        let p = Path::new(&bars, &look.stocks.market);
+        let first = look.signals[look.of[&list[k]].clone()].iter().filter(|s| keep(s)).find_map(|s| p.buy_after(s.bar as usize));
+        first.map(|first| (list[k], line_from(&p, first)))
+    })?;
+    Ok(got.into_iter().flatten().collect())
+}
+
+/// A stock's closes by session from bar `first` on, the last standing where it did not trade.
+fn line_from(p: &Path, first: usize) -> (u32, Vec<f32>) {
+    let bars = p.bars;
+    let mut j = first;
+    let closes = (p.at[first]..=p.at[bars.len() - 1])
+        .map(|at| {
+            while j + 1 < bars.len() && p.at[j + 1] <= at {
+                j += 1;
+            }
+            bars[j].close as f32
+        })
+        .collect();
+    (p.at[first] as u32, closes)
+}
+
+pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<RunResult, RunError> {
+    let tell = |phase: &str, done: usize, total: usize| progress(Progress { phase: phase.into(), done, total, ..Progress::default() });
+    let stopped = || cancel.load(Ordering::Relaxed);
+    let (stocks, left) = everyone(src, cancel, &tell)?;
+    let market = stocks.market.clone();
+    let sessions = market.days.len();
+    let n = stocks.names.len();
     let split = market.days[WARMUP + ((sessions - WARMUP) as f64 * LEARN) as usize];
-    let n = listed.len();
     let main = look(
-        Stocks {
-            names: listed.iter().map(|s| s.symbol.clone()).chain(gone.iter().map(|g| g.0.clone())).collect(),
-            bars: Box::new(|i| if i < n { trade::clean(src.daily(&listed[i].symbol)) } else { gone[i - n].1.clone() }),
-            market: market.clone(),
-        },
+        stocks,
         cancel,
         "entries",
         &tell,
@@ -841,25 +883,17 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         let (e, x, w) = plans[k];
         accounts.push(AccountRow { id: id.into(), entry: name(e), exit: EXITS[x].0.into(), build: PLANS[w].0.into(), whole: go(WARMUP), later: go(later) });
     }
-    let nifty = src.index_daily();
-    let indices = [("nifty50", nifty), ("nifty200", src.benchmark_daily("NIFTY_200_NSEI")), ("nifty500", src.benchmark_daily("NIFTY_500_NSEI"))]
-        .into_iter()
-        .map(|(id, bars)| {
-            let of = |from: usize| bench_series(&bars, &days[from..], pc.capital).map(|s| account::figures(&s));
-            IndexRow { id: id.into(), whole: of(WARMUP), later: of(later) }
-        })
-        .filter(|r| r.whole.is_some() || r.later.is_some())
-        .collect();
+    let indices = indices(src, days, pc.capital, later);
 
-    let earlier = earlier(src, &listed, days[0], choice.is_some().then_some((entry, exit, way)), cfg, cancel, &tell)?;
+    let earlier = earlier(src, &src.companies(), days[0], choice.is_some().then_some((entry, exit, way)), cfg, cancel, &tell)?;
     tell("done", 1, 1);
     let result = PlansResult {
         from: day_str(days[0]),
         to: day_str(days[sessions - 1]),
         split: day_str(split),
         sessions,
-        stocks: n + gone.len(),
-        gone: gone.len(),
+        stocks: n,
+        gone: left,
         liquid: main.liquid,
         capital: pc.capital,
         risk: pc.risk_pct,

@@ -5,6 +5,7 @@
  * as the journal's chart picture). The panel is panels/EdgeLabPanel; the
  * backtester and its assumptions are docs/edgelab/design.md.
  */
+import type { ExitPlan } from './my-exit';
 import type { SwingPlans } from './swing-plans';
 import { NSE_HOLIDAYS } from './market-clock';
 import { authHeaders } from './owner';
@@ -38,7 +39,7 @@ export interface RunSettings {
   [k: string]: unknown;
 }
 
-export type Mode = 'universe' | 'shortlists' | 'momentum' | 'plans';
+export type Mode = 'universe' | 'shortlists' | 'momentum' | 'plans' | 'exitPlan';
 export type OrbStop = { kind: 'orLow' } | { kind: 'atrFrac'; frac: number };
 export type DipTrigger = { kind: 'downDays'; n: number } | { kind: 'rsi2'; below: number };
 export type DipEntry = { kind: 'open' } | { kind: 'limitBelow'; pct: number };
@@ -458,6 +459,8 @@ export interface RunResult {
   momentum?: MomentumResult | null;
   /** The swing plans' answer (lib/swing-plans). */
   plans?: SwingPlans | null;
+  /** My exit plan's (lib/my-exit). */
+  exitPlan?: ExitPlan | null;
 }
 
 export interface Progress {
@@ -992,6 +995,10 @@ const PLAN_PHASES: Record<string, [string, number, number]> = {
   building: ['Trying the ways to put the money in: {0} of {1} stocks', 0.7, 0.8],
   account: ['Trading it as an account…', 0.8, 0.9],
   earlier: ['Looking at the years before 2018…', 0.9, 1],
+  // My exit plan's own, after the first.
+  draws: ['Finding strong stocks: {0} of {1}', 0.2, 0.5],
+  myexits: ['Selling by your plan and the others: {0} of {1} stocks', 0.5, 0.85],
+  myaccount: ['Trading each list as an account…', 0.85, 1],
 };
 
 export const progressFrac = (p: Progress | null | undefined): number => {
