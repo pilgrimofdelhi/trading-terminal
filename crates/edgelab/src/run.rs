@@ -11,7 +11,7 @@ use crate::data::DataSource;
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     /// `prepare`, `simulate` and `done` of the momentum portfolio; the studies' `delisted`, `setups`, `mysetups`, `parts`
-    /// and `myaccount`.
+    /// and `myaccount`; the Winners study's `winfind`, `winread` and `winjudge`.
     pub phase: String,
     pub done: usize,
     pub total: usize,
@@ -46,6 +46,9 @@ pub struct RunResult {
     /// My entry and exit's answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_plan: Option<crate::plans::setups::SetupsResult>,
+    /// The Winners study's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winners: Option<crate::plans::winners::WinnersResult>,
     /// Buying in parts's answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parts: Option<crate::plans::parts::PartsResult>,
@@ -73,6 +76,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     match cfg.mode {
         Mode::Parts => crate::plans::parts::run(src, cfg, cancel, progress),
         Mode::EntryPlan => crate::plans::setups::run(src, cfg, cancel, progress),
+        Mode::Winners => crate::plans::winners::run(src, cfg, cancel, progress),
         Mode::Momentum => crate::momentum::run(src, cfg, cancel, progress),
     }
 }

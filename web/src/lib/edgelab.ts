@@ -5,6 +5,7 @@
  * tests taken out since are told of in docs/edgelab/what-was-tried.md.
  */
 import type { EntryPlan } from './my-entry';
+import type { WinnersResult } from './winners';
 import { authHeaders } from './owner';
 import type { PartsResult } from './parts';
 import { reasonOf, type Result, troubleOf } from './trade';
@@ -12,7 +13,7 @@ import { reasonOf, type Result, troubleOf } from './trade';
 // ---------------------------------------------------------------- shapes
 
 /** What a run tests. */
-export type Mode = 'parts' | 'entryPlan' | 'momentum';
+export type Mode = 'parts' | 'entryPlan' | 'winners' | 'momentum';
 
 export type MomentumScore = 'twelveOne' | 'volAdjusted';
 
@@ -99,6 +100,8 @@ export interface RunResult {
   entryPlan?: EntryPlan | null;
   /** Buying in parts's (lib/parts). */
   parts?: PartsResult | null;
+  /** The Winners study's (lib/winners). */
+  winners?: WinnersResult | null;
 }
 
 export interface Progress {
@@ -195,6 +198,7 @@ export async function elcall<T>(path: string, init: { method?: string; body?: un
     const t = troubleOf(res.status, reason, notFound);
     if (res.status === 401) t.text = 'You are not signed in. Sign in from Settings → Account to use Edge Lab.';
     if (res.status === 403) t.text = 'Only the owner of this Stonky server can use Edge Lab.';
+    if (res.status === 404 && reason?.includes('no longer kept')) t.text = 'The drawings of this older study are no longer kept. Run it again to see them.';
     if (res.status === 409) t.text = reason ?? 'A run is already going: one at a time.';
     return { ok: false, trouble: t };
   }
@@ -284,7 +288,7 @@ export function pctTxt(v: number | null | undefined, d = 1, signed = false): str
 export const toneOf = (v: number | null | undefined): 'pos' | 'neg' | 'flat' => (v == null || !Number.isFinite(v) || Math.abs(v) < 1e-9 ? 'flat' : v > 0 ? 'pos' : 'neg');
 
 /** Each test as its runs are named. */
-export const MODE_WORD: Record<Mode, string> = { parts: 'buying in parts', entryPlan: 'my entry and exit', momentum: 'momentum' };
+export const MODE_WORD: Record<Mode, string> = { parts: 'buying in parts', entryPlan: 'my entry and exit', winners: 'winners study', momentum: 'momentum' };
 
 export function progressTxt(p: Progress | null | undefined): string {
   if (!p) return 'Starting…';
@@ -301,6 +305,9 @@ const STEPS: Record<string, [string, number, number]> = {
   setups: ['Finding your setups: {0} of {1} stocks', 0.2, 0.5],
   mysetups: ['Buying and selling them your way: {0} of {1} stocks', 0.5, 0.85],
   parts: ['Buying and selling them in ten ways: {0} of {1} stocks', 0.5, 0.8],
+  winfind: ['Following every rise over the 30-week average: {0} of {1} stocks', 0.2, 0.55],
+  winread: ['Reading the setups: {0} of {1} stocks', 0.55, 0.85],
+  winjudge: ['Comparing winners with failures…', 0.85, 1],
   myaccount: ['Trading it as an account…', 0.85, 1],
 };
 

@@ -5,7 +5,7 @@
  * make is answered here; anything not listed gets a 404 `{error}`, which shows
  * the panel's own error or empty state (worth auditing too).
  */
-import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
+import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_WINNER_STORIES, MOCK_WINNERS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 
@@ -575,6 +575,8 @@ export function answer(path, q) {
       if (path === `/api/edgelab/runs/${EL_MOM_RUN.id}`) return EDGE_LAB.momRun;
       if (path === `/api/edgelab/runs/${MOCK_MY_ENTRY.id}`) return MOCK_MY_ENTRY;
       if (path.startsWith('/api/edgelab/tracks/')) return MOCK_TRACK;
+      if (path.startsWith(`/api/edgelab/runs/${MOCK_WINNERS.id}/stories/`)) return winnerStory(path.split('/').at(-1));
+      if (path === `/api/edgelab/runs/${MOCK_WINNERS.id}`) return MOCK_WINNERS;
       if (path.startsWith('/api/edgelab/runs/')) return MOCK_PARTS;
       if (path.startsWith('/api/journal/trades/')) return { ...TRADE, bars: candles('MACPOWER', 60).map((r) => [r[0], r[1], r[2], r[3], r[4], r[5]]), stopMoves: [{ ts: NOW, why: 'initial', from: null, to: 2_350 }], timeline: [{ ts: NOW, kind: 'fill', text: 'Bought 1,818 at ₹2,401.60' }] };
       return undefined;
@@ -583,6 +585,9 @@ export function answer(path, q) {
 
 
 // ---------------------------------------------------------------- Edge Lab (panels/EdgeLabPanel)
+
+/** A Winners study's case drawn: one of the few kept, or the first of them in its place. */
+const winnerStory = (n) => MOCK_WINNER_STORIES[n] ?? Object.values(MOCK_WINNER_STORIES)[0];
 
 // The momentum portfolio (panels/edgelab-momentum) with long names; the studies are the server's own answers (mock-plans.mjs).
 const EL_CONFIG = { from: null, to: null, settings: { capital: 1_00_00_000, riskPct: 0.5 }, momentum: { scores: ['twelveOne', 'volAdjusted'], months: 1, universe: 300, topN: 25, buffer: 1.5, regime: true, slippagePct: 0.1, rfPct: 6 }, plans: { capital: 10_00_000 } };
@@ -606,7 +611,7 @@ const EL_META = ({ config: _config, result: _result, ...meta }) => meta;
 export const EDGE_LAB = {
   setups: { defaults: EL_CONFIG },
   // The newest first, as the server lists them.
-  runs: { runs: [EL_META(MOCK_PARTS), EL_META(MOCK_MY_ENTRY), EL_MOM_RUN, { ...EL_MOM_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'the test needs two and a half years of NIFTY 50’s days, and this server has 412 sessions', variants: [] }] },
+  runs: { runs: [EL_META(MOCK_PARTS), EL_META(MOCK_MY_ENTRY), EL_META(MOCK_WINNERS), EL_MOM_RUN, { ...EL_MOM_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'the test needs two and a half years of NIFTY 50’s days, and this server has 412 sessions', variants: [] }] },
   momRun: { ...EL_MOM_RUN, config: { ...EL_CONFIG, mode: 'momentum' }, result: { mode: 'momentum', setup: 'momentum', setupName: 'Cross-sectional momentum', from: '2019-05-20', to: '2026-12-15', days: 1_870, data: { stocks: 2_345 }, momentum: EL_MOMENTUM, notes: ['Rebalanced every 1 month(s) on the month’s last session; scores at that close, trades at the next open with 0.1% slippage a side and the journal’s delivery charges.', 'Both sides are price returns: dividends are in neither the stocks’ prices nor NIFTY’s index.'], warnings: [EL_MOMENTUM.survivorship] } },
   coverage: {
     stocks: 2_345, daily: { stocks: 2_345, from: '2018-01-01', to: '2026-12-15' }, intraday: { stocks: 812, from: '2024-04-01', to: '2026-12-15' }, financials: { stocks: 1_987, from: '2023-09-30', to: '2026-09-30' }, liquid: 812,

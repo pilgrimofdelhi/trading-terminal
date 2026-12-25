@@ -1,0 +1,101 @@
+/* The Winners study (panels/Winners, WinnerStory): loaded with its chunk. Theme variables only. */
+.wn { --wn-w: var(--info); --wn-l: var(--even); --wn-3: color-mix(in oklab, var(--alert) 80%, var(--text)); --wn-rest: color-mix(in oklab, var(--text) 32%, var(--surface)); }
+.wn [hidden] { display: none; }
+.wn h4 { margin: 0; font-size: .8125rem; font-weight: 600; }
+.wn h5 { margin: 10px 0 0; font-size: .75rem; font-weight: 600; }
+.wn-title { font-size: .9375rem; }
+.wn-box { padding: 8px 10px; }
+.wn small { display: block; color: var(--muted); font-size: .6875rem; font-weight: normal; line-height: 1.3; white-space: normal; }
+.wn-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 6px; }
+.wn-tile { border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wn-tile span { color: var(--muted); font-size: .6875rem; line-height: 1.3; overflow-wrap: anywhere; }
+.wn-tile b { font-size: 1.0625rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.wn-keys { display: inline-flex; flex-wrap: wrap; gap: 3px 12px; color: var(--muted); font-size: .6875rem; }
+.wn-key { display: inline-flex; align-items: center; gap: 5px; }
+.wn-key i { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--wn-w); }
+.wn-key i.l, .wn-key i.d50 { background: var(--wn-l); }
+.wn-key i.avg { background: var(--warn); }
+.wn-key i.rest { background: var(--wn-rest); }
+.wn-key i.d200 { background: var(--wn-3); }
+.wn-key i.est { opacity: .5; }
+
+/* The trait and stage tables */
+.wn .el-table td, .wn .el-table th { padding: 4px 6px; }
+.wn .el-table th[scope='row'] { white-space: normal; min-width: 130px; }
+.wn .wn-cases th[scope='row'] { min-width: 90px; }
+.wn-group th { text-align: left !important; padding-top: 10px !important; white-space: normal !important; }
+.wn-group th span { color: var(--text); font-weight: 600; }
+.wn .el-table .wn-does { text-align: left; }
+.wn-word { white-space: nowrap; }
+.wn-word i { font-style: normal; letter-spacing: 1px; margin-right: 5px; }
+.wn .el-table .wn-gaph { width: 30%; min-width: 120px; text-align: left; }
+.wn-gap { position: relative; height: 14px; margin: 0 6px; }
+.wn-gap::before { content: ''; position: absolute; left: 0; right: 0; top: 6.5px; height: 1px; background: var(--border); }
+.wn-gap i { position: absolute; }
+.wn-gap .line { top: 6px; height: 2px; background: var(--muted); }
+.wn-gap .dot { top: 2px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--wn-w); box-shadow: 0 0 0 1.5px var(--surface); }
+.wn-gap .dot.l { background: var(--wn-l); }
+.wn-stages thead th { white-space: normal !important; vertical-align: bottom; min-width: 62px; }
+
+.wn-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 6px; align-items: stretch; }
+.wn-bars { display: grid; grid-template-columns: auto 1fr auto auto; gap: 10px 8px; align-items: center; padding: 6px 0; }
+.wn-bar { display: contents; }
+.wn-bar > span:first-child, .wn-bar small { color: var(--muted); font-size: .6875rem; }
+.wn-bar b, .wn-bar small { text-align: right; font-weight: normal; font-variant-numeric: tabular-nums; }
+.wn-track { height: 18px; }
+.wn-track i { display: block; height: 100%; min-width: 1px; border-radius: 0 3px 3px 0; background: var(--wn-w); }
+.wn-checks { list-style: none; margin: 0; padding: 0; }
+.wn-checks li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 2px; border-bottom: 1px solid var(--grid); }
+.wn-held { white-space: nowrap; }
+.wn-held i { font-style: normal; }
+.wn-none { padding: 8px 0; }
+
+/* The list */
+.wn-find { width: auto; flex: 0 1 180px; }
+.wn-cases .el-link { min-height: 1.6em; text-align: left; }
+.wn-cases thead .el-link.on { color: var(--text); }
+.wn-cases td:last-child, .wn-cases th:last-child { text-align: left; }
+
+/* A story */
+.wn-strips { position: relative; outline: none; min-width: 0; touch-action: pan-y; }
+.wn-strips:focus-visible { outline: 2px solid var(--info); outline-offset: 4px; border-radius: 2px; }
+.wn-strips .wn-keys { display: flex; margin: 2px 0 4px; }
+.wn-read { position: sticky; top: -6px; z-index: 1; min-height: 4.4em; padding: 5px 0; line-height: 1.45; background: var(--surface); border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.wn-svg { display: block; overflow: visible; max-width: 100%; }
+.wn-svg text { font-family: inherit; font-size: 11px; fill: var(--muted); }
+.wn-svg .wn-val { fill: var(--text); }
+.wn-grid { stroke: var(--grid); }
+.wn-zero { stroke: var(--muted); }
+.wn-mark { stroke: var(--muted); stroke-dasharray: 3 3; pointer-events: none; }
+.wn-at { fill: color-mix(in oklab, var(--text) 12%, transparent); }
+.wn-tag rect { fill: var(--surface-3); stroke: var(--border); }
+.wn-tag text { fill: var(--text); font-size: 10.5px; }
+.wn-svg .up line { stroke: var(--bull-fill); }
+.wn-svg .up rect { fill: var(--bull-fill); }
+.wn-svg .down line { stroke: var(--bear-fill); }
+.wn-svg .down rect { fill: var(--bear-fill); }
+.wn-svg .w { fill: var(--wn-w); }
+.wn-svg .l { fill: var(--wn-l); }
+.wn-svg .rest { fill: var(--wn-rest); }
+.wn-svg .est { opacity: .5; }
+.wn-line { fill: none; stroke-width: 1.6; stroke-linejoin: round; stroke: var(--wn-w); }
+.wn-line.avg { stroke: var(--warn); }
+.wn-line.d50 { stroke: var(--wn-l); }
+.wn-line.d200 { stroke: var(--wn-3); }
+.wn-weeks { max-height: 70vh; overflow: auto; }
+.wn-weeks thead th { position: sticky; top: 0; background: var(--surface); white-space: normal !important; vertical-align: bottom; }
+.wn-own { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 0 18px; }
+.wn-own div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--grid); }
+.wn-own dt { color: var(--muted); }
+.wn-own dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+@container (max-width: 520px) {
+  /* Its last column says whether a trait counts: that stays in sight, the picture goes. */
+  .wn .el-table .wn-gaph { display: none; }
+  .wn .wn-traits td { white-space: normal; }
+  .wn .wn-traits th[scope='row'] { min-width: 86px; }
+  .wn .wn-traits td, .wn .wn-traits th { padding-left: 3px; padding-right: 3px; }
+  .wn-word, .wn .wn-traits thead th { white-space: normal; }
+  .wn-bars { grid-template-columns: auto 1fr auto; }
+  .wn-bar small { grid-column: 2 / -1; margin-top: -8px; text-align: left; }
+}

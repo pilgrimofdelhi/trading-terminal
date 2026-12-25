@@ -560,6 +560,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         warnings: std::iter::once(survivorship.clone()).chain(warnings).collect(),
         entry_plan: None,
         parts: None,
+        winners: None,
         momentum: Some(MomentumResult { portfolios, benchmarks, avg_universe: mean(&universe_sizes), rebalances: rebal.len(), survivorship }),
     })
 }

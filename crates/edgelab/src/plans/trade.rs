@@ -72,7 +72,7 @@ impl Calendar {
         Some(if self.days[i] == day { self.open[i] } else { self.close[i] })
     }
 
-    fn closed(&self, day: Day) -> Option<f64> {
+    pub(super) fn closed(&self, day: Day) -> Option<f64> {
         self.at(day).map(|i| self.close[i])
     }
 

@@ -4,6 +4,7 @@
 //!
 //! - [`setups`]: my entry and exit, the owner's setups with his exits;
 //! - [`parts`]: buying in parts, a larger position behind one tight stop;
+//! - [`winners`]: what the stocks that rose far had in common;
 //! - [`track`]: the main setup followed on days to come.
 //!
 //! What was tried before them and taken out is in docs/edgelab/what-was-tried.md.
@@ -39,6 +40,7 @@ pub mod parts;
 pub mod setups;
 pub mod track;
 pub mod trade;
+pub mod winners;
 
 use account::{Closes, Figures};
 use entries::Signal;

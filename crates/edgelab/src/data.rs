@@ -66,6 +66,18 @@ pub struct Quarter {
     pub profit: Option<f64>,
 }
 
+/// The day a quarter's results came out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResultsDay {
+    /// The quarter's last day.
+    pub quarter: Day,
+    pub day: Day,
+    /// From this day's close on they were surely known: the day after a real one; no earlier than the law's last day for
+    /// an estimate, which is made with what came after it.
+    pub known: Day,
+    pub estimated: bool,
+}
+
 /// A stock of the universe.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +108,14 @@ pub trait DataSource: Send + Sync {
     fn index_intraday(&self, from: Day, to: Day) -> Vec<Candle>;
     /// A company's quarterly results, oldest first; `None`: none kept.
     fn quarters(&self, symbol: &str) -> Option<Vec<Quarter>>;
+    /// A company's yearly results, oldest first, as [`Quarter`]s ending with the year; `None`: none kept.
+    fn years(&self, _symbol: &str) -> Option<Vec<Quarter>> {
+        None
+    }
+    /// The days its results came out, a quarter each, where one is known or can be told from `bars`.
+    fn results_days(&self, _symbol: &str, _bars: &[DayBar]) -> Vec<ResultsDay> {
+        Vec::new()
+    }
     /// The first and last day with 5-min bars kept, if any (for the coverage report).
     fn intraday_span(&self, symbol: &str) -> Option<(Day, Day)>;
     /// Every stock's delivery by day where NSE's delivery files are kept, by symbol:

@@ -139,6 +139,7 @@ const PANELS = [
   ['edgelab', { type: 'edgelab', tab: 'run' }],
   ['edgelab-results', { type: 'edgelab', tab: 'results' }],
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
+  ['edgelab-winners', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['financials', { type: 'financials' }],
@@ -183,6 +184,19 @@ const unfold = async (page) => {
   await page.locator('.el-fold').first().waitFor({ timeout: 8000 });
   await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
   await page.waitForTimeout(500);
+};
+/** Edge Lab's Winners study: a case opened, as it is with a week pointed at, and as a table. */
+const winnerStory = async (page) => {
+  await page.locator('.wn-cases .pick').first().click({ timeout: 8000 });
+  await page.waitForSelector('.wn-strips', { timeout: 6000 });
+  await page.locator('.wn-strips').focus();
+  for (let i = 0; i < 30; i++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(400);
+};
+const winnerWeeks = async (page) => {
+  await winnerStory(page);
+  await page.locator('.wn-story button', { hasText: 'Table' }).click();
+  await page.waitForTimeout(400);
 };
 const menuItem = (label) => async (page) => {
   await click('.tsb .layout-at .tsb-btn', 600)(page);
@@ -410,6 +424,9 @@ const SCENES = [
   ['edgelab-tracking-open', '.tk .el-chart', { type: 'edgelab', tab: 'tracking' }, unfold],
   ['edgelab-parts-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }, unfold],
   ['edgelab-my-entry-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }, unfold],
+  ['edgelab-winners-open', '.wn', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, unfold],
+  ['edgelab-winners-story', '.wn-strips', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, winnerStory],
+  ['edgelab-winners-weeks', '.wn-weeks', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, winnerWeeks],
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
   ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
   // Holdings → Analytics' Export: what the file holds, over the panel.

@@ -1,8 +1,8 @@
 # Edge Lab
 
-What the owner's ideas would have made after costs, on the history this server keeps. Three
+What the owner's ideas would have made after costs, on the history this server keeps. Four
 tests, a button each: Buying in parts (buying-in-parts.md), My entry and exit
-(my-entry-and-exit.md) and the Momentum portfolio (below). Tracking (tracking.md) follows one of
+(my-entry-and-exit.md), the Winners study (winners-study.md: what far risers had in common) and the Momentum portfolio (below). Tracking (tracking.md) follows one of
 them on days to come. What was tried before and taken out: what-was-tried.md.
 
 | | |
@@ -90,7 +90,8 @@ All routes are the owner's alone (401 signed out, 403 for another account):
 |---|---|
 | `GET /api/edgelab/setups` | the defaults a run starts from |
 | `GET /api/edgelab/coverage` | what data there is, by stock and year (cached 10 min) |
-| `POST /api/edgelab/runs` | `{mode: parts, entryPlan or momentum, …}`: `202 {id}`; 400 with the reason, also for a test no longer offered |
+| `POST /api/edgelab/runs` | `{mode: parts, entryPlan, winners or momentum, …}`: `202 {id}`; 400 with the reason, also for a test no longer offered |
 | `GET /api/edgelab/runs`, `…/{id}` | the list without results; one with its result, or its progress |
+| `GET …/{id}/stories/{n}` | one case of a Winners study, drawn |
 | `POST …/{id}/cancel`, `DELETE …/{id}` | 409 when not running; 409 while running |
 | `/api/edgelab/tracks…` | tracking.md |

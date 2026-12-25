@@ -530,7 +530,14 @@ async fn main() -> anyhow::Result<()> {
                         gone.into_iter().map(|(t, b)| (t, b.into_iter().map(|b| tradoor_edgelab::DayBar { day: b.day, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }).collect())).collect()
                     }),
                 });
-                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_companies(companies.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
+                // For the Winners study: a year of delivery, and the days results came out.
+                let (of_delivery, of_results) = (indices.clone(), indices.clone());
+                let delivery: edgelab::Delivery = Arc::new(move || of_delivery.nse_stocks().map(|b| b.delivery_history()).unwrap_or_default());
+                let came: edgelab::Came = Arc::new(move |ticker: &str| {
+                    let Some(b) = of_results.nse_stocks() else { return Default::default() };
+                    results_days::candidates(&b.results_meetings_of(ticker), &b.announcements_of(ticker))
+                });
+                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_companies(companies.clone()).with_delivery(delivery.clone()).with_results(came.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
                 let (trade_settings, charges_path) = (trade.clone(), cli.data_dir.join("journal").join("charges.json"));
                 let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
                 let lab = edgelab::EdgeLab::open(&cli.data_dir, sources, defaults);

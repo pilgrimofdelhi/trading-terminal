@@ -1,7 +1,7 @@
 /**
  * Edge Lab: what the owner's ideas would have made after costs, on this
- * server's history. Run (Buying in parts, My entry and exit and the Momentum
- * portfolio, a button each), Results (each with a view of its own, and the
+ * server's history. Run (Buying in parts, My entry and exit, the Winners study
+ * and the Momentum portfolio, a button each), Results (each with a view of its own, and the
  * Screener's quality score checked), Tracking (the owner's setup followed on
  * days to come, panels/Tracking) and Coverage (what data there is). See
  * lib/edgelab; what was tried and taken out: docs/edgelab/what-was-tried.md.
@@ -21,6 +21,7 @@ const QualityFilter = lazy(() => import('./QualityFilter'));
 /** Each study's results and their file: a chunk of their own, loaded with the first looked at. */
 const Parts = lazy(() => import('./Parts'));
 const EntryPlan = lazy(() => import('./MyEntry'));
+const Winners = lazy(() => import('./Winners'));
 /** Paper tracking, loaded when its tab is opened. */
 const Tracking = lazy(() => import('./Tracking'));
 
@@ -175,7 +176,7 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
           </Show>
           <Show when={!qview()}>
             <Show when={result()} fallback={<Empty file={file()} />}>
-              {(r) => <Results file={file()!} result={r()} />}
+              {(r) => <Results file={file()!} result={r()} panel={props.panel} />}
             </Show>
           </Show>
         </Show>
@@ -193,11 +194,12 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
 }
 
 /** Each test's own view. */
-function Results(props: { file: RunFile; result: RunResult }) {
+function Results(props: { file: RunFile; result: RunResult; panel: EdgeLabPanelState }) {
   return (
     <Suspense fallback={<div class="el-empty">Reading the results…</div>}>
       <Show when={props.result.parts}>{(p) => <Parts p={p()} />}</Show>
       <Show when={props.result.entryPlan}>{(p) => <EntryPlan p={p()} />}</Show>
+      <Show when={props.result.winners}>{(w) => <Winners r={w()} runId={props.file.id} panel={props.panel} />}</Show>
       <Show when={props.result.momentum}>{(m) => <MomentumResults file={props.file} result={props.result} momentum={m()} />}</Show>
     </Suspense>
   );
@@ -312,6 +314,9 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
       <Study {...study('entryPlan')} title="My entry and exit · your setups with your exits, every signal on every stock" go="Test my entry and exit">
         Strong stocks in an uptrend, bought when they come back near the 20-day average in a tight range, a flag, a base or a VCP: at the next open, or over the setup's high. Sold by your plan, or a wider trailing stop. The question is whether waiting for the setup beats a random day of the same stocks. Tracking works out from its result how long it needs.
       </Study>
+      <Study {...study('winners')} title="Winners study · what the stocks that rose far had in common" go="Run the winners study">
+        Every stock that set up in a new rise over its 30-week average, followed to the end of it. What did those that rose 50% or more have at the setup that the failures did not: growth, price, volume, pocket pivots, the market? Then their journey to the top, and each stock’s own story to look at. A study to learn from, not a rule to trade.
+      </Study>
       <section class="el-box sp-run" data-mode="momentum">
         <h3>Momentum portfolio · the strongest stocks, rebalanced monthly, against NIFTY bought and held</h3>
         <MomentumForm value={momentum()} onChange={setMom} />
@@ -369,7 +374,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
                     <td>{runLabel(r).split(' · ')[0]}</td>
                     <td>{r.from && r.to ? `${r.from} → ${r.to}` : '–'}</td>
                     <td class="el-left">
-                      <For each={r.variants}>{(v) => <span class="el-vchip" data-tip={v.label}>{`${v.id} ${pctTxt(v.aYear, 1, true)} a year`}</span>}</For>
+                      <For each={r.variants} fallback={r.mode === 'winners' ? MODE_WORD.winners : ''}>{(v) => <span class="el-vchip" data-tip={v.label}>{`${v.id} ${pctTxt(v.aYear, 1, true)} a year`}</span>}</For>
                     </td>
                     <td class={r.status === 'failed' ? 'neg' : 'el-dim'} data-tip={r.error ?? ''}>{r.status}</td>
                     <td>

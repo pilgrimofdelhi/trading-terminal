@@ -134,6 +134,10 @@
  * - Buying in parts: its button, one post, its progress; done, the question first, the ten plans against the run's own figures,
  *   the accounts at 1% and at the same worst fall, the file saved (--parts-shot DIR).
  *
+ * - Winners study: its button, one post, its progress; done, the scoreboard, the traits, the stages, the market and the
+ *   checklist against the run's own figures; the list filtered and sorted; a story opened, read week by week, as a table and
+ *   on the chart, and back to where the list was; a story the server cannot give; the file saved (--winners-shot DIR).
+ *
  * - Tracking: the rules and how long it needs before Start, one post, begun with nothing yet, the first positions after an
  *   evening, never a verdict before its time, the file saved, ended and still read (--tracking-shot DIR).
  *
@@ -169,7 +173,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
-import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
+import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_TRACK, MOCK_TRACKS, MOCK_WINNER_STORIES, MOCK_WINNERS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
@@ -652,7 +656,7 @@ async function edgeLab(browser) {
   });
   const box = page.locator('.sp-run[data-mode=momentum]');
   await box.waitFor({ timeout: 6000 });
-  check('edge lab: three tests, in their order', (await page.locator('.el-run .primary').allTextContents()).join(' | ') === 'Test buying in parts | Test my entry and exit | Run the portfolio');
+  check('edge lab: four tests, in their order', (await page.locator('.el-run .primary').allTextContents()).join(' | ') === 'Test buying in parts | Test my entry and exit | Run the winners study | Run the portfolio');
   await box.locator('input[placeholder="10000000"]').fill('2500000');
   const run = box.locator('.primary');
   await run.click();
@@ -786,6 +790,125 @@ async function buyingInParts(browser) {
   const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
   check('parts: the file', file.suggestedFilename() === `stonky-buying-in-parts-${plan.to}.md` && ['results', 'parts', 'rallies', 'before_after', 'accounts', 'accounts_money_not_set_aside', 'equal_fall', 'equal_invested', 'indices'].every((n) => text.includes(`csv ${n}\n`)) && text.includes('The fourth look at the same years'), file.suggestedFilename());
   check('parts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Edge Lab's Winners study, from its button to a story and the saved file, on the server's own answer (mock-winners.json). */
+async function winnersStudy(browser) {
+  const dir = args.includes('--winners-shot') ? args[args.indexOf('--winners-shot') + 1] : null;
+  const w = MOCK_WINNERS.result.winners;
+  let state = 'none';
+  let broken = false;
+  const posts = [];
+  const stories = [];
+  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/runs**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = 'running'), json({ id: MOCK_WINNERS.id }, 202);
+      if (url.includes('/stories/')) {
+        const n = Number(url.split('/').at(-1));
+        stories.push(n);
+        return broken ? json({ error: 'no such story' }, 404) : json(MOCK_WINNER_STORIES[n] ?? Object.values(MOCK_WINNER_STORIES)[0]);
+      }
+      const { result, config, ...meta } = MOCK_WINNERS;
+      const now = { ...meta, status: state };
+      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
+      return json(state === 'done' ? MOCK_WINNERS : { ...now, config, result: null, progress: { phase: 'winfind', done: 575, total: 2300, day: null } });
+    });
+  });
+  const go = page.locator('.sp-run[data-mode=winners] .primary');
+  await go.waitFor({ timeout: 8000 });
+  check('winners: its button', (await go.textContent()) === 'Run the winners study' && (await page.locator('.sp-run[data-mode=winners] button').count()) === 1);
+  if (dir) await page.screenshot({ path: `${dir}/run.png` });
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  check('winners: one post, its progress in words', posts.length === 1 && posts[0].mode === 'winners' && (await page.locator('.el-progress').innerText()).includes('Following every rise over the 30-week average: 575 of 2300 stocks'), JSON.stringify(posts));
+  state = 'done';
+  await page.waitForSelector('.wn-tiles', { timeout: 8000 });
+  const pct = (v) => `${Math.abs(v) < 0.5 ? 0 : v.toFixed(0)}%`.replace('-', '−');
+  const tiles = await page.locator('.wn-tile b').allTextContents();
+  const [all, s] = [w.cases.length, w.score];
+  check('winners: the scoreboard', tiles.join('|') === [all.toLocaleString('en-IN'), ...s.reached.map((n) => pct((n / all) * 100)), `${Math.round(s.weeks)} weeks`, pct(-s.back)].join('|'), tiles.join(' '));
+  const body = await page.locator('.wn').innerText();
+  check('winners: what it says is whole, and says how often these years were read', /fifth study of the same years/.test(body) && /restate/.test(body) && !/undefined|NaN|\{\d/.test(body));
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const words = { strong: '●●●Strong', some: '●●○Some', none: '○○○No real gap', few: 'Too few', built: 'Built in' };
+  let t = (await rows('.wn-traits')).filter((r) => r.length > 1);
+  check('winners: every trait with its counts and its word', t.length === 31 && t.every((r, i) => r[4].startsWith(words[w.traits[i].apart.verdict]) && r[0].endsWith(`${w.traits[i].known[0].toLocaleString('en-IN')} winners, ${w.traits[i].known[1].toLocaleString('en-IN')} failures`)), t[10]?.join(' '));
+  const missing = w.traits.findIndex((x) => x.winners === null);
+  check('winners: nothing known is a dash, not a nought', missing < 0 || t[missing][1] === '–', t[missing]?.join(' '));
+  await page.locator('.wn button', { hasText: 'Figures' }).click();
+  t = (await rows('.wn-traits')).filter((r) => r.length > 1);
+  check('winners: and how sure each is', t.every((r, i) => r.length === 8 && r[3] === (w.traits[i].apart.pairs === null ? '–' : w.traits[i].apart.pairs.toFixed(0))), t[10]?.join(' '));
+  await page.locator('.wn button', { hasText: 'Picture' }).click();
+  t = await rows('.wn-stages');
+  const stage = (id) => w.stages.find((x) => x.id === id);
+  check('winners: the journey, the quarters apart from the years', t[0].slice(1).join() === stage('above20').at.map(pct).join() && t.some((r) => r[0].startsWith('Profit growth (YoY), by the quarter')) && t.some((r) => r[0].startsWith('Profit growth, by the full year')), t[0].join(' '));
+  check('winners: what came before a top', (await rows('.wn-signs')).length === 11);
+  const bars = await page.locator('.wn-bar b').allTextContents();
+  check('winners: by market', bars.join() === w.byMarket.map((p) => { const [n, won] = [p.before.n + p.after.n, p.before.won + p.after.won]; return n ? pct((won / n) * 100) : '–'; }).join(), bars.join(' '));
+  check('winners: the checklist, or that there is none', (await page.locator('.wn-checks li').count()) === w.checks.length && (await page.locator('.wn-none').count()) === (w.checks.length ? 0 : 1));
+  // The panel scrolls: a window as tall as all of it for a picture.
+  const picture = async (name) => {
+    if (!dir) return;
+    await page.setViewportSize({ width: 1100, height: Math.min(9000, (await page.locator('.wn').evaluate((el) => el.scrollHeight)) + 260) });
+    await page.waitForTimeout(400);
+    await page.locator('.wn').screenshot({ path: `${dir}/${name}.png` });
+    await page.setViewportSize({ width: 1500, height: 1000 });
+    await page.waitForTimeout(200);
+  };
+  await picture('overview');
+  // The list: winners by their rise, then another order and other filters.
+  const best = w.cases.map((c, n) => ({ c, n })).filter((x) => x.c.outcome === 'winner').sort((a, b) => b.c.rise - a.c.rise);
+  t = await rows('.wn-cases');
+  check('winners: the list begins with the largest rise', t.length === Math.min(100, best.length) && t[0][0].startsWith(best[0].c.symbol) && t[0][2] === `+${pct(best[0].c.rise)}`, t[0].join(' '));
+  await page.locator('.wn-list select').first().selectOption('failure');
+  await page.locator('.wn-cases thead button', { hasText: 'Stock' }).click();
+  t = await rows('.wn-cases');
+  const failures = w.cases.filter((c) => c.outcome === 'failure').map((c) => c.symbol).sort();
+  check('winners: filtered and by name', t[0][0].startsWith(failures[0]) && (await page.locator('.wn-list .el-row .el-dim').first().textContent()) === `${failures.length.toLocaleString('en-IN')} of ${all.toLocaleString('en-IN')}`, t[0].join(' '));
+  await page.locator('.wn-find').fill('no such stock');
+  check('winners: none said so', (await page.locator('.wn-list .el-empty').count()) === 1);
+  await page.locator('.wn-find').fill('');
+  await page.locator('.wn-list select').first().selectOption('winner');
+  await page.locator('.wn-cases thead button', { hasText: 'Rise' }).click();
+  // A story: asked for when it is opened.
+  const story = MOCK_WINNER_STORIES[best[0].n];
+  await page.locator('.wn-cases .pick').first().click();
+  await page.waitForSelector('.wn-strips', { timeout: 6000 });
+  check('winners: one story asked for, the one clicked', stories.join() === String(best[0].n) && (await page.locator('.wn-story .wn-title').textContent()).endsWith(best[0].c.symbol));
+  const marks = await page.locator('.wn-tag').allTextContents();
+  check('winners: a candle a week, its marks', (await page.locator('.wn-svg').first().locator('g.up, g.down').count()) === story.days.length && marks.join() === ['START', 'SETUP', 'TOP', 'END'].filter((_, k) => story.marks[k] !== null).join(), marks.join(' '));
+  check('winners: a dot over each week with a pocket pivot', (await page.locator('.wn-svg circle').count()) === story.pivots.filter(Boolean).length);
+  const box = await page.locator('.wn-svg').first().boundingBox();
+  const at = 30;
+  await page.mouse.move(box.x + 46 + ((box.width - 52) / story.days.length) * (at + 0.5), box.y + 150);
+  const read = await page.locator('.wn-read').innerText();
+  check('winners: a week pointed at is read on every strip', /^Week to /.test(read) && /close/.test(read) && /volume/.test(read) && /stocks above 20-day/.test(read) && (await page.locator('.wn-at').count()) === (await page.locator('.wn-svg').count()), read);
+  await picture('story');
+  await page.locator('.wn-story button', { hasText: 'Table' }).click();
+  t = await rows('.wn-weeks');
+  check('winners: the same as a table, blank where nothing is known', t.length === story.days.length && t[0].length === 16 && t.every((r, i) => (story.average[i] === null) === (r[6] === '')) && !/undefined|NaN/.test(t.flat().join()), t[0].join(' '));
+  await picture('story-table');
+  if (best[0].c.market) {
+    await page.locator('.wn-story button', { hasText: 'Open the chart' }).click();
+    const linked = await page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace')).links.green.market);
+    await page.waitForTimeout(600);
+    const later = await page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace')).links.green.market);
+    check('winners: its button turns the linked chart to it', [linked, later].includes(`index:${best[0].c.market}`), later);
+  }
+  await page.keyboard.press('Escape');
+  check('winners: back to the list, on the row left', (await page.locator('.wn-story').count()) === 0 && (await page.evaluate(() => document.activeElement?.closest('[data-case]')?.getAttribute('data-case'))) === String(best[0].n));
+  broken = true;
+  await page.locator('.wn-cases .pick').nth(1).click();
+  await page.waitForSelector('.wn-story .el-trouble', { timeout: 6000 });
+  check('winners: a story that cannot be had is said, with another try', (await page.locator('.wn-story .el-trouble button').count()) === 1);
+  await page.locator('.wn-story button', { hasText: 'Back to the study' }).click();
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.wn .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('winners: the file, every setup in it', file.suggestedFilename() === `stonky-winners-study-${w.to}.md` && ['reached', 'traits', 'stages', 'before_the_top', 'by_market', 'by_year', 'by_setup', 'cases'].every((n) => text.includes(`csv ${n}\n`)) && text.split('csv cases\n')[1].split('```')[0].trim().split('\n').length === all + 1 && !/undefined|NaN/.test(text), file.suggestedFilename());
+  check('winners: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -7109,7 +7232,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

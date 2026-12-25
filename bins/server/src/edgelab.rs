@@ -15,6 +15,7 @@
 //!   `{data}/edgelab/runs/{id}.json` (0600, the folder 0700): its config, its
 //!   status and, once done, its results. A run left running by a restart is
 //!   marked failed when the server opens again. The newest [`KEEP`] are kept.
+//!   A Winners study's cases, drawn, are lines of `{data}/edgelab/stories/{id}.jsonl` beside it.
 //! - **Old runs**, of tests taken out since, are left where they are: neither
 //!   listed, nor counted, nor removed.
 //! - **Defaults** come from the Trade Plan's settings (capital) and the
@@ -28,7 +29,8 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -36,7 +38,7 @@ use serde_json::{json, Value};
 use tradoor_codec::Period;
 use tradoor_core::time::{DAY, MINUTE};
 use tradoor_core::{Candle, Interval};
-use tradoor_edgelab::data::{day_str, session_open_ms};
+use tradoor_edgelab::data::{day_str, session_open_ms, ResultsDay};
 use tradoor_edgelab::config::Mode;
 use tradoor_edgelab::{DataSource, Day, DayBar, Progress, Quarter, RunConfig, RunResult, StockInfo};
 use tradoor_store::{now_ms, DataDir};
@@ -51,6 +53,8 @@ pub mod tracking;
 
 /// Runs kept; older ones are removed when a new one starts.
 pub const KEEP: usize = 40;
+/// Winners studies whose cases are kept drawn: some 20 to 40 MB each.
+const KEEP_STORIES: usize = 8;
 /// Tests there were.
 const REMOVED: [&str; 4] = ["universe", "shortlists", "plans", "exitPlan"];
 /// The most a request's body may be.
@@ -115,6 +119,9 @@ pub type Actions = Arc<dyn Fn(&str) -> Daily + Send + Sync>;
 /// Every kept day's delivery by NSE ticker (bhavcopy.rs's delivery files).
 pub type Delivery = Arc<dyn Fn() -> HashMap<String, Vec<(i64, f64, f64)>> + Send + Sync>;
 
+/// What NSE and the filings say of a ticker's results days: its board meetings, and what it filed (results_days.rs).
+pub type Came = Arc<dyn Fn(&str) -> [Vec<crate::results_days::Candidate>; 2] + Send + Sync>;
+
 /// What only a test of every company reads.
 pub struct Companies {
     /// The companies listed now, by symbol: no funds.
@@ -135,6 +142,7 @@ pub struct ServerSource {
     daily_of: Mutex<HashMap<String, Arc<Daily>>>,
     delivery: Option<Delivery>,
     companies: Option<Arc<Companies>>,
+    came: Option<Came>,
 }
 
 fn market(symbol: &str) -> Option<MarketRef> {
@@ -159,6 +167,7 @@ impl ServerSource {
             daily_of: Mutex::new(HashMap::new()),
             delivery: None,
             companies: None,
+            came: None,
         }
     }
 
@@ -172,6 +181,17 @@ impl ServerSource {
     pub fn with_delivery(mut self, d: Delivery) -> Self {
         self.delivery = Some(d);
         self
+    }
+
+    /// With the days results came out, for the Winners study.
+    pub fn with_results(mut self, c: Came) -> Self {
+        self.came = Some(c);
+        self
+    }
+
+    fn page(&self, symbol: &str) -> Option<crate::financials::Company> {
+        let bytes = std::fs::read(self.financials.join(financials_file(&self.ticker_of(symbol)))).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 
     fn ticker_of(&self, symbol: &str) -> String {
@@ -270,9 +290,17 @@ impl DataSource for ServerSource {
     }
 
     fn quarters(&self, symbol: &str) -> Option<Vec<Quarter>> {
-        let bytes = std::fs::read(self.financials.join(financials_file(&self.ticker_of(symbol)))).ok()?;
-        let c: crate::financials::Company = serde_json::from_slice(&bytes).ok()?;
-        quarters_of(&c)
+        quarters_of(&self.page(symbol)?)
+    }
+
+    fn years(&self, symbol: &str) -> Option<Vec<Quarter>> {
+        years_of(&self.page(symbol)?)
+    }
+
+    fn results_days(&self, symbol: &str, bars: &[DayBar]) -> Vec<ResultsDay> {
+        let (Some(came), Some(last)) = (&self.came, bars.last()) else { return Vec::new() };
+        let [meetings, filings] = came(&self.ticker_of(symbol));
+        results_known(&meetings, &filings, &bars.iter().map(|b| (b.day, b.volume)).collect::<Vec<_>>(), last.day)
     }
 
     fn intraday_span(&self, symbol: &str) -> Option<(Day, Day)> {
@@ -314,9 +342,29 @@ impl DataSource for ServerSource {
     }
 }
 
+/// A stock's results days, and from which day on each quarter's figures were surely known: the day after a real one (they
+/// come in the evening as often as not); for an estimate, made with the volumes up to the first day after the deadline,
+/// no earlier than that day.
+fn results_known(meetings: &[crate::results_days::Candidate], filings: &[crate::results_days::Candidate], volumes: &[(Day, f64)], today: Day) -> Vec<ResultsDay> {
+    use crate::results_days as rd;
+    rd::merged(rd::real_days(meetings, filings, today), volumes, today)
+        .into_iter()
+        .map(|r| ResultsDay { quarter: r.quarter, day: r.day, known: 1 + if r.estimated { r.day.max(rd::deadline(r.quarter)) } else { r.day }, estimated: r.estimated })
+        .collect()
+}
+
 /// A company page's quarterly sales (or revenue) and net profit by quarter end, oldest first.
 pub fn quarters_of(c: &crate::financials::Company) -> Option<Vec<Quarter>> {
-    let t = c.tables.get("quarters")?;
+    figures_of(c, "quarters")
+}
+
+/// The same of its full years, by year end. The last twelve months (`TTM`) and years of another length are none.
+pub fn years_of(c: &crate::financials::Company) -> Option<Vec<Quarter>> {
+    figures_of(c, "profit-loss")
+}
+
+fn figures_of(c: &crate::financials::Company, table: &str) -> Option<Vec<Quarter>> {
+    let t = c.tables.get(table)?;
     let line = |names: &[&str]| t.rows.iter().find(|r| names.iter().any(|n| r.label.eq_ignore_ascii_case(n))).map(|r| r.values.clone());
     let (sales, profit) = (line(&["Sales", "Revenue"]), line(&["Net Profit"]));
     let mut out: Vec<Quarter> = t
@@ -486,7 +534,32 @@ impl EdgeLab {
         self.runs_dir().join(format!("{id}.json"))
     }
 
+    /// The Winners study's cases drawn, a line each: beside its run, as they are many and read one at a time.
+    fn stories(&self, id: &str) -> PathBuf {
+        self.dir.join("stories").join(format!("{id}.jsonl"))
+    }
+
+    fn save_stories(&self, id: &str, stories: &[tradoor_edgelab::plans::winners::Story]) {
+        let mut bytes = Vec::new();
+        for s in stories {
+            if serde_json::to_writer(&mut bytes, s).is_err() {
+                return tracing::warn!("edgelab: a run's stories could not be written");
+            }
+            bytes.push(b'\n');
+        }
+        if let Err(e) = tradoor_brokers::config::write_private(&self.stories(id), &bytes) {
+            tracing::warn!(error = %e, "edgelab: a run's stories could not be written");
+        }
+    }
+
+    /// One case of a run, as it was written: its line of the file.
+    pub fn story(&self, id: &str, n: usize) -> Option<String> {
+        let text = valid_id(id).then(|| std::fs::read_to_string(self.stories(id)).ok()).flatten()?;
+        text.lines().nth(n).map(str::to_string)
+    }
+
     fn remove_run(&self, id: &str) -> bool {
+        let _ = std::fs::remove_file(self.stories(id));
         std::fs::remove_file(self.path(id)).is_ok()
     }
 
@@ -562,6 +635,7 @@ impl EdgeLab {
         let version = match cfg.mode {
             Mode::EntryPlan => Some(tradoor_edgelab::plans::setups::VERSION),
             Mode::Parts => Some(tradoor_edgelab::plans::parts::VERSION),
+            Mode::Winners => Some(tradoor_edgelab::plans::winners::VERSION),
             Mode::Momentum => None,
         };
         let stamp = version.and_then(|v| Some(format!("{v}|{}", (self.source)().stamp()?)));
@@ -611,6 +685,9 @@ impl EdgeLab {
                 }
             };
             tracing::info!(id = run_id, status, secs = started.elapsed().as_secs(), "edgelab: run ended");
+            if let Some(w) = result.as_ref().and_then(|r| r.winners.as_ref()) {
+                me.save_stories(&run_id, &w.stories);
+            }
             let file = RunFile { meta: RunMeta { stamp, ..meta_of(&run_id, status, now, &cfg, result.as_ref(), error) }, config: cfg, result };
             me.save(&file);
             *me.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -644,6 +721,10 @@ impl EdgeLab {
     fn prune(&self) {
         for m in self.metas().into_iter().filter(|m| m.status != "running").skip(KEEP) {
             self.remove_run(&m.id);
+        }
+        // One about to be written takes a place.
+        for m in self.metas().into_iter().filter(|m| m.mode == Mode::Winners && m.status == "done").skip(KEEP_STORIES - 1) {
+            let _ = std::fs::remove_file(self.stories(&m.id));
         }
     }
 
@@ -753,6 +834,7 @@ pub fn router<S>(api: EdgeLabApi) -> Router<S> {
         .route("/runs", get(runs).post(start))
         .route("/runs/{id}", get(run_get).delete(run_delete))
         .route("/runs/{id}/cancel", post(run_cancel))
+        .route("/runs/{id}/stories/{n}", get(story_get))
         .route("/tracks", get(tracks).post(track_start))
         .route("/tracks/{id}", get(track_get))
         .route("/tracks/{id}/end", post(track_end))
@@ -795,7 +877,7 @@ async fn start(State(api): State<EdgeLabApi>, headers: HeaderMap, bytes: Bytes) 
     let Value::Object(given) = given else { return Err(ApiError::bad_request("the body must be a JSON object")) };
     let mode = given.get("mode").and_then(Value::as_str).unwrap_or("");
     if serde_json::from_value::<Mode>(json!(mode)).is_err() {
-        return Err(ApiError::bad_request(if REMOVED.contains(&mode) { "This test is no longer offered: docs/edgelab/what-was-tried.md tells what it found" } else { "say which test to run: parts, entryPlan or momentum" }));
+        return Err(ApiError::bad_request(if REMOVED.contains(&mode) { "This test is no longer offered: docs/edgelab/what-was-tried.md tells what it found" } else { "say which test to run: parts, entryPlan, winners or momentum" }));
     }
     let mut merged = serde_json::to_value(api.lab.defaults()).unwrap_or(Value::Null);
     for (k, v) in given {
@@ -817,6 +899,14 @@ async fn run_get(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id):
     owner(&api, headers).await?;
     let lab = api.lab.clone();
     blocking(move || lab.get(&id)).await?.map(Json).ok_or_else(|| ApiError::not_found("no such run"))
+}
+
+/// One case of a Winners study, by its place in the run's list. It never changes.
+async fn story_get(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath((id, n)): UrlPath<(String, usize)>) -> ApiResult<Response> {
+    owner(&api, headers).await?;
+    let lab = api.lab.clone();
+    let body = blocking(move || lab.story(&id, n)).await?.ok_or_else(|| ApiError::not_found("the drawings of this study are no longer kept: run it again to see them"))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=3600"), (header::VARY, "x-tradoor-session")], body).into_response())
 }
 
 async fn run_cancel(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {

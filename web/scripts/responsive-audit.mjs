@@ -107,6 +107,7 @@ const PANELS = [
   ['edgelab-tracking', { type: 'edgelab', tab: 'tracking' }],
   ['edgelab-parts', { type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }],
   ['edgelab-my-entry', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }],
+  ['edgelab-winners', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['filings-stock', { type: 'filings', scope: 'stock' }],
@@ -445,6 +446,10 @@ const SCENES = [
     await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
     await page.waitForTimeout(500);
   }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }) }],
+  ['edgelab-winners-story', '.wn-strips', async (page) => {
+    await page.locator('.wn-cases .pick').first().click({ timeout: 6000 });
+    await page.waitForSelector('.wn-strips', { timeout: 6000 });
+  }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }) }],
   ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
   ['stock360-quality', '.q-360', click('.q-360 .q-info'), { doc: workspaceWith({ type: 'stock360' }) }],
   // Markup's toolbar with a rectangle's controls, the most it shows; a phone opens it from its menu.

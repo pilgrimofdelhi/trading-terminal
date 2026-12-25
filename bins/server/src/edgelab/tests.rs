@@ -425,6 +425,10 @@ fn real_shaped(dir: &Path, stocks: usize, days: usize) -> Arc<EdgeLab> {
             }
             let open = px * (1.0 + (unit() - 0.5) * 0.01);
             px = (px * (1.0 + common[i] + if up { 0.0012 } else { -0.0012 } + (unit() - 0.5) * 0.05)).max(1.0);
+            // A day of 4% or more now and then, the market's way as a rule.
+            if (k * 31 + i * 17) % 61 == 0 {
+                px *= if (common[i] > 0.0) == (i % 5 > 0) { 1.045 } else { 0.955 };
+            }
             // Away for two months.
             if kind == 5 && (days / 2..days / 2 + 40).contains(&i) {
                 continue;
@@ -445,6 +449,10 @@ fn real_shaped(dir: &Path, stocks: usize, days: usize) -> Arc<EdgeLab> {
         crate::bhavcopy::tests::put_day(&nse, *d, text);
     }
     crate::bhavcopy::tests::build(&nse);
+    pages(dir, stocks, *dates.last().unwrap());
+    let traded = dates[dates.len().saturating_sub(260)..].to_vec();
+    let delivery: Delivery = Arc::new(move || (0..stocks).map(|k| (format!("CO{k}"), traded.iter().map(|d| (*d, 30.0 + ((d * 7 + k as i64 * 13) % 41) as f64, 1_000.0)).collect())).collect());
+    let came: Came = Arc::new(meetings);
     let (a, b) = (nse.clone(), nse.clone());
     let companies = Arc::new(Companies {
         listed: Box::new(move || a.symbols().into_iter().filter(|s| s.2.starts_with("INE")).map(|s| s.0).collect()),
@@ -452,10 +460,157 @@ fn real_shaped(dir: &Path, stocks: usize, days: usize) -> Arc<EdgeLab> {
     });
     let (intraday, data) = (Intraday::open(dir), dir.to_path_buf());
     let source: Sources = Arc::new(move || {
-        let listing: Listing = Arc::new(HashMap::new);
-        Arc::new(ServerSource::new(&data, intraday.clone(), &listing, Arc::new(|_: &str| Daily::default())).with_companies(companies.clone())) as Arc<dyn DataSource>
+        let listing: Listing = Arc::new(move || (0..stocks).map(|k| (format!("CO{k}_NS"), format!("CO{k}"))).collect());
+        Arc::new(ServerSource::new(&data, intraday.clone(), &listing, Arc::new(|_: &str| Daily::default())).with_companies(companies.clone()).with_delivery(delivery.clone()).with_results(came.clone())) as Arc<dyn DataSource>
     });
     EdgeLab::open(dir, source, Arc::new(RunConfig::default)).unpaused()
+}
+
+/// Pages as screener.in's are kept: thirteen quarters and ten years to `last`, the last twelve months a column of the
+/// years; one company in seven has none.
+fn pages(dir: &Path, stocks: usize, last: i64) {
+    use crate::results_days::{quarter_end_before, quarter_name};
+    std::fs::create_dir_all(dir.join("financials")).unwrap();
+    for k in (0..stocks).filter(|k| k % 7 != 6) {
+        let back = |n: usize, by: usize| { let mut v = vec![]; let mut q = quarter_end_before(last - 50); while v.len() < n { if by == 1 || quarter_name(q).starts_with("Mar") { v.push(quarter_name(q)); } q = quarter_end_before(q); } v.reverse(); v };
+        let line = |label: &str, n: usize, from: f64, step: f64| json!({ "label": label, "values": (0..n).map(|i| ((from * (1.0 + step * i as f64 + 0.15 * ((i * 5 + k * 3) as f64).sin())) * 10.0).round() / 10.0).collect::<Vec<_>>() });
+        let (quarters, mut years) = (back(13, 1), back(10, 4));
+        years.push("TTM".into());
+        let step = (k % 9) as f64 / 100.0 - 0.01;
+        let page = json!({ "ticker": format!("CO{k}"), "fetched_at": 0, "consolidated": true, "ratios": [], "tables": {
+            "quarters": { "columns": quarters, "rows": [line("Sales", 13, 200.0, step), line("Net Profit", 13, 20.0, step * 1.5)] },
+            "profit-loss": { "columns": years, "rows": [line("Sales", 11, 500.0, 0.1 + step), line("Net Profit", 11, 50.0, 0.1 + step)] },
+        } });
+        std::fs::write(dir.join("financials").join(format!("CO{k}.json")), page.to_string()).unwrap();
+    }
+}
+
+/// Two companies in three told NSE of the meetings their results came out of.
+fn meetings(ticker: &str) -> [Vec<crate::results_days::Candidate>; 2] {
+    let k: i64 = ticker.trim_start_matches("CO").parse().unwrap_or(0);
+    let mut q = crate::results_days::quarter_end_before(21_000);
+    let mut out = Vec::new();
+    while k % 3 != 0 && q > 17_000 {
+        let day = q + 25 + (k + q) % 18;
+        out.push(crate::results_days::Candidate { day, listed: Some(day - 7), text: "Financial Results".into() });
+        q = crate::results_days::quarter_end_before(q);
+    }
+    [out, Vec::new()]
+}
+
+#[test]
+fn the_winners_study_on_the_files_and_its_stories_the_owner_s_alone() {
+    let dir = temp_dir("winners");
+    let _gone = Gone(dir.clone());
+    let lab = real_shaped(&dir, 120, 1_100);
+    let cfg = RunConfig { mode: Mode::Winners, ..RunConfig::default() };
+    let id = lab.start(cfg.clone()).unwrap();
+    let v = finished(&lab, &id);
+    assert_eq!(v["status"], "done", "{}", v["error"]);
+    let w = &v["result"]["winners"];
+    let cases = w["cases"].as_array().unwrap();
+    assert!(cases.len() > 60 && w["score"]["winners"].as_u64() > Some(5) && w["withResults"][0].as_u64() > Some(30), "{}", w["score"]);
+    assert_eq!((w["stocks"].as_u64(), w["gone"].as_u64(), v["variants"].as_array().map(Vec::len)), (Some(114), Some(12), Some(0)));
+    assert_eq!(w["traits"].as_array().map(Vec::len), Some(31));
+    for g in ["growth", "years", "price", "volume", "market"] {
+        assert!(w["traits"].as_array().unwrap().iter().any(|t| t["group"] == g && t["known"][0].as_u64() > Some(0)), "{g}");
+    }
+    same_keys(&v, include_str!("../../../../web/scripts/mock-winners.json"));
+    // The same days again: the answer there is.
+    assert_eq!(lab.start(cfg).unwrap(), id);
+    // A file of its own, a line a case, as private as the run.
+    use std::os::unix::fs::PermissionsExt;
+    let kept = dir.join(format!("edgelab/stories/{id}.jsonl"));
+    assert_eq!((std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, std::fs::read_to_string(&kept).unwrap().lines().count()), (0o600, cases.len()));
+    assert!(w.get("stories").is_none());
+    let one: Value = serde_json::from_str(&lab.story(&id, 3).unwrap()).unwrap();
+    assert_eq!((&one["symbol"], &one["days"][one["marks"][0].as_u64().unwrap() as usize]), (&cases[3]["symbol"], &cases[3]["start"]));
+    // Results on their days, and those of a company with a page and meetings at real ones.
+    let all: Vec<Value> = (0..cases.len()).map(|n| serde_json::from_str(&lab.story(&id, n).unwrap()).unwrap()).collect();
+    let sources: std::collections::BTreeSet<&str> = all.iter().flat_map(|s| s["quarters"].as_array().unwrap()).map(|g| g["source"].as_str().unwrap()).collect();
+    assert!(sources.contains("real") && sources.contains("lag"), "{sources:?}");
+    // The page's mocks of them, by their places in its list.
+    let mocks: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../../../../web/scripts/mock-winner-stories.json")).unwrap();
+    same_keys(&json!({ "s": all }), &json!({ "s": mocks.values().collect::<Vec<_>>() }).to_string());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let app: axum::Router = axum::Router::new().nest("/api/edgelab", router(EdgeLabApi { lab: lab.clone(), auth: auth() }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        let get = |who: &'static str, p: String| http.get(format!("http://{addr}/api/edgelab/runs/{p}")).header("x-who", who).send();
+        let story = format!("{id}/stories/3");
+        assert_eq!([get("", story.clone()).await.unwrap().status(), get("other", story.clone()).await.unwrap().status()], [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN]);
+        let r = get("owner", story).await.unwrap();
+        assert!(r.status() == 200 && r.headers()["cache-control"].to_str().unwrap().starts_with("private"));
+        assert_eq!(r.text().await.unwrap().parse::<Value>().unwrap(), one);
+        for p in [format!("{id}/stories/{}", cases.len()), "..%2F..%2Fsecrets/stories/0".into(), "none/stories/0".into()] {
+            assert_eq!(get("owner", p.clone()).await.unwrap().status(), StatusCode::NOT_FOUND, "{p}");
+        }
+    });
+    // Only the newest studies' drawings are kept, their results all the same.
+    let one = lab.load(&id).unwrap();
+    for k in 0..KEEP_STORIES {
+        let mut f = one.clone();
+        (f.meta.id, f.meta.created_at) = (format!("20991202-1000{k:02}-bbbbbb"), one.meta.created_at - 1 - k as i64);
+        lab.save(&f);
+        lab.save_stories(&f.meta.id, &[]);
+    }
+    lab.prune();
+    let drawn = std::fs::read_dir(dir.join("edgelab/stories")).unwrap().count();
+    assert_eq!((drawn, lab.list().len(), kept.exists()), (KEEP_STORIES - 1, KEEP_STORIES + 1, true));
+    // Gone with its run.
+    assert!(lab.delete(&id).unwrap() && !kept.exists() && lab.story(&id, 3).is_none());
+}
+
+#[test]
+fn figures_count_from_the_day_after_or_the_deadline() {
+    use crate::results_days::Candidate;
+    let d = |s: &str| tradoor_edgelab::data::parse_day(s).unwrap();
+    // Volume by the day to February 2025: a spike on 9 August for June, one on 20 January for December.
+    let volumes: Vec<(Day, f64)> = (d("2024-01-01")..d("2025-02-28")).filter(|x| (x + 3).rem_euclid(7) < 5).map(|x| (x, if x == d("2024-08-09") || x == d("2025-01-20") { 900.0 } else { 100.0 })).collect();
+    let met = [Candidate { day: d("2024-11-08"), listed: Some(d("2024-11-01")), text: "Financial Results".into() }];
+    let of = |upto: Day| results_known(&met, &[], &volumes.iter().copied().filter(|v| v.0 <= upto).collect::<Vec<_>>(), upto).into_iter().map(|r| (r.quarter, (r.day, r.known, r.estimated))).collect::<HashMap<_, _>>();
+    let all = of(d("2025-02-27"));
+    assert_eq!(all[&d("2024-09-30")], (d("2024-11-08"), d("2024-11-09"), false));
+    assert_eq!(all[&d("2024-06-30")], (d("2024-08-09"), d("2024-08-15"), true));
+    // Whatever day it is asked on, what is said to be known by then was so then.
+    for x in (d("2024-06-01")..d("2025-02-27")).filter(|x| (x + 3).rem_euclid(7) < 5) {
+        let then = of(x);
+        let known = |l: &HashMap<Day, (Day, Day, bool)>| l.iter().filter(|(_, r)| r.1 <= x).map(|(q, r)| (*q, *r)).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(known(&then), known(&all), "{}", day_str(x));
+    }
+    // Years: by the year's end, the last twelve months none.
+    let c: crate::financials::Company = serde_json::from_value(json!({ "ticker": "X", "fetched_at": 0, "consolidated": true, "ratios": [], "tables": { "profit-loss": { "columns": ["Mar 2023", "Mar 2024", "TTM"], "rows": [{ "label": "Revenue", "values": [100.0, 120.0, 130.0] }, { "label": "Net Profit", "values": [10.0, null, 13.0] }] } } })).unwrap();
+    assert_eq!(years_of(&c).unwrap().iter().map(|q| (day_str(q.end), q.sales, q.profit)).collect::<Vec<_>>(), [("2023-03-31".into(), Some(100.0), Some(10.0)), ("2024-03-31".into(), Some(120.0), None)]);
+    assert_eq!(quarters_of(&c), None);
+}
+
+/// The study counts the market's breadth as the Breadth panel does, day by day.
+#[test]
+fn the_studys_breadth_is_the_breadth_panels() {
+    use tradoor_edgelab::plans::{trade, winners::find};
+    let m = generate(Spec { stocks: 40, days: 420, intraday_days: 0, ..Spec::default() });
+    let market = trade::Calendar::new(&m.nifty);
+    let mut tracker = crate::screens::Tracker::default();
+    for d in &market.days {
+        let rows: Vec<(usize, crate::screens::Bar)> = m.stocks.iter().enumerate().filter_map(|(k, s)| m.daily[&s.symbol].iter().find(|b| b.day == *d).map(|b| (k, crate::screens::Bar { day: b.day, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }))).collect();
+        tracker.add_day(*d, &rows);
+    }
+    let tally = find::Tally::new(market.days.len(), std::iter::empty());
+    for s in &m.stocks {
+        find::scan(&trade::Path::new(&m.daily[&s.symbol], &market), &market, &[None, None], &tally);
+    }
+    let ours = find::Market::new(tally, &market);
+    let part = |a: u32, of: u32| (of > 0).then(|| a as f64 / of as f64 * 100.0);
+    assert_eq!(tracker.breadth.len(), market.days.len() - 1, "the first day has none before it");
+    for b in &tracker.breadth {
+        let i = market.at(b.day).unwrap();
+        assert_eq!([ours.above[0][i], ours.above[1][i], ours.above[2][i]], [part(b.above20, b.of20), part(b.above50, b.of50), part(b.above200, b.of200)], "{}", day_str(b.day));
+        assert_eq!([ours.up4[i], ours.down4[i], ours.highs[i], ours.lows[i]], [b.up4, b.down4, b.highs, b.lows], "{}", day_str(b.day));
+    }
+    assert!(tracker.breadth.iter().map(|b| b.up4 + b.highs).sum::<u32>() > 0 && tracker.breadth.last().unwrap().of200 > 0);
 }
 
 fn finished(lab: &Arc<EdgeLab>, id: &str) -> Value {
@@ -538,11 +693,13 @@ fn the_studies_on_the_files_as_the_server_keeps_them() {
 fn time_the_studies() {
     let dir = temp_dir("plans-time");
     let _gone = Gone(dir.clone());
-    let lab = real_shaped(&dir, 2_300, 2_000);
+    // Fewer for the page's own answer: `STUDY_STOCKS=260`.
+    let stocks = std::env::var("STUDY_STOCKS").ok().and_then(|n| n.parse().ok()).unwrap_or(2_300);
+    let lab = real_shaped(&dir, stocks, 2_000);
     let started = std::time::Instant::now();
     (lab.source)().gone(&AtomicBool::new(false));
     let left = started.elapsed();
-    for (mode, file) in [(Mode::Parts, "PARTS_JSON"), (Mode::EntryPlan, "ENTRY_PLAN_JSON"), (Mode::Momentum, "MOMENTUM_JSON")] {
+    for (mode, file) in [(Mode::Parts, "PARTS_JSON"), (Mode::EntryPlan, "ENTRY_PLAN_JSON"), (Mode::Winners, "WINNERS_JSON"), (Mode::Momentum, "MOMENTUM_JSON")] {
         // The most memory from here on: making the market took its own.
         let _ = std::fs::write("/proc/self/clear_refs", "5");
         let started = std::time::Instant::now();
@@ -550,9 +707,11 @@ fn time_the_studies() {
         let v = finished(&lab, &id);
         assert_eq!(v["status"], "done", "{}", v["error"]);
         let peak = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default().to_string();
-        println!("{mode:?}, 2,300 stocks x 2,000 days: {:?}, reading those that left {left:?}; {peak}; {} bytes", started.elapsed(), v.to_string().len());
+        println!("{mode:?}, {stocks} stocks x 2,000 days: {:?}, reading those that left {left:?}; {peak}; {} bytes", started.elapsed(), v.to_string().len());
         if let Ok(path) = std::env::var(file) {
-            std::fs::write(path, v.to_string()).unwrap();
+            std::fs::write(&path, v.to_string()).unwrap();
+            // The Winners study's stories beside it.
+            let _ = std::fs::copy(lab.stories(&id), format!("{path}l"));
         }
     }
 }

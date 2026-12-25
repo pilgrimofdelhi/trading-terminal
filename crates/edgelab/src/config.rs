@@ -16,6 +16,8 @@ pub enum Mode {
     Parts,
     /// The owner's setups with his exits ([`crate::plans::setups`]).
     EntryPlan,
+    /// What far risers had in common ([`crate::plans::winners`]).
+    Winners,
     /// A cross-sectional momentum portfolio on daily bars against NIFTY.
     Momentum,
 }
