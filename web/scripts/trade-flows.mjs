@@ -2147,6 +2147,57 @@ async function noteSettings(browser) {
   await context.close();
 }
 
+/** Market Breadth's charts (owner, 2026-12-25): six, even; pointed at, the day and its figures on all; dragged, back in time. */
+async function breadthCharts(browser) {
+  const dir = args.includes('--breadth-shot') ? args[args.indexOf('--breadth-shot') + 1] : null;
+  // 300 made-up sessions, so that there is a past to go back to.
+  const wave = (i, mid, by, slow) => Math.round(mid + by * Math.sin(i / slow) + (by / 4) * Math.sin(i * 2.3));
+  const today = Math.floor(MOCK_NOW / 86_400_000);
+  const days = Array.from({ length: 420 }, (_, k) => today - 419 + k).filter((d) => ![2, 3].includes(d % 7)).map((day, i) => {
+    const advancing = wave(i, 950, 420, 4);
+    return { day, stocks: 1900, advancing, declining: 1900 - advancing, up4: 60, down4: 40, up25q: 90, down25q: 60, up13x34: 80, down13x34: 70, above20: wave(i, 950, 600, 9), of20: 1900, above50: wave(i, 900, 500, 17), of50: 1880, above200: wave(i, 880, 350, 40), of200: 1800, highs: Math.max(0, wave(i, 45, 50, 11)), lows: Math.max(0, wave(i, 30, 45, 13)), near_high: wave(i, 600, 260, 21), near_low: wave(i + 30, 560, 250, 21), of52: 1700 };
+  });
+  const { context, page, errors } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, {}, async (c) => {
+    await c.route('**/api/breadth**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exchange: 'NSE', days }) }));
+  });
+  await page.locator('.bc-card').first().waitFor({ timeout: 10_000 });
+  const across = async (width) => {
+    await page.locator('.bc-wrap').evaluate((e, w) => (e.style.width = w), width);
+    await page.waitForTimeout(250);
+    const at = await page.locator('.bc-card').evaluateAll((l) => l.map((e) => Math.round(e.getBoundingClientRect().top)));
+    return [at.length, new Set(at).size];
+  };
+  const rows = [await across('1300px'), await across('800px'), await across('380px')];
+  await across('');
+  check('breadth: six charts, in even rows at every width', JSON.stringify(rows) === '[[6,1],[6,2],[6,3]]', JSON.stringify(rows));
+  await page.setViewportSize({ width: 900, height: 800 });
+  const plots = page.locator('.bc-plot');
+  const heads = () => page.locator('.bc-head b').allInnerTexts();
+  const newest = await heads();
+  const b = await plots.nth(0).boundingBox();
+  await page.mouse.move(b.x + b.width * 0.3, b.y + b.height / 2);
+  await page.waitForTimeout(150);
+  const then = await heads();
+  const dates = await page.locator('.bc-date').allInnerTexts();
+  check('breadth: pointed at, all six say the same day and its figures', dates.length === 6 && new Set(dates).size === 1 && /\d/.test(dates[0]) && then.filter((v, i) => v !== newest[i]).length >= 4, JSON.stringify({ dates, newest, then }));
+  check('breadth: a crosshair, as on the chart', (await plots.nth(0).evaluate((e) => getComputedStyle(e).cursor)) === 'crosshair');
+  if (dir) await page.screenshot({ path: `${dir}/breadth-hover.png` });
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.8, b.y + b.height / 2, { steps: 6 });
+  const held = await plots.nth(0).evaluate((e) => getComputedStyle(e).cursor);
+  await page.mouse.up();
+  const button = page.locator('.bc-back');
+  const can = (await button.count()) === 1;
+  check('breadth: dragged, it goes back in time, with a way back', can && held === 'grabbing', `${can} ${held}`);
+  if (dir) await page.screenshot({ path: `${dir}/breadth-back.png` });
+  if (can) await button.click();
+  await page.mouse.move(5, 790);
+  await page.waitForTimeout(200);
+  check('breadth: and back to the newest day', JSON.stringify(await heads()) === JSON.stringify(newest) && (await button.count()) === 0);
+  check('breadth: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** The rail (owner, 2026-12-25: "more UI/UX friendly, clear icons"): its lists, the one bin, and nothing cut off in a low window. */
 async function railFlow(browser) {
   const dir = args.includes('--rail-shot') ? args[args.indexOf('--rail-shot') + 1] : null;
@@ -6820,7 +6871,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

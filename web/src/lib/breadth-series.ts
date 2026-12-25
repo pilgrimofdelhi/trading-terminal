@@ -7,6 +7,8 @@ export interface BreadthDayLike {
   day: number;
   highs: number;
   lows: number;
+  advancing?: number;
+  declining?: number;
   above50: number;
   of50: number;
   above200: number;
@@ -28,9 +30,12 @@ export interface BreadthSeries {
   netHighs: number[];
   nearHigh: (number | null)[];
   nearLow: (number | null)[];
+  /** Stocks up less stocks down, added up day by day over the days given: where it goes matters, not how high it stands. */
+  adLine: number[];
 }
 
 export function breadthSeries(days: readonly BreadthDayLike[]): BreadthSeries {
+  let sum = 0;
   return {
     days: days.map((d) => d.day),
     above20: days.map((d) => share(d.above20, d.of20)),
@@ -39,6 +44,7 @@ export function breadthSeries(days: readonly BreadthDayLike[]): BreadthSeries {
     netHighs: days.map((d) => d.highs - d.lows),
     nearHigh: days.map((d) => share(d.near_high, d.of52)),
     nearLow: days.map((d) => share(d.near_low, d.of52)),
+    adLine: days.map((d) => (sum += (d.advancing ?? 0) - (d.declining ?? 0))),
   };
 }
 
@@ -57,4 +63,11 @@ export function linePath(xs: readonly (number | null)[], w: number, h: number, l
     pen = true;
   });
   return out.trim();
+}
+
+/** The days shown: `span` of them, ending `back` before the last; and how far back it can go. */
+export function shownDays<T>(days: readonly T[], span: number, back: number): { days: T[]; back: number; most: number } {
+  const most = Math.max(0, days.length - span);
+  const at = Math.min(most, Math.max(0, Math.round(back)));
+  return { days: days.slice(Math.max(0, days.length - at - span), days.length - at), back: at, most };
 }

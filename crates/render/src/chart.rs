@@ -5556,6 +5556,26 @@ impl Chart {
         Some((id, hit))
     }
 
+    /// What a handle does, as its arrows say it: a box's side goes sideways, its top and foot up and down, a corner
+    /// slantwise; a position's stop and target up and down, its end sideways. Any other is `usual`.
+    fn handle_cursor(&self, id: i64, index: usize, usual: Cursor) -> Cursor {
+        let Some(placed) = self.drawings.iter().find(|d| d.id == Some(id)).and_then(|d| self.place(d, false)) else { return usual };
+        match (placed.shape.kind, index) {
+            (DrawingKind::Rect, 4 | 5) => Cursor::ColResize,
+            (DrawingKind::Rect, 6 | 7) => Cursor::NsResize,
+            (DrawingKind::Rect, _) => {
+                let at = drawings::handles(&placed);
+                match (at.get(index), at.get(index ^ 1)) {
+                    (Some(a), Some(b)) if (a.0 - b.0) * (a.1 - b.1) < 0.0 => Cursor::NeswResize,
+                    _ => Cursor::NwseResize,
+                }
+            }
+            (DrawingKind::Long | DrawingKind::Short, 1 | 2) => Cursor::NsResize,
+            (DrawingKind::Long | DrawingKind::Short, 3) => Cursor::ColResize,
+            _ => usual,
+        }
+    }
+
     /// A side or a corner of the picked note's frame under the pointer, the nearest: a short one's stand close together.
     fn grip_at(&self, x: f32, y: f32) -> Option<(i64, Grip, NoteSize)> {
         let id = self.selected.filter(|_| self.tool.is_none() && self.also.is_empty())?;
@@ -5848,7 +5868,8 @@ impl Chart {
         }
         match self.drag {
             Drag::Press { panning: true, .. } => Cursor::Grabbing,
-            Drag::Shape { .. } | Drag::Anchor { .. } => Cursor::Move,
+            Drag::Anchor { id, index, .. } => self.handle_cursor(id, index, Cursor::Move),
+            Drag::Shape { .. } => Cursor::Move,
             Drag::Note { grip, .. } => grip_cursor(grip),
             Drag::Alert { .. } => Cursor::NsResize,
             Drag::Held => Cursor::Crosshair,
@@ -5862,7 +5883,7 @@ impl Chart {
                 Zone::PriceAxis(_) => Cursor::NsResize,
                 Zone::TimeAxis => Cursor::ColResize,
                 Zone::Plot(_) if let Some((_, grip, _)) = self.grip_at(x, y) => grip_cursor(grip),
-                Zone::Plot(_) if self.handle_at(x, y).is_some() => Cursor::Pointer,
+                Zone::Plot(_) if let Some((id, index)) = self.handle_at(x, y) => self.handle_cursor(id, index, Cursor::Pointer),
                 Zone::Plot(0) if let Some((id, _)) = self.alert_at(x, y) => {
                     if self.selected_alert == Some(id) {
                         Cursor::NsResize
@@ -5870,7 +5891,7 @@ impl Chart {
                         Cursor::Pointer
                     }
                 }
-                Zone::Plot(_) if let Some((_, handle)) = self.grab_at(x, y) => if handle.is_some() { Cursor::Pointer } else { Cursor::Move },
+                Zone::Plot(_) if let Some((id, handle)) = self.grab_at(x, y) => handle.map_or(Cursor::Move, |i| self.handle_cursor(id, i, Cursor::Pointer)),
                 Zone::Plot(_) => match self.drawing_at(x, y) {
                     Some(id) if self.is_picked(id) => Cursor::Move,
                     Some(_) => Cursor::Pointer,
@@ -8808,6 +8829,28 @@ mod tests {
         // The last bar off to the right: no line over older ones.
         c.time.pan(5_000.0);
         assert!(c.place(&c.drawings[0], false).is_none());
+    }
+
+    #[test]
+    fn a_boxs_handles_show_the_way_they_go() {
+        let mut c = chart();
+        let at = |c: &Chart, bar: usize, y: f32| Anchor { time: c.times[bar], price: c.panes[0].scale.price(f64::from(y)) };
+        // Drawn up from its lower left corner.
+        let (a, b) = (at(&c, 470, 320.0), at(&c, 490, 200.0));
+        c.set_drawings(vec![DrawingShape::new(Some(4), DrawingKind::Rect, vec![a, b])]);
+        c.render(1_800_000_000_000);
+        let spots = drawings::handles(&c.place(&c.drawings[0], false).unwrap());
+        for picked in [None, Some(4)] {
+            c.set_selected(picked);
+            let seen: Vec<Cursor> = spots.iter().map(|p| c.cursor_for(p.0, p.1)).collect();
+            assert_eq!(seen, [Cursor::NeswResize, Cursor::NeswResize, Cursor::NwseResize, Cursor::NwseResize, Cursor::ColResize, Cursor::ColResize, Cursor::NsResize, Cursor::NsResize]);
+        }
+        // The same while it is dragged; its middle still moves the whole.
+        let (x, y) = spots[5];
+        c.pointer_down(x, y, 0);
+        c.pointer_move(x + 20.0, y + 4.0);
+        assert_eq!(c.cursor_for(x + 20.0, y + 4.0), Cursor::ColResize);
+        c.pointer_up(x + 20.0, y + 4.0);
     }
 
     #[test]

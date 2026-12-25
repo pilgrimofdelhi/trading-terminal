@@ -2710,10 +2710,21 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .s3-filing a:hover { text-decoration: underline; }
 
 /* Breadth charts (components/BreadthCharts), above the breadth table. */
-.bc { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+/* Six of them: two, three or six across, so no row is left short. */
+.bc-wrap { position: relative; container-type: inline-size; border-bottom: 1px solid var(--border); }
+.bc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px 8px; }
+@container (min-width: 520px) { .bc { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (min-width: 1100px) { .bc { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.bc-plot { position: relative; cursor: crosshair; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.bc-plot.panning { cursor: grabbing; }
+.bc-cross { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--muted); pointer-events: none; }
+.bc-dot { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border: 1px solid var(--surface); border-radius: 50%; pointer-events: none; }
+.bc-date { position: absolute; bottom: 2px; padding: 0 4px; border-radius: 3px; background: var(--surface-3); color: var(--text); font-size: .625rem; line-height: 1.5; white-space: nowrap; pointer-events: none; }
+.bc-back { position: absolute; right: 14px; bottom: 12px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-3); color: var(--text); font-size: .625rem; }
 .bc-card { border: 1px solid var(--border); background: var(--surface); padding: 4px 6px; min-width: 0; }
-.bc-head { display: flex; justify-content: space-between; align-items: baseline; font-size: .6875rem; color: var(--muted); margin-bottom: 2px; }
-.bc-head b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.bc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; white-space: nowrap; font-size: .6875rem; color: var(--muted); margin-bottom: 2px; }
+.bc-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bc-head b { flex: none; color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .bc-head b.bull, .bc-head .bull { color: var(--bull); }
 .bc-head b.bear, .bc-head .bear { color: var(--bear); }
 .bc-svg { width: 100%; height: 64px; display: block; }
