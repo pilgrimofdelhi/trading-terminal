@@ -1547,7 +1547,25 @@ async function infoBoxFields(browser) {
   const sectorBefore = await sectorNow();
   check('info box: shows RVol and the sector to begin with', before.includes('RVol') && !!sectorBefore && sectorBefore !== '—', `${before.join(', ')} · ${sectorBefore}`);
   await gear();
-  const listed = await page.locator('.info-settings .dplot').count();
+  // Its place: each one inside the price pane, clear of the legend, on its own side; kept over a reload below.
+  const spot = () => page.evaluate(() => {
+    const r = (q) => document.querySelector(q).getBoundingClientRect();
+    const [i, c, l] = [r('.chartcol .stock-info'), r('.chartcol .canvasbox'), r('.chartcol .legend')];
+    return { left: i.left - c.left, right: c.right - i.right, top: i.top - c.top, bottom: c.bottom - i.bottom, h: i.height, underLegend: i.top >= l.bottom - 2 };
+  });
+  const shotDir = args.includes('--info-shot') ? args[args.indexOf('--info-shot') + 1] : null;
+  const seen = {};
+  for (const at of ['tl', 'ml', 'bl', 'mr', 'br', 'tr']) {
+    await page.locator('.info-settings .info-at select').selectOption(at);
+    await page.waitForTimeout(350);
+    seen[at] = await spot();
+    if (shotDir) await page.screenshot({ path: `${shotDir}/info-${at}.png` });
+  }
+  const inside = Object.values(seen).every((s) => s.left >= 0 && s.right >= 0 && s.top >= 0 && s.bottom >= 20);
+  const sides = ['tl', 'ml', 'bl'].every((k) => seen[k].left < 40) && ['tr', 'mr', 'br'].every((k) => seen[k].left > seen.tl.left + 200);
+  check('info box: six places, each inside the chart and on its side', inside && sides && seen.tl.underLegend && seen.br.top >= seen.mr.top && seen.mr.top >= seen.tr.top && seen.bl.bottom < seen.tl.bottom + 1, JSON.stringify(seen));
+  await page.locator('.info-settings .info-at select').selectOption('br');
+  const listed = await page.locator('.info-settings .dplot[data-field]').count();
   check('info box: the settings list a box per field, every one ticked', listed === 21 && (await page.locator('.info-settings .dplot input:checked').count()) === 21, `${listed}`);
   check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 21);
   await field('RVol').uncheck();
@@ -1565,6 +1583,7 @@ async function infoBoxFields(browser) {
   await page.reload();
   await page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 15_000 });
   await page.waitForTimeout(1200);
+  check('info box: its place kept over a reload', (await page.locator('.chartcol .stock-info').getAttribute('data-at')) === 'br' && puts.some((b) => b?.doc?.infoBox?.at === 'br'));
   const reloaded = await rowsNow();
   check('info box: after a reload RVol and the sector are still off', !reloaded.includes('RVol') && reloaded.length === after.length && (await sectorNow()) === '', reloaded.join(', '));
   await gear();
@@ -5035,7 +5054,7 @@ async function lineRows(page, hex) {
   const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
   await page.mouse.move(box.x + 4, box.y + box.height - 4);
   await page.waitForTimeout(350);
-  const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width * 0.5, height: box.height } });
+  const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
   const rows = await page.evaluate(async ([b64, hex]) => {
     const img = new Image();
     img.src = `data:image/png;base64,${b64}`;
@@ -5047,16 +5066,19 @@ async function lineRows(page, hex) {
     const rgb = parseInt(hex.slice(1), 16);
     const out = [];
     for (let y = 0; y < img.height; y++) {
-      let n = 0;
+      const at = [];
       for (let x = 0; x < img.width; x++) {
         const i = (y * img.width + x) * 4;
-        if (Math.abs(data[i] - (rgb >> 16)) + Math.abs(data[i + 1] - ((rgb >> 8) & 255)) + Math.abs(data[i + 2] - (rgb & 255)) < 60) n++;
+        if (Math.abs(data[i] - (rgb >> 16)) + Math.abs(data[i + 1] - ((rgb >> 8) & 255)) + Math.abs(data[i + 2] - (rgb & 255)) < 60) at.push(x);
       }
-      if (n > img.width * 0.3 && out.at(-1) !== y - 1) out.push(y);
+      // Short lines by the axis, their words just over them: the lowest of such rows is the line.
+      if (at.length < 36) continue;
+      if (out.length && y - out.at(-1).y < 22) out.pop();
+      out.push({ y, x: at[0] });
     }
     return out;
   }, [png.toString('base64'), hex]);
-  return { rows: rows.map((y) => box.y + y), box };
+  return { rows: rows.map((r) => box.y + r.y), xs: rows.map((r) => box.x + r.x), box };
 }
 
 /**
@@ -5083,7 +5105,7 @@ async function myPosition(browser) {
 
   // Dragged: a first stop, where it is let go. The average stays.
   const drag = async (from, by) => {
-    const x = first.box.x + first.box.width * 0.45;
+    const x = first.xs[0] + 20;
     // Picked first, then dragged, as an order's line is.
     await page.mouse.click(x, from);
     await page.waitForTimeout(400);
@@ -5098,6 +5120,16 @@ async function myPosition(browser) {
   const stopNow = await lineRows(page, STOP);
   check('my position: the average dragged sets a stop there, kept on the server', dragged && dragged.price < 1442 && dragged.price > 1300 && dragged.alert === null, JSON.stringify(state.stops));
   check('my position: the average itself has not moved', avgNow.rows.length === 1 && Math.abs(avgNow.rows[0] - first.rows[0]) < 12, `${first.rows} → ${avgNow.rows}`);
+  // The stop's own line, taken hold of at once.
+  const cand = first.box.x + first.box.width * 0.4;
+  await page.mouse.move(stopNow.xs[0] + 24, stopNow.rows[0]);
+  await page.mouse.down();
+  for (let k = 1; k <= 6; k++) await page.mouse.move(stopNow.xs[0] + 24, stopNow.rows[0] + 5 * k);
+  await page.mouse.up();
+  await page.waitForTimeout(900);
+  const once = state.stops.INE000M01.price;
+  check('my position: the stop dragged without a click first', once < dragged.price, `${dragged.price} → ${once}`);
+  check('my position: its lines begin at the last candle, not across the chart', first.xs[0] > cand && stopNow.xs[0] > cand, JSON.stringify([first.xs, stopNow.xs]));
   check('my position: the stop has a line of its own', stopNow.rows.length === 1 && stopNow.rows[0] > avgNow.rows[0], JSON.stringify(stopNow.rows));
 
   // Picked, with an alert.
@@ -5182,7 +5214,7 @@ async function myPosition(browser) {
   const back = await lineRows(page, AVG);
   await turn('Draw my position in pictures');
   const withIt = await picture('picture-with');
-  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] * 3 && withIt[0] > 0.0002, JSON.stringify({ without, withIt }));
+  check('my position: not in a saved picture until asked for', withIt[0] > without[0] * 3 && withIt[1] > without[1] * 3 && withIt[0] > 0.00005, JSON.stringify({ without, withIt }));
   check('my position: still on the chart after the picture', back.rows.length === 1);
 
   // The right-click menu's.
@@ -5261,6 +5293,60 @@ async function myPosition(browser) {
     await shot('holdings', h.page);
     await h.context.close();
   }
+}
+
+/**
+ * "Apply to all charts" and "Show on: Only this chart" with two charts side by side (owner, 2026-12-25): what is
+ * copied, what stays, and back again. Every trade is invented.
+ */
+async function applyCharts(browser) {
+  const dir = args.includes('--apply-shot') ? args[args.indexOf('--apply-shot') + 1] : null;
+  const server = mineServer();
+  const doc = workspace(CHART);
+  const [pid] = Object.keys(doc.panels);
+  doc.panels[pid] = { ...doc.panels[pid], studies: 'ema:50,rsi:14', studyStyles: { 'ema:50/line': '#ff8800,3,' }, chartTheme: { bull: '#3366ff' } };
+  doc.panels.two = { ...doc.panels[pid], studies: 'ema:20', studyStyles: {}, chartTheme: { bull: '#cc33cc' } };
+  doc.root = { kind: 'split', id: 'split-two', dir: 'row', sizes: [0.6, 0.4], children: [{ kind: 'tabs', id: 'tabs-1', panels: [pid], active: pid }, { kind: 'tabs', id: 'tabs-2', panels: ['two'], active: 'two' }] };
+  const { context, page, errors } = await open(browser, CHART, async () => null, { ...MP_SESSION, 'tradoor:workspace': JSON.stringify(doc) }, server.before);
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace')));
+  const strips = () => page.locator('.mypos').count();
+  const dialog = page.locator('.dialog.cs-dialog');
+  await page.locator('.mypos').first().waitFor({ timeout: 10_000 });
+  check('apply charts: both charts show the position to begin with', (await page.locator('.chartcol').count()) === 2 && (await strips()) === 2, `${await strips()}`);
+  await page.locator('.chartcol .cs-gear').first().click();
+  await dialog.waitFor({ timeout: 6000 });
+  await dialog.locator('.set-nav button', { hasText: /^My trades$/ }).click();
+  await dialog.locator('button', { hasText: /^Only this chart$/ }).click();
+  await page.waitForTimeout(700);
+  if (dir) await page.screenshot({ path: `${dir}/apply-only.png` });
+  const at = await page.locator('.mypos').first().boundingBox();
+  check('apply charts: only this chart: the second one is clear of it', (await strips()) === 1 && at.x < 700, `${await strips()} at ${at.x}`);
+
+  await dialog.locator('button', { hasText: 'Apply to all charts' }).click();
+  const box = dialog.locator('.cs-apply');
+  await box.waitFor({ timeout: 4000 });
+  check('apply charts: said before it is done, the trades left out', /indicators are replaced/.test(await box.innerText()) && !(await box.locator('.set-check', { hasText: 'My trades' }).locator('input').isChecked()));
+  if (dir) await page.screenshot({ path: `${dir}/apply-box.png` });
+  await box.locator('button', { hasText: /^Apply$/ }).click();
+  await page.waitForTimeout(900);
+  const done = await stored();
+  const [one, two] = [done.panels[pid], done.panels.two];
+  check('apply charts: the second chart has its indicators and their colours', two.studies === one.studies && JSON.stringify(two.studyStyles) === JSON.stringify(one.studyStyles) && one.studies === 'ema:50,rsi:14', JSON.stringify([two.studies, two.studyStyles]));
+  check('apply charts: and its candle colour', done.theme.bull === '#3366ff' && !two.chartTheme?.bull, JSON.stringify([done.theme.bull, two.chartTheme]));
+  check('apply charts: the position still on the first alone', (await strips()) === 1);
+  await dialog.locator('button', { hasText: /^Close$/ }).click();
+  if (dir) await page.screenshot({ path: `${dir}/apply-done.png` });
+  await page.locator('.toast', { hasText: 'Applied to 1 other chart' }).click();
+  await page.waitForTimeout(900);
+  const back = await stored();
+  check('apply charts: undone at a click', back.panels.two.studies === 'ema:20' && back.panels.two.chartTheme.bull === '#cc33cc' && back.theme.bull !== '#3366ff', JSON.stringify(back.panels.two));
+  await page.locator('.chartcol .cs-gear').first().click();
+  await dialog.locator('.set-nav button', { hasText: /^My trades$/ }).click();
+  await dialog.locator('button', { hasText: /^All charts$/ }).click();
+  await page.waitForTimeout(700);
+  check('apply charts: the position on both again', (await strips()) === 2);
+  check('apply charts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 /**
@@ -5344,6 +5430,10 @@ async function chartSettings(browser) {
     await dialog.locator(`.cs-show[data-show="${label}"] input`).click();
     await close();
   };
+  // With NSE shut there is no close to count down to: the countdown is rightly not there.
+  const ist = new Date(Date.now() + 5.5 * 3_600_000).toISOString();
+  const holidays = (await import('node:fs')).readFileSync(new URL('../src/lib/market-clock.ts', import.meta.url), 'utf8');
+  const shut = [0, 6].includes(new Date(ist).getUTCDay()) || holidays.includes(`'${ist.slice(0, 10)}'`) || ist.slice(11, 16) < '09:15' || ist.slice(11, 16) >= '15:30';
   for (const label of labels) {
     await flip(label);
     const off = await look();
@@ -5351,7 +5441,7 @@ async function chartSettings(browser) {
     const again = await look();
     const [moved, left] = [await same(plain, off, /Price tag|Countdown/.test(label)), await same(plain, again)];
     if (dir && left >= 15) for (const [n, png] of [['plain', plain], ['back', again]]) (await import('node:fs')).writeFileSync(`${dir}/${label.replace(/\W/g, '')}-${n}.png`, png);
-    check(`chart settings: ${label} is seen on the chart, and back`, moved > 15 && (left < 15 || label === 'Info box'), `${moved} pixels, ${left} left`);
+    check(`chart settings: ${label} is seen on the chart, and back`, (moved > 15 || (label === 'Countdown' && shut)) && (left < 15 || label === 'Info box'), `${moved} pixels, ${left} left`);
     // The info box put back is laid out afresh, its letters a hair different: the next are held against that.
     plain = again;
   }
@@ -5896,7 +5986,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

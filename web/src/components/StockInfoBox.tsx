@@ -19,6 +19,7 @@ export default function StockInfoBox(props: {
   /** The sector line turned on (left empty when off: it still holds the close button to the right). */
   sector: boolean;
   mtf: { on: boolean; text: string; tip: string } | null;
+  at: string;
   style: Record<string, string>;
   onHide(): void;
 }) {
@@ -35,7 +36,7 @@ export default function StockInfoBox(props: {
     return shownFacts(rows, doc.infoBox);
   };
   return (
-    <div class="stock-info" style={props.style} onPointerDown={(e) => e.stopPropagation()}>
+    <div class="stock-info" data-at={props.at} style={props.style} onPointerDown={(e) => e.stopPropagation()}>
       <div class="si-head">
         <span class="si-class" data-tip={!props.sector ? undefined : (props.health.themes ?? []).length ? `Themes: ${(props.health.themes ?? []).join(', ')}` : 'Sector · industry'}>
           {props.sector ? classLine(props.health) || '—' : ''}

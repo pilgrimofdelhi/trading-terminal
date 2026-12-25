@@ -2019,21 +2019,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** The panes besides the price pane, each with its own legend and buttons. */
   const paneGroups = createMemo(() => paneStack().filter((g) => g !== 'price'), [], { equals: (a, b) => a.join() === b.join() });
   const priceTop = () => paneTops().get('price') ?? 0;
-  /**
-   * Where the info box sits: right of the plot, under the price legend when the
-   * plot is too narrow for both side by side, and never past the price pane's
-   * foot (it scrolls instead). `--si-right` lets the stylesheet keep its width
-   * inside the plot.
-   */
   const [legendBox, setLegendBox] = createSignal({ height: 0, rows: 0 });
-  const infoBoxPlace = (right: string): Record<string, string> => {
-    // Side by side while the legend's rows end left of where the box begins.
-    const narrow = axisX() > 0 && legendBox().rows + 8 > axisX() - 8 - Math.min(290, axisX() - 16);
-    // Under a script's table in the same corner (DPZ's, the engine's `table`), never over it.
-    const table = legend()?.table;
-    const top = Math.max(narrow ? priceTop() + legendBox().height + 10 : Math.max(34, priceTop() + 34), table != null ? table + 6 : 0);
-    const room = priceBottom() - top - 6;
-    return { right, '--si-right': right, top: `${top}px`, ...(room > 0 ? { 'max-height': `${Math.max(90, room)}px` } : {}) };
+  /** What the info box is placed by (lib/info-place). */
+  const infoRoom = () => {
+    const [w, h, m] = [box?.clientWidth ?? 0, box?.clientHeight ?? 0, legend()?.mark];
+    const events = eventList().length ? 22 : 0;
+    return { width: w, height: h, left: plotLeft(), right: props.panel.axisLeft || axisX() <= 0 ? w : axisX(), top: priceTop(), bottom: priceBottom(), legend: legendBox(), table: legend()?.table ?? null, foot: { left: m ? priceBottom() - m.y : events, right: events } };
   };
   /** Where the price pane ends: the next pane's top, or the time axis. */
   const priceBottom = () => Math.min(...[...paneTops().values()].filter((t) => t > priceTop() + 1), (box?.clientHeight ?? 0) - 26);
@@ -2785,7 +2776,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               />
             )}
           </Show>
-          <Show when={typing() || toolHint() || selected() !== null || drawError() || replayPicking()}>
+          <Show when={typing() || toolHint() || (selected() ?? -9e6) > -5_000_000 || drawError() || replayPicking()}>
             <div class="hint" classList={{ 'over-replay': replayOpen() && !(footprintOn() && props.panel.footprintStats === true) }}>
               {typing() ? tl(mobile() ? 'Tap outside to finish · select words to colour only those' : 'Enter starts a new line · select words to colour only those · esc or a click outside finishes') : replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl(NOTE_KINDS.has(selectedDrawing()?.kind ?? '') ? 'Drawing selected · double-click to type in it · Delete removes it, esc deselects' : 'Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
@@ -2826,9 +2817,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           <Show when={editing() === null && !typing() && also().length === 0 && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
-          {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
+          {/* An Indian stock's info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
           <Show when={infoAdded() && !props.panel.infoShut && stockExchange(market())}>
-            <ChartInfo market={market()} last={price()?.price} events={eventList()} style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
+            <ChartInfo market={market()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>

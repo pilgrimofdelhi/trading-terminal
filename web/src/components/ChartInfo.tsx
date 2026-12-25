@@ -14,6 +14,7 @@ import { authHeaders, session } from '../lib/owner';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 import { financialsOf, keyFigures } from '../lib/financials';
 import { shownFacts } from '../lib/info-fields';
+import { type ChartRoom, infoStyle } from '../lib/info-place';
 import { useFeed } from '../lib/live-market';
 import { healthFeed } from '../lib/market-feeds';
 import { stockExchange } from '../lib/markets';
@@ -30,7 +31,8 @@ export default function ChartInfo(props: {
   /** The stock's chart events, for its last results' move. */
   events: readonly { kind: string; at: number; reaction?: number }[];
   /** Where the box goes, for the room the chart leaves it. */
-  style: Record<string, string>;
+  /** The chart's edges and what stands in it already, for its place (lib/info-place). */
+  room: ChartRoom;
   onHide(): void;
   /** Every field turned off (or back): the legend's row says so. */
   onEmpty(empty: boolean): void;
@@ -99,7 +101,7 @@ export default function ChartInfo(props: {
   onCleanup(() => props.onEmpty(false));
   return (
     <Show when={!empty() && stockHealth()}>
-      {(h) => <StockInfoBox health={h()} rows={rows()} sector={infoOn('sector')} mtf={infoOn('mtf') ? mtfState() : null} style={props.style} onHide={() => props.onHide()} />}
+      {(h) => <StockInfoBox health={h()} rows={rows()} sector={infoOn('sector')} mtf={infoOn('mtf') ? mtfState() : null} at={doc.infoBox?.at ?? 'tr'} style={infoStyle(doc.infoBox?.at ?? 'tr', props.room)} onHide={() => props.onHide()} />}
     </Show>
   );
 }

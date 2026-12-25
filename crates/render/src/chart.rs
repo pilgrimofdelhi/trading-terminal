@@ -109,6 +109,8 @@ const CLICK_SLOP: f32 = 5.0;
 const TAP_SLOP: f32 = 12.0;
 /// Shapes at this id and under are the page's own (positions, orders, a pattern), not the reader's drawings.
 const PAGE_SHAPES: i64 = -1_000_000;
+/// What shows at least of a level drawn from the last bar on, however near that is to the axis: enough to take hold of.
+const FROM_LAST_PX: f32 = 72.0;
 /// A drawing over more than this share of its pane is moved only once picked, so the chart can still be panned.
 const GRAB_COVER: f32 = 0.35;
 /// How near an anchor handle counts as grabbing it.
@@ -5139,6 +5141,14 @@ impl Chart {
             }
             points.push((x, y));
         }
+        if shape.style.from_last && shape.kind == DrawingKind::Horizontal {
+            // From the last bar to the axis; none once that bar is scrolled off to the right.
+            let x = self.time.x(self.total_bars().checked_sub(1)? as f64) as f32;
+            if x > pane.plot.right() {
+                return None;
+            }
+            points.first_mut()?.0 = x.min(pane.plot.right() - FROM_LAST_PX).max(pane.plot.x);
+        }
         let bars = match (shape.points.first(), shape.points.get(1)) {
             (Some(a), Some(b)) => (self.drawing_logical(shape, b.time)? - self.drawing_logical(shape, a.time)?).round() as i64,
             _ => 0,
@@ -5584,13 +5594,13 @@ impl Chart {
     /// The drawing a drag from here moves without its being picked first, as in TradingView: the one
     /// under the pointer, and the handle of it there. Not for a finger, which pans past drawings
     /// and picks with a tap; not the page's own shapes (an order's or a position's lines, whose move is a
-    /// trade: `PAGE_SHAPES`), nor one covering much of its pane, past which the chart could not be panned.
+    /// trade: `PAGE_SHAPES`) but one that says so (`grab`: a stop only planned), nor one covering much of its pane, past which the chart could not be panned.
     fn grab_at(&self, x: f32, y: f32) -> Option<(i64, Option<usize>)> {
         if self.tool.is_some() || self.touch_input || self.alert_at(x, y).is_some() {
             return None;
         }
-        let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && !self.is_picked(*id))?;
-        let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
+        let id = self.drawing_at(x, y).filter(|id| !self.is_picked(*id))?;
+        let shape = self.drawings.iter().find(|d| d.id == Some(id)).filter(|d| id > PAGE_SHAPES || d.style.grab)?;
         let placed = self.place(shape, false)?;
         let handle = self.nearest_handle(&placed, x, y).filter(|_| !matches!(shape.kind, DrawingKind::Brush | DrawingKind::Text));
         if handle.is_none() {
@@ -8746,6 +8756,40 @@ mod tests {
         let frame = c.render(1_800_000_000_000).clone();
         let t = frame.texts.iter().find(|t| t.text.starts_with("Long 0.01")).expect("the line's label");
         assert!(t.align == Align::Right && t.text.ends_with(&format_price(price, Some(c.precision()))), "named and priced as one, at the right: {:?}", t.text);
+    }
+
+    #[test]
+    fn a_level_from_the_last_bar_keeps_off_the_candles_and_is_dragged_unpicked_only_if_it_says_so() {
+        let mut c = chart();
+        let price = c.panes[0].scale.price(180.0);
+        let of = |c: &Chart, grab: bool| {
+            let mut line = DrawingShape::new(Some(-6_000_000), DrawingKind::Horizontal, vec![Anchor { time: c.times[10], price }]);
+            line.style = DrawingStyle::from_pairs([("fromLast", "1"), ("color", "#010203"), ("grab", if grab { "1" } else { "0" })]);
+            line
+        };
+        c.set_drawings(vec![of(&c, false)]);
+        c.render(1_800_000_000_000);
+        let (last, right) = (c.time.x((c.total_bars() - 1) as f64) as f32, c.panes[0].plot.right());
+        let from = last.min(right - FROM_LAST_PX);
+        assert_eq!(c.place(&c.drawings[0], false).unwrap().points[0], (from, 180.0));
+        assert!(c.drawing_at(from - 60.0, 180.0).is_none() && c.drawing_at(from + 30.0, 180.0).is_some(), "only where it is drawn");
+        // One whose move is a trade is picked first.
+        assert_eq!(c.grab_at(from + 30.0, 180.0), None);
+        c.set_drawings(vec![of(&c, true)]);
+        c.take_events();
+        c.pointer_down(from + 30.0, 180.0, 0);
+        c.pointer_move(from + 30.0, 195.0);
+        c.pointer_move(from + 30.0, 210.0);
+        c.pointer_up(from + 30.0, 210.0);
+        let want = c.panes[0].scale.price(210.0);
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingChanged { id: -6_000_000, points, .. } if (points[0].price - want).abs() < 1e-6)), "dragged at once, to where it was let go");
+        // Taken by its very start too, where its handle is.
+        c.set_selected(None);
+        c.set_drawings(vec![of(&c, true)]);
+        assert!(c.grab_at(from + 1.0, 180.0).is_some());
+        // The last bar off to the right: no line over older ones.
+        c.time.pan(5_000.0);
+        assert!(c.place(&c.drawings[0], false).is_none());
     }
 
     #[test]

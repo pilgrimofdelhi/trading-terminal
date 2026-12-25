@@ -12,11 +12,24 @@
  */
 import type { Fact } from './stock-info';
 
+/** Where the box stands in the price pane; the top right unless chosen (lib/info-place). */
+export type InfoPlace = 'tl' | 'tr' | 'ml' | 'mr' | 'bl' | 'br';
+export const INFO_PLACES: { value: InfoPlace; label: string }[] = [
+  { value: 'tr', label: 'Top right' },
+  { value: 'mr', label: 'Middle right' },
+  { value: 'br', label: 'Bottom right' },
+  { value: 'tl', label: 'Top left' },
+  { value: 'ml', label: 'Middle left' },
+  { value: 'bl', label: 'Bottom left' },
+];
+
 export interface InfoPrefs {
   /** Fields left out. */
   hidden: string[];
   /** Every row in the order chosen, where moved; empty is the box's own. */
   order: string[];
+  /** Left out for the top right. */
+  at?: InfoPlace;
 }
 
 export const defaultInfoPrefs = (): InfoPrefs => ({ hidden: [], order: [] });
@@ -26,7 +39,8 @@ const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((k): k is s
 /** A stored choice read back; anything else (a layout from before) is every field, in its own order. */
 export function readInfoPrefs(raw: unknown): InfoPrefs {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return { hidden: names(r.hidden), order: names(r.order) };
+  const at = INFO_PLACES.find((p) => p.value === r.at && p.value !== 'tr')?.value;
+  return { hidden: names(r.hidden), order: names(r.order), ...(at && { at }) };
 }
 
 export const isShown = (p: InfoPrefs, field: string): boolean => !p.hidden.includes(field);

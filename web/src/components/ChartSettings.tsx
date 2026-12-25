@@ -10,6 +10,7 @@
  * that gives it to every chart and the two that take it back.
  */
 import { createEffect, createSignal, For, type JSX, on as when, onMount, Show } from 'solid-js';
+import ApplyCharts from './ApplyCharts';
 import { Dialog } from './Dialog';
 import { ColorField } from './ColorField';
 import { ThemePreview } from './ThemePreview';
@@ -27,13 +28,12 @@ import { INFO_BOX, splitList, withLayer } from '../lib/study-style';
 import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
 import { tl, tlf } from '../lib/i18n';
 import type { ChartPanelState } from '../workspace/model';
-import { doc, marketOf, patchPanel, update } from '../workspace/store';
+import { DERIVED } from '../lib/apply-charts';
+import { defaultInfoPrefs, INFO_PLACES, type InfoPlace } from '../lib/info-fields';
+import { doc, marketOf, patchPanel, setInfoBox, update } from '../workspace/store';
 
 /** The keys a theme sets on a chart: its colours and switches, not the page's. */
 const CHART_KEYS = THEME_KEYS.filter((k) => !k.startsWith('ui.'));
-
-/** Worked out from the candles and background (App does the same for the workspace's): kept with a chart's own look, never moved to the workspace's. */
-const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
 
 const LINE_SOURCES = [
   { value: '0', label: 'Close' },
@@ -59,9 +59,6 @@ const GRID_AXES = [
   { value: '1', label: 'Horizontal' },
   { value: '2', label: 'Vertical' },
 ];
-
-/** The panel's fields "Apply to all charts" gives with the look: what is on a chart and where, not how its prices are read. */
-const SHARED = ['buySell', 'infoShut', 'axisLeft'] as const;
 
 export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab; auto: boolean; autoScale(): void; infoBox(): void; onClose(): void }) {
   const [tab, setTab] = createSignal<Tab>(props.tab ?? 'show');
@@ -132,21 +129,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
     for (const k of CHART_KEYS) if (next[k] === base(k)) delete next[k];
     save(next);
   };
-  /** This chart's look made the workspace's: every chart has it, none keeps that key of its own. */
-  const applyAll = () => {
-    const shared = Object.fromEntries(SHARED.map((k) => [k, props.panel[k] || undefined]));
-    const mine = Object.fromEntries(Object.entries(own()).filter(([k]) => !DERIVED.includes(k)));
-    update((d) => {
-      Object.assign(d.theme, mine);
-      for (const p of Object.values(d.panels)) {
-        if (p.type !== 'chart') continue;
-        Object.assign(p, shared);
-        if (!p.chartTheme) continue;
-        const left = Object.fromEntries(Object.entries(p.chartTheme).filter(([k]) => !(k in mine) && !DERIVED.includes(k)));
-        p.chartTheme = Object.keys(left).length ? left : undefined;
-      }
-    });
-  };
+  const [applying, setApplying] = createSignal(false);
 
   /** Whether a tab has anything this chart does not share with the workspace, or that a new chart would not have. */
   const changed = (t: Tab) => keysOf(t).some((k) => k in own()) || Object.entries(fieldsOf(t)).some(([k, v]) => (props.panel[k as keyof ChartPanelState] || undefined) !== (v || undefined));
@@ -363,7 +346,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
   const rows: Switch = { label: 'Indicator rows', tip: 'A row for each indicator under the symbol, or all folded under its arrow. The eye on a row hides that one', on: () => !props.panel.legendShut, flip: flipRows, tab: 'labels', row: 'Indicator rows' };
   const inputs = key(LEGEND.inputs, 'Indicator settings', 'The figures an indicator is set with, after its name: Stochastics 14 3 3', 'labels');
   const values = key(LEGEND.values, 'Indicator values', 'Each indicator’s figures at the crosshair, or at the last bar', 'labels');
-  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, at the chart’s right', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box', stocks: true };
+  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, in the corner you choose', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box', stocks: true };
   const watermark = key(WATERMARK.on, 'Watermark', 'The market, its exchange and timeframe, faint behind the bars', 'labels');
   const buttons: Switch = { label: 'Buy/sell buttons', tip: 'On an NSE stock’s chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it', on: () => props.panel.buySell === true, flip: flipButtons, tab: 'trades', row: 'Buy/sell buttons', stocks: true };
   const events = key('events', 'Event marks', 'The small marks at the foot of a stock’s chart, each on its day', 'events', 'Event marks', { stocks: true });
@@ -456,6 +439,11 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
       <Lone s={priceTag} say="Price label on the scale" />
       <Lone s={countdown} say="Time to bar close" />
       <Group label="Info box" tip={infoBox.tip} on={infoOn()} flip={flipInfo}>
+        <Row label="Position" tip="Where on the price pane it stands: one choice for every chart">
+          <select class="box" aria-label={tl('Info box position')} onChange={(e) => setInfoBox({ ...(doc.infoBox ?? defaultInfoPrefs()), at: e.currentTarget.value === 'tr' ? undefined : (e.currentTarget.value as InfoPlace) })}>
+            <For each={INFO_PLACES}>{(p) => <option value={p.value} selected={(doc.infoBox?.at ?? 'tr') === p.value}>{tl(p.label)}</option>}</For>
+          </select>
+        </Row>
         <Row label="Fields" tip="Which figures it has and in what order: one choice for every chart">
           <button class="btn" disabled={!stock()} onClick={() => props.infoBox()}>
             {tl('Choose its fields…')}
@@ -679,7 +667,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
               <Scales />
             </Show>
             <Show when={tab() === 'trades'}>
-              <TradesSettings market={marketOf(props.panel)} get={get} set={set} Row={Row} Group={Group}>
+              <TradesSettings id={props.panel.id} market={marketOf(props.panel)} get={get} set={set} Row={Row} Group={Group}>
                 <h3 class="set-sub">{tl('Paper trading')}</h3>
                 <Lone s={buttons} say="Show buy/sell buttons" />
               </TradesSettings>
@@ -693,6 +681,9 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
           </div>
         </div>
       </div>
+      <Show when={applying()}>
+        <ApplyCharts id={props.panel.id} onClose={() => setApplying(false)} />
+      </Show>
       <footer class="cs-foot">
         <span class="cs-scope">{tl('For this chart only, kept as you go.')}</span>
         <button class="btn" disabled={!changed(tab())} data-tip="This tab's settings back to the workspace's" onClick={() => reset([tab()], false)}>
@@ -701,8 +692,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
         <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Every setting of this chart back to the workspace's" onClick={resetAll}>
           {tl('Reset all')}
         </button>
-        <button class="btn" data-tip="Every chart gets this chart's settings. Each keeps its own style (candles, bars, line), price scale mode and folded rows" onClick={applyAll}>
-          {tl('Apply to all charts')}
+        <button class="btn" aria-expanded={applying()} data-tip="Choose what of this chart the others get: look, indicators, candle type" onClick={() => setApplying(!applying())}>
+          {tl('Apply to all charts…')}
         </button>
         <button class="btn primary" onClick={() => props.onClose()}>
           {tl('Close')}

@@ -194,7 +194,7 @@ function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
       <Show when={mine().alert === 'rang'}>
         <p class="mypos-out">{tl('Its alert has rung. Setting the stop again makes it wait again.')}</p>
       </Show>
-      <p class="mypos-note">{tl('This is a plan and an alert, not an order. Nothing is sent to your broker, and nothing is sold if the price gets there, which can also open far below it. On the chart: click the line, then drag it.')}</p>
+      <p class="mypos-note">{tl('This is a plan and an alert, not an order. Nothing is sent to your broker, and nothing is sold if the price gets there, which can also open far below it. On the chart: drag its line up or down.')}</p>
       <div class="mypos-go">
         <Show when={mine().stop}>
           <button class="mypos-b" disabled={busy()} onClick={() => void clearStop(props.market).then(props.onClose)}>

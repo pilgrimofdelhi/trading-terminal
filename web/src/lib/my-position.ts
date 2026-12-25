@@ -119,15 +119,15 @@ export const rs = (v: number): string => `${v <= -0.5 ? '−' : v >= 0.5 ? '+' :
 export const pc = (v: number): string => `${v <= -0.05 ? '−' : v >= 0.05 ? '+' : ''}${Math.abs(v).toFixed(1)}%`;
 export const dayWords = (d: string): string => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit', timeZone: 'UTC' });
 
-export function averageLabel(p: MyPosition, last: number | null, hide: boolean): string {
+/** Said short on the chart, by its axis: the whole of it is in the strip and the stop's box. */
+export function averageLabel(p: MyPosition, last: number | null): string {
   const g = last === null ? null : gainOf(p, last);
-  return ['My average', ...(hide ? [] : [`${shareCount(p.qty)} shares`]), ...(g ? [hide ? pc(g.pct) : `${rs(g.rs)} (${pc(g.pct)})`] : [])].join(' · ');
+  return ['Avg', ...(g ? [pc(g.pct)] : [])].join(' · ');
 }
 
-export function stopLabel(p: MyPosition, stop: number, last: number | null, hide: boolean, alert = false): string {
+export function stopLabel(p: MyPosition, stop: number, last: number | null, hide: boolean): string {
   const f = stopFacts(p, stop, last);
-  const amount = hide ? (f.locks ? ['locks in a gain'] : []) : [f.locks ? `locks in ${rs(f.rs)}` : `${rs(f.rs)} if hit`];
-  return ['My stop, a plan', ...amount, `${pc(f.fromAvg)} from average`, ...(f.fromNow === null ? [] : [f.hit ? 'price is under it' : `${pc(f.fromNow)} from now`]), ...(alert ? ['alert on'] : [])].join(' · ');
+  return ['Stop', ...(hide ? [] : [rs(f.rs)]), pc(f.fromAvg), ...(f.hit ? ['price is under it'] : [])].join(' · ');
 }
 
 // ---------------------------------------------------------------- on the chart
@@ -146,19 +146,20 @@ const line = (price: number, label: string | null, color: string, dash: 'solid' 
   kind: 'horizontal',
   points: [{ time: ANY_TIME, price }],
   label,
-  style: { color, width, dash, textColor: color, priceLabels: label !== null, labelRight: true, ...(back ? { textBg: back } : {}), ...(act ?? {}) },
+  style: { color, width, dash, textColor: color, priceLabels: label !== null, labelRight: true, fromLast: true, ...(back ? { textBg: back } : {}), ...(act ?? {}) },
 });
 
 /**
- * The position's lines for a chart's engine: the average, dragged to set a first stop; the stop, dragged to move it;
+ * The position's lines for a chart's engine, from the last candle on, so they never cross the ones before: the average,
+ * picked and dragged to set a first stop; the stop, dragged to move it;
  * the buys behind them. Their colours are none of a paper order's or position's (trade/paper-lines).
  */
-export function mineShapes(p: MyPosition | null, stop: number | null, last: number | null, look: Look, inks: Inks, alert = false): Shape[] {
+export function mineShapes(p: MyPosition | null, stop: number | null, last: number | null, look: Look, inks: Inks): Shape[] {
   if (!p || !mineOn(look, MINE.on)) return [];
   const hide = mineOn(look, MINE.hide);
   const out: Shape[] = [];
   if (mineOn(look, MINE.buys)) for (const l of p.lots) out.push(line(l.price, `Bought ${hide ? '' : `${shareCount(l.qty)} · `}${dayWords(l.date)}`, inks.buy, 'dotted', 1, inks.back));
-  if (mineOn(look, MINE.avg)) out.push(line(p.avg, averageLabel(p, last, hide), inks.avg, 'solid', 1.5, inks.back, { live: 'mine', mine: 'avg' }));
-  if (stop !== null && mineOn(look, MINE.stop)) out.push(line(stop, stopLabel(p, stop, last, hide, alert), inks.stop, 'dashed', 1.5, inks.back, { live: 'mine', mine: 'stop' }));
+  if (mineOn(look, MINE.avg)) out.push(line(p.avg, averageLabel(p, last), inks.avg, 'solid', 1.5, inks.back, { live: 'mine', mine: 'avg' }));
+  if (stop !== null && mineOn(look, MINE.stop)) out.push(line(stop, stopLabel(p, stop, last, hide), inks.stop, 'dashed', 1.5, inks.back, { live: 'mine', mine: 'stop', grab: '1' }));
   return out;
 }

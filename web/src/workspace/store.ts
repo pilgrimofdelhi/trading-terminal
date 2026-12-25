@@ -376,7 +376,7 @@ export function setSavedColours(list: string[]): void {
 
 /** Every chart's info box fields (lib/info-fields); the default leaves nothing stored. */
 export function setInfoBox(prefs: InfoPrefs): void {
-  setDoc('infoBox', prefs.hidden.length || prefs.order.length ? prefs : undefined);
+  setDoc('infoBox', prefs.hidden.length || prefs.order.length || prefs.at ? prefs : undefined);
   touched();
 }
 

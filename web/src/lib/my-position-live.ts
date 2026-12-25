@@ -106,8 +106,7 @@ export function mineLines(market: string, look: Record<string, string | undefine
   let at = seen.get(market);
   if (last !== null && (!at || Date.now() - at.at >= 1_000)) seen.set(market, (at = { at: Date.now(), price: last }));
   const page = css('--bg', '');
-  const alert = stopAlert(market) !== null;
-  return mineShapes(position, stop?.now ?? null, at?.price ?? null, look, { avg: css('--info', '#5ab6ff'), stop: css('--warn', '#ffc247'), buy: css('--muted', '#8a8a8a'), back: /^#[0-9a-f]{6}$/i.test(page) ? `${page}d9` : '' }, alert);
+  return mineShapes(position, stop?.now ?? null, at?.price ?? null, look, { avg: css('--info', '#5ab6ff'), stop: css('--warn', '#ffc247'), buy: css('--muted', '#8a8a8a'), back: /^#[0-9a-f]{6}$/i.test(page) ? `${page}d9` : '' });
 }
 
 // ---------------------------------------------------------------- the stop
