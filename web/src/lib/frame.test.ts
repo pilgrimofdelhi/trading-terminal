@@ -9,7 +9,7 @@ const look = (more = {}) => ({ ...FRAME_DEFAULTS, ...more });
 Deno.test('frames: the picture is whole, at its own size, in every shape, with its words clear of it', () => {
   for (const [w, h] of [[3840, 2039], [3840, 5200], [1200, 700], [5000, 900]] as const) {
     for (const { id, ratio } of SHAPES) for (const pad of [0, 7, 20]) for (const bar of [false, true]) for (const has of [none, both]) {
-      const l = frameLayout(w, h, look({ shape: id, pad, bar }), has);
+      const l = frameLayout(w, h, look({ shape: id, pad, padY: 20 - pad, bar }), has);
       const at = `${w}×${h} ${id} ${pad} ${bar}`;
       assertEquals([l.w, l.h, l.scale], [w, h, 1], at);
       for (const v of [l.x, l.y, l.width, l.height]) assert(Number.isInteger(v), `${at}: whole pixels, or 4K would blur`);
@@ -26,6 +26,10 @@ Deno.test('frames: the same room on every side of a picture in its own shape', (
   const l = frameLayout(1600, 900, look(), none);
   assertEquals([l.x, l.y, l.width, l.height], [84, 84, 1768, 1068]);
   assertEquals(frameLayout(1600, 900, look({ pad: 0 }), none).width, 1600);
+  // Each way by itself: 10% left and right is 120, 2% over and under 24.
+  const apart = frameLayout(1600, 900, look({ pad: 10, padY: 2 }), none);
+  assertEquals([apart.x, apart.y, apart.width, apart.height], [120, 24, 1840, 948]);
+  assertEquals(readChoice({ pad: 12 }, known).padY, 12, 'one kept from before is both');
 });
 
 Deno.test('frames: past what a canvas takes, the whole is made smaller', () => {
@@ -48,9 +52,9 @@ Deno.test('frames: the words read on anything', () => {
 Deno.test('frames: what was chosen is remembered, and nonsense is as it comes', () => {
   assertEquals(readChoice(null, known), FRAME_DEFAULTS);
   assertEquals(FRAME_DEFAULTS.on, false, 'no frame until one is chosen');
-  const kept = look({ on: true, bg: 'waves', shape: '4:5', pad: 12, radius: 80, shadow: 0, bar: true, title: true, name: true, plain: '#abcdef', workspaceWords: 'Morning' });
+  const kept = look({ on: true, bg: 'waves', shape: '4:5', pad: 12, padY: 3, radius: 80, shadow: 0, bar: true, title: true, name: true, plain: '#abcdef', workspaceWords: 'Morning' });
   assertEquals(readChoice(JSON.parse(JSON.stringify(kept)), known), kept);
-  assertEquals(readChoice({ on: 'yes', bg: 'gone', shape: '3:2', pad: 900, radius: -4, plain: 'red', chartWords: 'x'.repeat(200) }, known), look({ pad: 20, radius: 0, chartWords: 'x'.repeat(80) }));
+  assertEquals(readChoice({ on: 'yes', bg: 'gone', shape: '3:2', pad: 900, radius: -4, plain: 'red', chartWords: 'x'.repeat(200) }, known), look({ pad: 30, padY: 30, radius: 0, chartWords: 'x'.repeat(80) }));
 });
 
 Deno.test('frames: words written for one stock are not put on another', () => {

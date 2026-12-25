@@ -10,7 +10,7 @@ import { luminance } from './contrast';
 
 export type Shape = 'own' | '16:9' | '1:1' | '4:5' | '9:16';
 export const SHAPES: readonly { id: Shape; label: string; tip: string; ratio: number | null }[] = [
-  { id: 'own', label: 'As it is', tip: 'The picture’s own shape, with the same room on every side', ratio: null },
+  { id: 'own', label: 'As it is', tip: 'The picture’s own shape, with the padding you choose', ratio: null },
   { id: '16:9', label: '16:9', tip: 'Wide: X, YouTube, slides', ratio: 16 / 9 },
   { id: '1:1', label: '1:1', tip: 'Square: Instagram, WhatsApp', ratio: 1 },
   { id: '4:5', label: '4:5', tip: 'Tall: an Instagram post', ratio: 4 / 5 },
@@ -25,8 +25,9 @@ export interface FrameChoice {
   /** The plain background's colour. */
   plain: string;
   shape: Shape;
-  /** Room round it, 0 to 20; corners, 0 to 100; shadow, 0 to 100. */
+  /** Padding left and right, and over and under it, 0 to PAD_MAX; corners, 0 to 100; shadow, 0 to 100. */
   pad: number;
+  padY: number;
   radius: number;
   shadow: number;
   bar: boolean;
@@ -39,8 +40,9 @@ export interface FrameChoice {
   workspaceWords: string;
 }
 
-export const FRAME_DEFAULTS: Readonly<FrameChoice> = { on: false, bg: 'aurora', plain: '#2f6df6', shape: 'own', pad: 7, radius: 35, shadow: 60, bar: false, title: false, name: false, chartWords: '', chartFor: '', workspaceWords: '' };
+export const FRAME_DEFAULTS: Readonly<FrameChoice> = { on: false, bg: 'aurora', plain: '#2f6df6', shape: 'own', pad: 7, padY: 7, radius: 35, shadow: 60, bar: false, title: false, name: false, chartWords: '', chartFor: '', workspaceWords: '' };
 export const WORDS_MAX = 80;
+export const PAD_MAX = 30;
 
 const within = (v: unknown, min: number, max: number, usual: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : usual);
 
@@ -56,7 +58,9 @@ export function readChoice(raw: unknown, known: (bg: string) => boolean): FrameC
     bg: typeof r.bg === 'string' && known(r.bg) ? r.bg : d.bg,
     plain: typeof r.plain === 'string' && /^#[0-9a-f]{6}$/i.test(r.plain) ? r.plain : d.plain,
     shape: SHAPES.some((s) => s.id === r.shape) ? (r.shape as Shape) : d.shape,
-    pad: within(r.pad, 0, 20, d.pad),
+    pad: within(r.pad, 0, PAD_MAX, d.pad),
+    // One kept from before there were two is both.
+    padY: within(r.padY, 0, PAD_MAX, within(r.pad, 0, PAD_MAX, d.padY)),
     radius: within(r.radius, 0, 100, d.radius),
     shadow: within(r.shadow, 0, 100, d.shadow),
     bar: flag('bar'),
@@ -107,10 +111,10 @@ export interface FrameLayout {
   scale: number;
 }
 
-export function frameLayout(w: number, h: number, c: Pick<FrameChoice, 'shape' | 'pad' | 'radius' | 'shadow' | 'bar'>, has: { title: boolean; name: boolean }): FrameLayout {
+export function frameLayout(w: number, h: number, c: Pick<FrameChoice, 'shape' | 'pad' | 'padY' | 'radius' | 'shadow' | 'bar'>, has: { title: boolean; name: boolean }): FrameLayout {
   // One unit for every size: a long thin picture's frame is no thicker than a square one's of as many pixels.
   const u = Math.sqrt(w * h);
-  const pad = Math.round((u * c.pad) / 100);
+  const [pad, padY] = [c.pad, c.padY].map((v) => Math.round((u * v) / 100)) as [number, number];
   const bar = c.bar ? Math.round(u * 0.036) : 0;
   const ratio = SHAPES.find((s) => s.id === c.shape)?.ratio ?? null;
   /** Text `k` times its usual size: the sizes, and the room it takes over and under the card. */
@@ -122,7 +126,7 @@ export function frameLayout(w: number, h: number, c: Pick<FrameChoice, 'shape' |
   const sized = (k: number) => {
     const t = texts(k);
     // Text keeps off the edge however thin the room.
-    const edge = t.over || t.under ? Math.max(pad, Math.round(u * 0.02)) : pad;
+    const edge = t.over || t.under ? Math.max(padY, Math.round(u * 0.02)) : padY;
     const [least, tall] = [w + pad * 2, h + bar + t.over + t.under + edge * 2];
     if (ratio === null) return { t, edge, width: least, height: tall, spare: 0 };
     const [width, height] = least / tall < ratio ? [Math.ceil(tall * ratio), tall] : [least, Math.ceil(least / ratio)];

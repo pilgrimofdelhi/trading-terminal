@@ -11,7 +11,7 @@ import { Dialog } from './Dialog';
 import { errorText } from '../lib/api';
 import { choice, chartColours, compose, forgetImage, image, layoutOf, loadImage, png, resetChoice, setChoice, sheet, takeImage } from '../lib/frame';
 import { BACKGROUNDS, paint } from '../lib/frame-backgrounds';
-import { type FrameChoice, SHAPES, titleOf, WORDS_MAX } from '../lib/frame-layout';
+import { PAD_MAX, type FrameChoice, SHAPES, titleOf, WORDS_MAX } from '../lib/frame-layout';
 import { canWrite, type FrameJob, keep } from '../lib/frame-out';
 import { Icon } from '../lib/icons';
 import { tl, tlf } from '../lib/i18n';
@@ -169,13 +169,13 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
       </button>
     );
   };
-  const Slide = (p: { k: 'pad' | 'radius' | 'shadow'; label: string; tip: string; max: number }) => (
+  const Slide = (p: { k: 'pad' | 'padY' | 'radius' | 'shadow'; label: string; tip: string; max: number }) => (
     <div class="set-row cs-row">
       <span class="label" data-tip={tl(p.tip)}>
         {tl(p.label)}
       </span>
       <div class="grow set-inline">
-        <input type="range" min={0} max={p.max} step={p.k === 'pad' ? 0.5 : 5} value={choice()[p.k]} aria-label={tl(p.label)} onInput={(e) => setChoice({ [p.k]: Number(e.currentTarget.value) })} />
+        <input type="range" min={0} max={p.max} step={p.max === PAD_MAX ? 0.5 : 5} value={choice()[p.k]} aria-label={tl(p.label)} onInput={(e) => setChoice({ [p.k]: Number(e.currentTarget.value) })} />
         <span class="num dim fr-num">{Math.round((choice()[p.k] / p.max) * 100)}</span>
       </div>
     </div>
@@ -244,7 +244,10 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
                 )}
               </For>
             </div>
-            <Slide k="pad" label="Room around" tip="How much background shows round the picture" max={20} />
+            <h3 class="set-sub">{tl('Padding')}</h3>
+            <Slide k="padY" label="Top and bottom" tip="How much background shows over and under the picture. In a fixed shape the sides may grow with it, to keep the shape" max={PAD_MAX} />
+            <Slide k="pad" label="Left and right" tip="How much background shows at the picture's sides. In a fixed shape the top and bottom may grow with it, to keep the shape" max={PAD_MAX} />
+            <h3 class="set-sub">{tl('Card')}</h3>
             <Slide k="radius" label="Corners" tip="How round the picture's corners are" max={100} />
             <Slide k="shadow" label="Shadow" tip="How far the picture stands off its background" max={100} />
             <Flip k="bar" label="Window bar" tip="A bar with three round buttons over the picture, as a window on a Mac has" />
