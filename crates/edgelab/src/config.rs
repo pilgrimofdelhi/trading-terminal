@@ -105,6 +105,8 @@ pub enum Mode {
     Plans,
     /// The owner's own exit on strong stocks in an uptrend ([`crate::plans::mine`]).
     ExitPlan,
+    /// The owner's setups with his exits ([`crate::plans::setups`]).
+    EntryPlan,
 }
 
 /// Where an opening-range breakout's stop goes.
@@ -738,7 +740,7 @@ impl RunConfig {
                 }
             }
             Mode::Momentum => self.momentum.check(&mut errs),
-            Mode::Plans | Mode::ExitPlan => self.plans.check(&mut errs),
+            Mode::Plans | Mode::ExitPlan | Mode::EntryPlan => self.plans.check(&mut errs),
         }
         if self.bootstrap > 20_000 {
             errs.push(format!("bootstrap must be at most 20000 (got {})", self.bootstrap));

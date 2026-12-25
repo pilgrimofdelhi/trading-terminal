@@ -562,6 +562,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         matrix: None,
         plans: None,
         exit_plan: None,
+        entry_plan: None,
         momentum: Some(MomentumResult { portfolios, benchmarks, avg_universe: mean(&universe_sizes), rebalances: rebal.len(), survivorship }),
     })
 }

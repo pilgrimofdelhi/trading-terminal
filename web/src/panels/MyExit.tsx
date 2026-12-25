@@ -4,52 +4,15 @@
  * (lib/my-exit, which has the words); this lays them out. Rows are always in
  * one order, never by how they did.
  */
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
-import { answers, dayWords, ENTRY, type ExitPlan as Answer, headline, HIS, type Lists, nameOf, notes, OTHERS, type PlanAccount, type PlanRow, rowsOf, STOPS, WHENS, type When } from '../lib/my-exit';
+import { answers, changed, dayWords, ENTRY, type ExitPlan as Answer, headline, HIS, type Lists, nameOf, notes, OTHERS, type PlanAccount, type PlanRow, rowsOf, STOPS, WHENS, type When } from '../lib/my-exit';
 import { exitPlanFileName, exitPlanText } from '../lib/my-exit-export';
 import { tl, tlf } from '../lib/i18n';
-import { type Gap, INDICES, points } from '../lib/swing-plans';
+import { INDICES, points } from '../lib/swing-plans';
 import { signedPct } from '../lib/trade-analytics';
 import { say } from './exit-test-bits';
-import { Against, Fold, one, saveText, Th, tone, whole } from './swing-bits';
-
-interface Col<T> {
-  name: string;
-  tip: string;
-  /** What the cell says, and its colour's figure; or a difference with its verdict. */
-  text?(r: T): string;
-  sign?(r: T): number | null | undefined;
-  gap?(r: T): Gap | null;
-}
-
-function Table<T extends { id: string }>(props: { class: string; rows: readonly T[]; first: string; name(r: T): string; about?(r: T): string | undefined; marked?(r: T): boolean; cols: readonly Col<T>[]; children?: JSX.Element }) {
-  return (
-    <div class="el-scroll">
-      <table class={`el-table ${props.class}`}>
-        <thead>
-          <tr>
-            <Th tip="Always in this order, not by how they did">{tl(props.first)}</Th>
-            <For each={props.cols}>{(c) => <Th tip={c.tip}>{tl(c.name)}</Th>}</For>
-          </tr>
-        </thead>
-        <tbody>
-          <For each={props.rows}>
-            {(r) => (
-              <tr classList={{ 'sp-control': props.marked?.(r) }}>
-                <th scope="row" data-tip={props.about?.(r)}>
-                  {tl(props.name(r))}
-                </th>
-                <For each={props.cols}>{(c) => (c.gap ? <Against g={c.gap(r)} /> : <td class={c.sign ? tone(c.sign(r)) : ''}>{c.text!(r)}</td>)}</For>
-              </tr>
-            )}
-          </For>
-          {props.children}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+import { type Col, Fold, one, saveText, Table, tone, TornFold, whole } from './swing-bits';
 
 const about = (r: { id: string }) => OTHERS[r.id]?.about;
 const stopName = (r: PlanRow) => `${/\d+$/.exec(r.id)![0]}% stop`;
@@ -221,6 +184,13 @@ export function ExitPlan(props: { p: Answer }) {
           <p class="sp-note">{tlf('With a stop of {0} the limit of a fifth in one stock decides the size: less than {1}% of the account is risked.', p().accounts.filter((a) => a.risk === risk() && a.capped).map((a) => `${a.id.slice(3)}%`).join(', '), risk())}</p>
         </Show>
       </Fold>
+      <Show when={p().torn}>
+        {(t) => (
+          <TornFold torn={t()} trades={p().leftOut ?? 0}>
+            <p class="sp-note">{say(changed(p()))}</p>
+          </TornFold>
+        )}
+      </Show>
       <Fold title="How it was tested, and what it cannot tell">
         <ul class="sp-notes">
           <For each={notes(p())}>{(n) => <li>{tl(n)}</li>}</For>

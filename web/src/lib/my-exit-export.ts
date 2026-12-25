@@ -4,7 +4,7 @@
  * mean. Nothing of the owner's trades is in it. Pure.
  */
 import { field } from './analytics-export';
-import { answers, type ExitPlan, headline, type Lists, nameOf, notes, type PlanAccount, type PlanRow, type Side } from './my-exit';
+import { answers, changed, type ExitPlan, headline, type Lists, nameOf, notes, type PlanAccount, type PlanRow, type Side } from './my-exit';
 import { type Gap, INDICES, WORDS } from './swing-plans';
 import type { Finding } from './trade-analytics';
 
@@ -41,6 +41,7 @@ export function exitPlanText(p: ExitPlan, made: string, version: string): string
     { name: 'avg_win_pct', about: 'average of those', get: (r) => r.gain },
     { name: 'avg_loss_pct', about: 'average of the rest', get: (r) => r.loss },
     { name: 'avg_pct', about: 'average result after costs, percent of the money put in', get: (r) => r.all.ret },
+    { name: 'avg_pct_with_torn', about: 'the same with the trades left out for a torn price, as the first version of this test had it', get: (r) => r.withTorn },
     { name: 'avg_pct_list_5', about: 'the average of a list: 5th of 100', get: (r) => r.lists[0] },
     { name: 'avg_pct_list_95', about: 'and 95th', get: (r) => r.lists[1] },
     { name: 'middle_pct', about: 'median', get: (r) => r.median },
@@ -112,5 +113,14 @@ export function exitPlanText(p: ExitPlan, made: string, version: string): string
     { name: 'a_year_pct', about: 'made a year', get: (x) => x.f.aYear },
     { name: 'worst_fall_pct', about: 'from a high', get: (x) => x.f.fall },
   ]);
+  if (p.torn) {
+    say('## Prices that tore apart', '', fill(changed(p)), '', p.torn.length ? 'Days to check: a split, bonus or demerger the exchange’s files did not tell of, another company under the name, or a wrong price.' : 'None were found.');
+    table('torn_prices', p.torn, [
+      { name: 'symbol', about: 'as it was last', get: (t) => t.symbol },
+      { name: 'day', about: 'the day it opened so', get: (t) => t.day },
+      { name: 'open_against_last_close_pct', about: 'the change overnight', get: (t) => t.change },
+      { name: 'trades_left_out', about: 'for it', get: (t) => t.trades },
+    ]);
+  }
   return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
 }

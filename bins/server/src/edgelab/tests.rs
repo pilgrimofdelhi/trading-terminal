@@ -500,6 +500,10 @@ fn real_shaped(dir: &Path, stocks: usize, days: usize, older: usize) -> Arc<Edge
                 px /= 5.0;
                 prev = paise(px);
             }
+            // Split in ten and nobody told: the previous close in the file is the old one.
+            if kind == 8 && k % 160 == 8 && i == older + days * 3 / 4 {
+                px /= 10.0;
+            }
             let open = px * (1.0 + (unit() - 0.5) * 0.01);
             px = (px * (1.0 + common[i] + if up { 0.0012 } else { -0.0012 } + (unit() - 0.5) * 0.05)).max(1.0);
             // Away for two months.
@@ -558,7 +562,8 @@ fn real_shaped(dir: &Path, stocks: usize, days: usize, older: usize) -> Arc<Edge
 fn finished(lab: &Arc<EdgeLab>, id: &str) -> Value {
     for _ in 0..60_000 {
         let v = lab.get(id).unwrap();
-        if v["status"] != "running" {
+        // Its progress goes a moment after it is saved as done.
+        if v["status"] != "running" && v.get("progress").is_none() {
             return v;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -585,7 +590,12 @@ fn same_keys(ours: &Value, mock: &str) {
         keys(v, String::new(), &mut out);
         out
     });
-    assert_eq!(a.symmetric_difference(&b).collect::<Vec<_>>(), Vec::<&String>::new());
+    // A small market may have no torn price among its trades: what one looks like is checked against its shape.
+    let torn = |k: &&String| k.contains(".torn[].");
+    assert_eq!(a.symmetric_difference(&b).filter(|k| !torn(k)).collect::<Vec<_>>(), Vec::<&String>::new());
+    let shape = serde_json::to_value(tradoor_edgelab::plans::mine::Torn::default()).unwrap();
+    let theirs: Vec<&str> = b.iter().filter(torn).filter_map(|k| k.split(".torn[].").nth(1)).collect();
+    assert!(theirs.is_empty() || theirs == shape.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), "{theirs:?}");
 }
 
 #[test]
@@ -620,6 +630,15 @@ fn swing_plans_on_the_files_as_the_server_keeps_them() {
     assert!(p["rows"][0]["trades"].as_u64() > Some(30), "{}", p["rows"][0]);
     assert_eq!((v["variants"].as_array().map(Vec::len), lab.start(mine).unwrap()), (Some(4), own));
     same_keys(&v, include_str!("../../../../web/scripts/mock-my-exit.json"));
+    // And my entry and exit.
+    let both = lab.start(RunConfig { mode: Mode::EntryPlan, ..RunConfig::default() }).unwrap();
+    let v = finished(&lab, &both);
+    assert_eq!(v["status"], "done", "{}", v["error"]);
+    let p = &v["result"]["entryPlan"];
+    assert_eq!((p["rows"].as_array().map(Vec::len), p["accounts"].as_array().map(Vec::len), p["stocks"].as_u64()), (Some(70), Some(28), Some(95)));
+    assert!(p["setups"].as_array().unwrap().iter().map(|s| s["signals"].as_u64().unwrap()).sum::<u64>() > 0, "{}", p["setups"]);
+    assert_eq!(v["variants"].as_array().map(Vec::len), Some(2));
+    same_keys(&v, include_str!("../../../../web/scripts/mock-my-entry.json"));
     let mut other = cfg;
     other.plans.risk_pct = 2.0;
     let again = lab.start(other).unwrap();
@@ -641,7 +660,7 @@ fn time_the_swing_plans() {
         (lab.source)().gone(&AtomicBool::new(false));
         let left = started.elapsed();
         // My exit plan reads no older years: once is enough.
-        for (mode, file) in [(Mode::ExitPlan, "EXIT_PLAN_JSON"), (Mode::Plans, "PLANS_JSON")].into_iter().filter(|m| older == 0 || m.0 == Mode::Plans) {
+        for (mode, file) in [(Mode::EntryPlan, "ENTRY_PLAN_JSON"), (Mode::ExitPlan, "EXIT_PLAN_JSON"), (Mode::Plans, "PLANS_JSON")].into_iter().filter(|m| older == 0 || m.0 == Mode::Plans) {
             // The most memory from here on: making the market took its own.
             let _ = std::fs::write("/proc/self/clear_refs", "5");
             let started = std::time::Instant::now();

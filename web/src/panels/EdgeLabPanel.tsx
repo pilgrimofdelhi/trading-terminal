@@ -65,6 +65,8 @@ const QualityFilter = lazy(() => import('./QualityFilter'));
 const SwingPlans = lazy(() => import('./SwingPlans'));
 /** My exit plan's, the same way. */
 const ExitPlan = lazy(() => import('./MyExit'));
+/** And my entry and exit's. */
+const EntryPlan = lazy(() => import('./MyEntry'));
 
 type Tab = EdgeLabPanelState['tab'];
 
@@ -238,7 +240,11 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
                 <Show when={r().mode === 'shortlists' && r().matrix} fallback={
                   <Show when={r().mode === 'momentum' && r().momentum} fallback={
                     <Show when={r().mode === 'plans' && r().plans} fallback={
-                      <Show when={r().mode === 'exitPlan' && r().exitPlan} fallback={<Results file={file()!} result={r()} />}>
+                      <Show when={r().mode === 'exitPlan' && r().exitPlan} fallback={
+                        <Show when={r().mode === 'entryPlan' && r().entryPlan} fallback={<Results file={file()!} result={r()} />}>
+                          {(p) => <Suspense fallback={<div class="el-empty">Reading the results…</div>}><EntryPlan p={p()} /></Suspense>}
+                        </Show>
+                      }>
                         {(p) => <Suspense fallback={<div class="el-empty">Reading the results…</div>}><ExitPlan p={p()} /></Suspense>}
                       </Show>
                     }>
@@ -306,7 +312,7 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
 
 function runLabel(r: RunMeta): string {
   const when = new Date(r.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
-  const v = r.mode === 'shortlists' ? `shortlists${r.pairs != null ? ` · ${r.pairs} pairs · ${r.edges ?? 0} edges` : ''}` : r.mode === 'momentum' ? 'momentum' : r.mode === 'plans' ? 'swing plans' : r.mode === 'exitPlan' ? 'my exit plan' : r.variants.map((x) => x.id).join('/');
+  const v = r.mode === 'shortlists' ? `shortlists${r.pairs != null ? ` · ${r.pairs} pairs · ${r.edges ?? 0} edges` : ''}` : r.mode === 'momentum' ? 'momentum' : r.mode === 'plans' ? 'swing plans' : r.mode === 'exitPlan' ? 'my exit plan' : r.mode === 'entryPlan' ? 'my entry and exit' : r.variants.map((x) => x.id).join('/');
   return `${when} · ${v}${r.status === 'done' ? '' : ` · ${r.status}`}`;
 }
 
@@ -411,7 +417,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
   const momentum = (): MomentumConfig => mom() ?? props.setups?.momentum ?? { scores: ['twelveOne', 'volAdjusted'], months: 1, universe: 300, topN: 25, buffer: 1.5, regime: true, slippagePct: 0.1, rfPct: 6 };
 
   /** The swing plans, or my exit plan: everything is fixed but the account's money, and for the first its risk. */
-  function runPlans(mode: 'plans' | 'exitPlan') {
+  function runPlans(mode: 'plans' | 'exitPlan' | 'entryPlan') {
     const [capital, risk] = [planCapital().trim() ? numIn(planCapital(), 10_000, 1e12) : undefined, planRisk().trim() ? numIn(planRisk(), 0.1, 5) : undefined];
     if (capital === null) return setProblem('Capital must be a number from 10,000');
     if (risk === null) return setProblem('Risk % must be a number from 0.1 to 5');
@@ -508,11 +514,27 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
               </Show>
             </Show>
           </div>
+          <h3 class="sp-second">My entry and exit · your setups with your exits, every signal on every stock</h3>
+          <p class="sp-note">
+            The same strong stocks, bought when they come back near the 20-day average in a tight range, a flag, a base or a VCP: at the next open, or over the setup's high. Sold by your plan, or a wider trailing stop. The question is whether waiting for the setup beats a random day of the same stocks.
+          </p>
+          <div class="el-row">
+            <Show when={!props.running}>
+              <button class="el-btn primary sp-mine sp-both" disabled={!props.setups || props.starting} onClick={() => runPlans('entryPlan')}>{props.starting ? 'Starting…' : 'Test my entry and exit'}</button>
+              <Show when={props.runs.find((r) => r.mode === 'entryPlan' && r.status === 'done')}>
+                {(r) => (
+                  <button class="el-btn" data-tip="The latest finished one" onClick={() => props.onOpen(r().id)}>
+                    See the last result
+                  </button>
+                )}
+              </Show>
+            </Show>
+          </div>
           <Show when={problem()}>
             <div class="el-warn">{problem()}</div>
           </Show>
           <Show when={props.running && props.current}>{(f) => <ProgressBar p={f().progress} />}</Show>
-          <Show when={!props.running && (props.current?.mode === 'plans' || props.current?.mode === 'exitPlan') && props.current?.status === 'failed'}>
+          <Show when={!props.running && (props.current?.mode === 'plans' || props.current?.mode === 'exitPlan' || props.current?.mode === 'entryPlan') && props.current?.status === 'failed'}>
             <div class="el-warn">The last one stopped: {props.current?.error ?? 'unknown error'}</div>
           </Show>
           <details class="el-notes">
@@ -644,7 +666,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
                     <td>{runLabel(r).split(' · ')[0]}</td>
                     <td>{r.from && r.to ? `${r.from} → ${r.to}` : '–'}</td>
                     <td class="el-left">
-                      <Show when={r.mode === 'shortlists'} fallback={<For each={r.variants}>{(v) => <span class={`el-vchip ${VERDICT_TONE[v.verdict] ?? ''}`} data-tip={v.label}>{r.mode === 'momentum' || r.mode === 'plans' || r.mode === 'exitPlan' ? `${v.id} CAGR ${pctTxt(v.expectancyR, 1, true)}` : `${v.id} ${v.trades} ${rTxt(v.expectancyR)}`}</span>}</For>}>
+                      <Show when={r.mode === 'shortlists'} fallback={<For each={r.variants}>{(v) => <span class={`el-vchip ${VERDICT_TONE[v.verdict] ?? ''}`} data-tip={v.label}>{r.mode === 'momentum' || r.mode === 'plans' || r.mode === 'exitPlan' || r.mode === 'entryPlan' ? `${v.id} CAGR ${pctTxt(v.expectancyR, 1, true)}` : `${v.id} ${v.trades} ${rTxt(v.expectancyR)}`}</span>}</For>}>
                         <span class={`el-vchip ${r.edges ? 'pos' : ''}`} data-tip={r.variants.map((v) => `${v.id} ${v.trades} ${rTxt(v.expectancyR)}`).join(' · ') || 'No pair passed'}>{r.pairs != null ? `${r.pairs} pairs · ${r.judged ?? 0} judged · ${r.edges ?? 0} edges` : 'shortlists'}</span>
                       </Show>
                     </td>

@@ -463,6 +463,8 @@ fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option
             (Mode::Plans, Some(r)) => r.plans.iter().flat_map(|p| p.accounts.iter().map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades, expectancy_r: a.later.figures.a_year, verdict: if a.id == "chosen" { p.choice.as_ref().map(|c| c.verdict.clone()).unwrap_or_default() } else { String::new() } })).collect(),
             // His four stops as accounts at 1% risked, the middle list's percent a year over the later part.
             (Mode::ExitPlan, Some(r)) => r.exit_plan.iter().flat_map(|p| p.accounts.iter().filter(|a| a.risk == 1.0 && a.id.starts_with("day")).map(|a| VariantMeta { id: a.id.clone(), label: a.id.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
+            // The main setup as accounts at 1% risked, both ways in with each exit, the same figure.
+            (Mode::EntryPlan, Some(r)) => r.entry_plan.iter().flat_map(|p| p.accounts.iter().filter(|a| a.risk == 1.0 && a.exit == "day5").map(|a| VariantMeta { id: a.trigger.clone(), label: a.trigger.clone(), trades: a.later.trades_a_year.round() as usize, expectancy_r: a.later.a_year[1], verdict: String::new() })).collect(),
             _ => Vec::new(),
         },
         error,
@@ -617,6 +619,7 @@ impl EdgeLab {
         let version = match cfg.mode {
             Mode::Plans => Some(tradoor_edgelab::plans::VERSION),
             Mode::ExitPlan => Some(tradoor_edgelab::plans::mine::VERSION),
+            Mode::EntryPlan => Some(tradoor_edgelab::plans::setups::VERSION),
             _ => None,
         };
         let stamp = version.and_then(|v| Some(format!("{v}|{}", (self.source)().stamp()?)));

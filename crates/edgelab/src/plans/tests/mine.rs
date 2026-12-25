@@ -293,7 +293,7 @@ fn only_strong_stocks_in_an_uptrend_are_drawn_once_a_year_each() {
     assert!(n > 20 && (0..n).all(|k| day(&d, k) == day(&early, k)));
 }
 
-fn mine_of(m: &Made_) -> mine::MineResult {
+pub(super) fn mine_of(m: &Made_) -> mine::MineResult {
     run(m, crate::config::Mode::ExitPlan)
 }
 

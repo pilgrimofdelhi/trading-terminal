@@ -32,7 +32,7 @@ pub const TRAIL_SEED: usize = 120;
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     /// `prepare` (the daily pass), `simulate`, `done`; the swing plans' own: `delisted`, `entries`, `exits`, `building`,
-    /// `account`, `earlier`; and my exit plan's: `draws`, `myexits`, `myaccount`.
+    /// `account`, `earlier`; and my exit plan's: `draws`, `myexits`, `myaccount`; and my entry's: `setups`, `mysetups`, `myaccount`.
     pub phase: String,
     pub done: usize,
     pub total: usize,
@@ -124,6 +124,9 @@ pub struct RunResult {
     /// My exit plan's answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_plan: Option<crate::plans::mine::MineResult>,
+    /// My entry and exit's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_plan: Option<crate::plans::setups::SetupsResult>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -276,6 +279,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         crate::config::Mode::Momentum => crate::momentum::run(src, cfg, cancel, progress),
         crate::config::Mode::Plans => crate::plans::run(src, cfg, cancel, progress),
         crate::config::Mode::ExitPlan => crate::plans::mine::run(src, cfg, cancel, progress),
+        crate::config::Mode::EntryPlan => crate::plans::setups::run(src, cfg, cancel, progress),
     }
 }
 
@@ -388,6 +392,7 @@ fn run_universe(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, prog
         momentum: None,
         plans: None,
         exit_plan: None,
+        entry_plan: None,
         setup: setup.id().into(),
         setup_name: setup.name().into(),
         from: Some(day_str(days[0].1)),

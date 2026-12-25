@@ -76,7 +76,7 @@ fn rule(id: &str) -> Rule {
 }
 
 /// A number for a stock on a session, the same every run, that nothing about the stock shows in.
-fn draw(symbol: &str, session: usize) -> u64 {
+pub(super) fn draw(symbol: &str, session: usize) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for b in symbol.bytes().chain((session as u64).to_le_bytes()) {
         h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
