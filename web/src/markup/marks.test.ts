@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { pieces } from '../lib/text-runs.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
-import { boundsOf, edit, fit, fresh, handlesOf, headPath, inkOn, keep, keptFor, keyOf, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowsOf, settled, snap45, spin, square, steadied, strokePath, touches, turnTo, undo } from './marks.ts';
+import { boundsOf, edit, fit, fresh, handlesOf, headPath, inkOn, keep, keptFor, keyOf, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowAt, rowsOf, settled, snap45, spin, square, steadied, strokePath, touches, turnTo, undo } from './marks.ts';
 
 /** Ten pixels a letter at size 20. */
 const measure: Measure = (line, size) => line.length * size * 0.5;
@@ -234,4 +234,21 @@ Deno.test('markup: a stroke’s arrowhead stands at its end and points the way i
   assertEquals(headPath(mark('pen', [[5, 5]], { arrow: true })), '');
   const back = (m: Mark) => readKept({ d: { w: 10, h: 10, at: 1, marks: [m] } }).d!.marks[0]!;
   assertEquals([back(mark('pen', pts, { arrow: true })).arrow, back(mark('hl', pts, { arrow: true })).arrow, back(mark('pen', pts, { width: 1 })).width], [true, undefined, 1]);
+});
+
+Deno.test('a text’s lines stand left, in the middle or right; justified, only the wrapped ones are spread', () => {
+  const letters: Measure = (line, size) => (line.length * size) / 2;
+  const rows = rowsOf('aa bb cc dd\nee ff', 20, 90, letters);
+  assertEquals(rows.map((r) => [r.text, !!r.on]), [['aa bb cc', true], ['dd', false], ['ee ff', false]]);
+  const at = (align: 'left' | 'center' | 'right' | 'justify') => rows.map((r) => rowAt(r, align, 90, 20, letters)).map((r) => [r.x, r.anchor, r.space]);
+  assertEquals(at('left'), [[0, 'start', 0], [0, 'start', 0], [0, 'start', 0]]);
+  assertEquals(at('center')[0], [45, 'middle', 0]);
+  assertEquals(at('right')[1], [90, 'end', 0]);
+  // Ten over, at two spaces; the ends of paragraphs as they are.
+  assertEquals(at('justify'), [[0, 'start', 5], [0, 'start', 0], [0, 'start', 0]]);
+});
+
+Deno.test('how a text is aligned is kept, and nonsense is left', () => {
+  const of = (align: unknown) => readKept({ a: { w: 100, h: 100, at: 1, marks: [{ kind: 'text', pts: [[1, 2]], color: '#ff0000', width: 2, text: 'a', size: 20, align }] } }).a!.marks[0]!.align;
+  assertEquals(['center', 'right', 'justify', 'left', 'odd', undefined].map(of), ['center', 'right', 'justify', undefined, undefined, undefined]);
 });

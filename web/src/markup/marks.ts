@@ -9,6 +9,9 @@ import { headOf, type Pt, smooth, thin } from './freehand.ts';
 
 export type Kind = 'pen' | 'hl' | 'line' | 'arrow' | 'rect' | 'round' | 'ellipse' | 'spot' | 'text';
 export type Fill = 'none' | 'tint' | 'solid';
+/** How a text's lines stand in its box; justified, a line that was wrapped is spread to both sides. */
+export const ALIGNS = ['left', 'center', 'right', 'justify'] as const;
+export type Align = (typeof ALIGNS)[number];
 
 export interface Mark {
   id: number;
@@ -28,6 +31,8 @@ export interface Mark {
   size?: number;
   wrap?: number;
   bg?: boolean;
+  /** Left where there is none. */
+  align?: Align;
   /** Words in colours of their own, in order and apart; the rest is in the text's. */
   runs?: Run[];
 }
@@ -64,6 +69,8 @@ export type Measure = (line: string, size: number) => number;
 export interface Row {
   from: number;
   text: string;
+  /** Wrapped: the words go on in the next. */
+  on?: boolean;
 }
 
 /** The lines a text is drawn in: where it was broken, and at `wrap` px between words (a word longer than that, within it). */
@@ -80,7 +87,7 @@ export function rowsOf(text: string, size: number, wrap: number, measure: Measur
     let line = '';
     for (const word of para.split(/(?<=\s)/)) {
       if (line && measure((line + word).trimEnd(), size) > wrap) {
-        out.push({ from, text: line.trimEnd() });
+        out.push({ from, text: line.trimEnd(), on: true });
         from += line.length;
         line = '';
       }
@@ -90,7 +97,7 @@ export function rowsOf(text: string, size: number, wrap: number, measure: Measur
         let n = chars.length - 1;
         while (n > 1 && measure(chars.slice(0, n).join(''), size) > wrap) n -= 1;
         const head = chars.slice(0, n).join('');
-        out.push({ from, text: head });
+        out.push({ from, text: head, on: true });
         from += head.length;
         line = chars.slice(n).join('');
       }
@@ -102,6 +109,14 @@ export function rowsOf(text: string, size: number, wrap: number, measure: Measur
 }
 
 export const linesOf = (text: string, size: number, wrap: number, measure: Measure): string[] => rowsOf(text, size, wrap, measure).map((r) => r.text);
+
+/** Where a row of a text `w` wide begins, or is centred or ends, and the room added at each of its spaces. */
+export function rowAt(r: Row, align: Align | undefined, w: number, size: number, measure: Measure): { x: number; anchor: 'start' | 'middle' | 'end'; space: number } {
+  if (align === 'center') return { x: w / 2, anchor: 'middle', space: 0 };
+  if (align === 'right') return { x: w, anchor: 'end', space: 0 };
+  const gaps = align === 'justify' && r.on ? r.text.trimStart().split(' ').length - 1 : 0;
+  return { x: 0, anchor: 'start', space: gaps ? Math.max(0, w - measure(r.text, size)) / gaps : 0 };
+}
 
 function around(pts: readonly Pt[]): Box {
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -406,7 +421,8 @@ function readMark(v: unknown, id: number): Mark | null {
   if (typeof m.text !== 'string' || !m.text.trim()) return null;
   const text = m.text.slice(0, 5000);
   const runs = readRuns(m.runs, text.length);
-  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(runs && { runs }) };
+  const align = ALIGNS.find((a) => a === m.align && a !== 'left');
+  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(align && { align }), ...(runs && { runs }) };
 }
 
 /** What was kept, whatever is in the store: a sheet that makes no sense is left out, as is such a mark. */

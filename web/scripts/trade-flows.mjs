@@ -4272,6 +4272,105 @@ const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => 
   return { width: img.width, height: img.height, shares };
 }, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
 
+/** Markup's palette dragged by its head to the foot of the page, at the left: off the marks. */
+const barAside = async (page) => {
+  const b = await page.locator('.mk-head').boundingBox();
+  if (b.x < 100) return;
+  await page.mouse.move(b.x + 60, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(70, 5_000, { steps: 3 });
+  await page.mouse.up();
+};
+
+/** Markup's lines and boxes take two clicks, as the chart's tools do, or one drag (owner, 2026-12-25); its words have no edge around them. */
+async function markupClicks(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  await page.keyboard.press('Alt+Shift+D');
+  await page.waitForSelector('.mk-layer', { timeout: 6000 });
+  await page.waitForTimeout(300);
+  const { main } = await markupState(page);
+  const at = (fx, fy) => [main.x + main.w * fx, main.y + main.h * fy];
+  const marks = async (kind) => (await markupState(page)).marks.filter((m) => m.kind === kind);
+  const odd = [];
+  const tools = [['l', 'line'], ['a', 'arrow'], ['r', 'rect'], ['u', 'round'], ['o', 'ellipse']];
+  for (const [i, [key, kind]] of tools.entries()) {
+    const [x, y] = at(0.08 + i * 0.16, 0.35);
+    await page.keyboard.press(key);
+    await page.mouse.click(x, y);
+    await page.mouse.move(x + 40, y + 30, { steps: 3 });
+    await page.mouse.move(x + 90, y + 60, { steps: 3 });
+    const follows = (await marks(kind))[0];
+    await page.mouse.click(x + 90, y + 60);
+    await page.mouse.move(x + 100, y + 160, { steps: 3 });
+    const clicked = await marks(kind);
+    // And dragged, as before.
+    await page.mouse.move(x, y + 130);
+    await page.mouse.down();
+    await page.mouse.move(x + 90, y + 190, { steps: 4 });
+    await page.mouse.up();
+    const both = await marks(kind);
+    const wide = (m) => m && m.w > 80 && m.w < 125 && m.h > 50 && m.h < 95;
+    if (!(wide(follows) && clicked.length === 1 && wide(clicked[0]) && both.length === 2 && wide(both[1]))) odd.push([kind, follows, clicked, both]);
+  }
+  check('markup clicks: each line and box by click, move, click, and by a drag', odd.length === 0, JSON.stringify(odd).slice(0, 700));
+  const count = async () => (await markupState(page)).marks.length;
+  const all = await count();
+  await page.keyboard.press('a');
+  await page.mouse.click(...at(0.2, 0.85));
+  await page.mouse.move(...at(0.4, 0.9), { steps: 3 });
+  const begun = await count();
+  await page.keyboard.press('Escape');
+  check('markup clicks: Esc drops one only begun', begun === all + 1 && (await count()) === all, `${all} ${begun} ${await count()}`);
+  await page.mouse.click(...at(0.2, 0.85));
+  await page.mouse.move(...at(0.4, 0.9), { steps: 3 });
+  await page.keyboard.press('t');
+  check('markup clicks: so does taking another tool', (await count()) === all);
+  await page.mouse.click(...at(0.45, 0.12));
+  await page.keyboard.type('No edge');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  const words = page.locator('.mk-art [data-mark="text"] text');
+  const look = await words.evaluateAll((l) => l.map((e) => { const s = getComputedStyle(e); return [s.stroke, s.textShadow, s.filter]; }));
+  check('markup text: plain letters, nothing around them', JSON.stringify(look) === '[["none","none","none"]]', JSON.stringify(look));
+  // Three lines, wrapped: each way they can stand, as drawn and as typed.
+  await page.locator('.mk-bar [data-tip^="Clear every"]').click();
+  await page.keyboard.press('t');
+  await page.mouse.click(...at(0.3, 0.3));
+  await page.keyboard.type('Wait for a tight base near the 20 day line, then buy');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Stop below');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  const east = (await markupState(page)).handles.find((h) => h.at === 'e');
+  await page.mouse.move(east.x + east.w / 2, east.y + east.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(at(0.3, 0.3)[0] + 260, east.y, { steps: 5 });
+  await page.mouse.up();
+  const sides = {};
+  for (const [name, tip] of [['left', 'Align left'], ['center', 'Align to the middle'], ['right', 'Align right'], ['justify', 'Justify']]) {
+    await page.locator(`.mk-bar [data-tip^="${tip}"]`).click();
+    await page.waitForTimeout(80);
+    sides[name] = await page.evaluate(() => {
+      const f = document.querySelector('.mk-ui .mk-frame').getBoundingClientRect();
+      return [...document.querySelectorAll('.mk-art [data-mark="text"] text > tspan')].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left - f.left), Math.round(f.right - r.right)]; });
+    });
+    if (dir) await page.screenshot({ path: `${dir}/align-${name}.png` });
+  }
+  const near = (v) => v >= 0 && v <= 7;
+  const lines = sides.left.length;
+  check('markup text: left, middle, right and justified', lines >= 3 && sides.left.every(([l]) => near(l)) && sides.center.every(([l, r]) => Math.abs(l - r) <= 2) && sides.right.every(([, r]) => near(r)) && sides.justify.slice(0, -2).every(([l, r]) => near(l) && near(r)) && !near(sides.justify.at(-1)[1]), JSON.stringify(sides));
+  await page.locator('.mk-bar [data-tip^="Align right"]').click();
+  await page.mouse.dblclick(at(0.3, 0.3)[0] + 200, at(0.3, 0.3)[1] + 12);
+  await page.waitForTimeout(150);
+  check('markup text: and as it is typed', (await page.locator('textarea.mk-type').evaluate((e) => getComputedStyle(e).textAlign).catch(() => 'none')) === 'right');
+  await page.keyboard.press('Escape');
+  if (dir) await page.screenshot({ path: `${dir}/markup-clicks.png` });
+  check('markup clicks: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** Markup's pen: 1 px thick, and an arrow at its end that goes on and off, for the next stroke and for one drawn. */
 async function markupPen(browser) {
   const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
@@ -4329,6 +4428,7 @@ async function markupTurn(browser) {
   const start = async () => {
     await page.keyboard.press('Alt+Shift+D');
     await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await barAside(page);
     await page.waitForTimeout(300);
   };
   await start();
@@ -4571,6 +4671,7 @@ async function markup(browser) {
   const before = await page.screenshot({ clip: plot });
   await page.locator('.topbar [data-tip^="Mark up"]').click();
   await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await barAside(page);
   await page.waitForTimeout(300);
   const { main, inert } = await markupState(page);
   check('markup: the panels beneath are held still', inert);
@@ -6871,7 +6972,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
