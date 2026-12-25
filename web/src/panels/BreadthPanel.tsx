@@ -8,7 +8,7 @@
  * is open the owner's top row is today so far, worked out live (lib/live-market).
  */
 import { BreadthCharts } from '../components/BreadthCharts';
-import { createMemo, createSignal, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { Icon } from '../lib/icons';
 import type { BreadthPanelState } from '../workspace/model';
@@ -66,6 +66,9 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
   const soFar = () => (feed.live() ? '. Today so far is counted in' : '');
   const todayTip = () => (feed.live()?.open ? 'Today so far: its counts are still building' : 'Today, from Dhan’s last prices: the official close replaces it');
   const [span, setSpan] = createSignal<'30' | '60' | '250'>('60');
+  /** The charts dragged back, in days; the table keeps to the newest. */
+  const [back, setBack] = createSignal(0);
+  createEffect(on([span, () => props.panel.exchange], () => setBack(0), { defer: true }));
   const rows = createMemo(() => {
     const days = got() ?? [];
     const out = days.map((d, i) => ({
@@ -119,7 +122,7 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
       <div class="br-list">
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Breadth not loaded:')} {failed()}</div>}>
           <Show when={got()} fallback={<div class="empty">{tl('Reading the breadth')}</div>}>
-            <BreadthCharts days={(got() ?? []).slice(-Number(span()))} />
+            <BreadthCharts days={got() ?? []} span={Number(span())} back={back()} onBack={setBack} />
             <table class="br-table">
               <thead>
                 <tr>
