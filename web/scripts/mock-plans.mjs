@@ -6,3 +6,5 @@
 import { readFileSync } from 'node:fs';
 
 export const MOCK_PLANS = JSON.parse(readFileSync(new URL('./mock-plans.json', import.meta.url), 'utf8'));
+/** My exit plan's, made and held the same way. */
+export const MOCK_MY_EXIT = JSON.parse(readFileSync(new URL('./mock-my-exit.json', import.meta.url), 'utf8'));

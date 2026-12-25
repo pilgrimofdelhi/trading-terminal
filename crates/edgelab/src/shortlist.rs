@@ -405,6 +405,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         matrix: Some(matrix),
         momentum: None,
         plans: None,
+        exit_plan: None,
     })
 }
 

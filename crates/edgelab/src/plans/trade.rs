@@ -360,6 +360,11 @@ pub struct Made {
     pub back: bool,
 }
 
+/// The charges on an order of `rs` of a plan of ₹1.
+pub(super) fn charge(model: &ChargesModel, buy: bool, rs: f64, day: Day) -> f64 {
+    model.estimate(&[OrderFill { buy, qty: 1.0, price: rs * MONEY, day: day_str(day) }], true).total / MONEY
+}
+
 /// A trade's figures after charges; none where NIFTY has no price for its days.
 pub fn made(p: &Path, t: &Trade, market: &Calendar, model: &ChargesModel) -> Option<Made> {
     let mut m = Made { open: t.left > 0.0, stopped: t.stopped, back: t.back, ..Made::default() };
@@ -372,7 +377,7 @@ pub fn made(p: &Path, t: &Trade, market: &Calendar, model: &ChargesModel) -> Opt
         while let Some(f) = t.fills.get(next).filter(|f| f.bar == j) {
             next += 1;
             let rs = f.units.abs() * f.price;
-            let charge = model.estimate(&[OrderFill { buy: f.units > 0.0, qty: 1.0, price: rs * MONEY, day: day_str(b.day) }], true).total / MONEY;
+            let charge = charge(model, f.units > 0.0, rs, b.day);
             let nifty = market.opened(b.day)?;
             if f.units > 0.0 {
                 since.get_or_insert(b.day);

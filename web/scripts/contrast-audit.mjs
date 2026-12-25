@@ -412,6 +412,7 @@ const SCENES = [
   // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
   // The swing plans' results, every table unfolded; and the form of a mode with settings (the first has none).
   ['edgelab-plans-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }, unfold],
+  ['edgelab-my-exit-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-101500-a7b8c9' }, unfold],
   ['edgelab-universe', '.el-run', { type: 'edgelab', tab: 'run' }, click('.el-modes button:nth-child(2)', 600)],
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
   ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],

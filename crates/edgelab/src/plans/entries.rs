@@ -49,6 +49,13 @@ pub struct Signal {
     needs: Option<(usize, f64)>,
 }
 
+impl Signal {
+    /// One that needs nothing more to stand.
+    pub(super) fn at(stock: u32, entry: u8, bar: u32, day: Day) -> Self {
+        Self { stock, entry, bar, day, needs: None }
+    }
+}
+
 /// What a stock gives the first pass.
 #[derive(Default)]
 pub struct Scan {

@@ -103,6 +103,8 @@ pub enum Mode {
     Momentum,
     /// Entries, exits and ways to build a swing position on every company ([`crate::plans`]).
     Plans,
+    /// The owner's own exit on strong stocks in an uptrend ([`crate::plans::mine`]).
+    ExitPlan,
 }
 
 /// Where an opening-range breakout's stop goes.
@@ -736,7 +738,7 @@ impl RunConfig {
                 }
             }
             Mode::Momentum => self.momentum.check(&mut errs),
-            Mode::Plans => self.plans.check(&mut errs),
+            Mode::Plans | Mode::ExitPlan => self.plans.check(&mut errs),
         }
         if self.bootstrap > 20_000 {
             errs.push(format!("bootstrap must be at most 20000 (got {})", self.bootstrap));

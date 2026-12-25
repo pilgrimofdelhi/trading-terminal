@@ -5,7 +5,7 @@
  * make is answered here; anything not listed gets a 404 `{error}`, which shows
  * the panel's own error or empty state (worth auditing too).
  */
-import { MOCK_PLANS } from './mock-plans.mjs';
+import { MOCK_MY_EXIT, MOCK_PLANS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 
@@ -578,6 +578,7 @@ export function answer(path, q) {
       if (path === `/api/edgelab/runs/${EL_SL_RUN.id}`) return EDGE_LAB.slRun;
       if (path === `/api/edgelab/runs/${EL_MOM_RUN.id}`) return EDGE_LAB.momRun;
       if (path === `/api/edgelab/runs/${MOCK_PLANS.id}`) return MOCK_PLANS;
+      if (path === `/api/edgelab/runs/${MOCK_MY_EXIT.id}`) return MOCK_MY_EXIT;
       if (path.startsWith('/api/edgelab/runs/')) return EDGE_LAB.run;
       if (path.startsWith('/api/journal/trades/')) return { ...TRADE, bars: candles('MACPOWER', 60).map((r) => [r[0], r[1], r[2], r[3], r[4], r[5]]), stopMoves: [{ ts: NOW, why: 'initial', from: null, to: 2_350 }], timeline: [{ ts: NOW, kind: 'fill', text: 'Bought 1,818 at ₹2,401.60' }] };
       return undefined;
@@ -678,7 +679,7 @@ const EL_TODAY_PAIRS = {
 
 export const EDGE_LAB = {
   setups: { setups: [{ id: 'pdh-breakout', name: 'S1 · PDH breakout', description: 'The rulebook’s entry: price crosses the previous day’s high, a 5-min candle closes above it with time-of-day RVol ≥ 2, 09:15–14:00, not more than 3% above PDH. Stop, size, partial at +4%, breakeven, 5-min trail and the 15:15 square-off are the live engine’s.', presets: [] }], filters: [], defaults: EL_CONFIG },
-  runs: { runs: [EL_RUN, EL_SL_RUN, EL_MOM_RUN, { ...MOCK_PLANS, config: undefined, result: undefined }, { ...EL_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'no 5-min bars kept for any stock: the entry rule needs them', variants: EL_RUN.variants.slice(0, 1) }] },
+  runs: { runs: [EL_RUN, EL_SL_RUN, EL_MOM_RUN, { ...MOCK_PLANS, config: undefined, result: undefined }, { ...MOCK_MY_EXIT, config: undefined, result: undefined }, { ...EL_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'no 5-min bars kept for any stock: the entry rule needs them', variants: EL_RUN.variants.slice(0, 1) }] },
   run: { ...EL_RUN, config: EL_CONFIG, result: EL_RESULT },
   slRun: { ...EL_SL_RUN, config: EL_SL_CONFIG, result: { ...EL_RESULT, mode: 'shortlists', setup: 'shortlists', setupName: 'Shortlists × entry models', variants: [], matrix: EL_MATRIX, warnings: ['98 pairs tested (87 with at least 50 trades): at the usual 90% interval about 4 of them would look like an edge by luck alone. Verdicts here use Holm’s correction across the judged pairs and need the out-of-sample part to agree.'] } },
   momRun: { ...EL_MOM_RUN, config: { ...EL_CONFIG, mode: 'momentum' }, result: { ...EL_RESULT, mode: 'momentum', setup: 'momentum', setupName: 'Cross-sectional momentum', variants: [], momentum: EL_MOMENTUM, warnings: [EL_MOMENTUM.survivorship] } },
