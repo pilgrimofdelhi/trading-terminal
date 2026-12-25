@@ -2045,6 +2045,46 @@ async function settingsWindows(browser) {
   }
 }
 
+/** A note picked and double-clicked (owner, 2026-12-25): its strip and its settings beside it, its words ready to be typed. */
+async function noteSettings(browser) {
+  const dir = args.includes('--note-shot') ? args[args.indexOf('--note-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const strip = page.locator('.dtoolbar');
+  const panel = page.locator('.dsettings');
+  for (const [name, fx, fy] of [['middle', 0.35, 0.6], ['right', 0.86, 0.75], ['top', 0.5, 0.06]]) {
+    const [x, y] = [box.x + box.width * fx, box.y + box.height * fy];
+    await page.keyboard.press('Alt+KeyN');
+    await page.mouse.click(x, y);
+    await page.locator('textarea.ct-type').waitFor({ timeout: 4000 });
+    await page.keyboard.type('Breaking out');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(700);
+    await page.mouse.click(x + 25, y - 8);
+    await strip.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(250);
+    const s = await strip.boundingBox();
+    const off = Math.max(0, y - 20 - (s.y + s.height), s.y - y);
+    check(`note settings: ${name}: its strip is beside it, whole`, off < 45 && Math.abs(s.x + s.width / 2 - (x + 40)) < 190 && s.x >= box.x && s.x + s.width <= box.x + box.width && s.y >= box.y, JSON.stringify({ s, x, y }));
+    if (dir) await page.screenshot({ path: `${dir}/note-${name}-strip.png` });
+    await page.mouse.dblclick(x + 25, y - 8);
+    await panel.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(250);
+    const p = await panel.boundingBox();
+    const apart = p.x > x ? p.x - x : x - (p.x + p.width);
+    check(`note settings: ${name}: a double click opens its settings beside it`, apart >= 0 && apart < 220 && (await page.locator('textarea.ct-type').count()) === 0, JSON.stringify({ p, x, y }));
+    check(`note settings: ${name}: the caret is in its words`, await panel.locator('textarea').first().evaluate((el) => el === document.activeElement && el.selectionStart === el.value.length && el.value === 'Breaking out'));
+    if (dir) await page.screenshot({ path: `${dir}/note-${name}.png` });
+    await page.keyboard.type(' now');
+    await panel.locator('footer .dbtn.primary').click();
+    await page.waitForTimeout(500);
+  }
+  check('note settings: what was typed there is kept', store.list.every((d) => d.label === 'Breaking out now'), JSON.stringify(store.list.map((d) => d.label)));
+  check('note settings: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** The rail (owner, 2026-12-25: "more UI/UX friendly, clear icons"): its lists, the one bin, and nothing cut off in a low window. */
 async function railFlow(browser) {
   const dir = args.includes('--rail-shot') ? args[args.indexOf('--rail-shot') + 1] : null;
@@ -2427,7 +2467,10 @@ async function typeOnChart(browser) {
     await page.waitForTimeout(150);
   };
   const again = async (x = tx + 30, y = ty - 9) => {
-    await page.mouse.dblclick(x, y);
+    // Picked, then Enter: a double click is its settings (below).
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(350);
+    await page.keyboard.press('Enter');
     await field.waitFor({ timeout: 4000 });
     await page.waitForTimeout(200);
   };
@@ -5741,6 +5784,15 @@ async function frames(browser) {
     });
   });
   const win = page.locator('.fr-dialog');
+  /** A background's tile, its group opened if it is not. */
+  const tile = async (id) => {
+    const it = win.locator(`.fr-tile[data-bg="${id}"]`);
+    for (const h of await win.locator('.fr-head').all()) {
+      if (await it.count()) break;
+      if ((await h.getAttribute('aria-expanded')) === 'false') await h.click();
+    }
+    return it;
+  };
   const camera = page.locator('.chartcol [data-tip^="Copy a 4K picture"]');
   const opened = async (from = '.chartcol [data-tip^="Frame a picture of this chart"]') => {
     await page.locator(from).first().click();
@@ -5790,14 +5842,20 @@ async function frames(browser) {
   await opened();
 
   // Every background: its own look, and words that read.
-  await win.locator('.fr-tile[data-bg="aurora"]').click();
+  await (await tile('aurora')).click();
   await win.locator('.cs-show', { hasText: 'Title' }).click();
   await win.locator('.cs-show', { hasText: 'Your name' }).click();
-  const ids = await win.locator('.fr-tile').evaluateAll((l) => l.map((e) => e.dataset.bg));
+  const ids = [];
+  const heads = win.locator('.fr-head');
+  for (let k = 0; k < (await heads.count()); k++) {
+    if ((await heads.nth(k).getAttribute('aria-expanded')) === 'false') await heads.nth(k).click();
+    ids.push(...(await win.locator('.fr-tile').evaluateAll((l) => l.map((e) => e.dataset.bg))));
+    check(`frames: ${await heads.nth(k).getAttribute('data-group')} open, the others shut`, (await win.locator('.fr-head[aria-expanded="true"]').count()) === 1);
+  }
   const looks = new Set();
   const poor = [];
   for (const id of ids) {
-    await win.locator(`.fr-tile[data-bg="${id}"]`).click();
+    await (await tile(id)).click();
     await page.waitForTimeout(150);
     const got = await page.evaluate(() => {
       const c = document.querySelector('.fr-view canvas');
@@ -5818,11 +5876,11 @@ async function frames(browser) {
     if (got.title < 4.4) poor.push(`${id} ${got.title.toFixed(1)}`);
     if (dir) await win.screenshot({ path: `${dir}/window-${id}.png` });
   }
-  check('frames: twenty backgrounds and a colour of his own, no two alike', ids.length === 21 && looks.size === 21, `${ids.length}, ${looks.size} looks`);
+  check('frames: thirty-three backgrounds and a colour of his own, no two alike', ids.length === 34 && looks.size === 34, `${ids.length}, ${looks.size} looks`);
   check('frames: the title reads on every one', poor.length === 0, poor.join(', '));
 
   // One colour, square: size, corners and the chart's own pixels.
-  await win.locator('.fr-tile[data-bg="plain"]').click();
+  await (await tile('plain')).click();
   await win.locator('.fr-shapes button', { hasText: '1:1' }).click();
   await win.locator('input[aria-label="Your own words"]').fill('Breaking out');
   await win.locator('.cs-show', { hasText: 'Window bar' }).click();
@@ -5857,7 +5915,7 @@ async function frames(browser) {
     return null;
   }, [(await saved(async () => { await win.locator('.fr-none').click(); await win.locator('button', { hasText: 'Download' }).click(); }, 'chart-none')).b64, bare.b64]);
   check('frames: the chart in it is the chart, pixel for pixel, nothing cut', !!whole && whole.off === 0 && whole.fits, JSON.stringify(whole));
-  await win.locator('.fr-tile[data-bg="plain"]').click();
+  await (await tile('plain')).click();
   await shut();
   check('frames: Escape shuts it', (await win.count()) === 0);
 
@@ -5874,7 +5932,7 @@ async function frames(browser) {
   await opened('.topbar [data-tip^="Frame a picture of the workspace"]');
   await win.locator('input[aria-label="Your own words"]').fill('My morning');
   await win.locator('.fr-shapes button', { hasText: '16:9' }).click();
-  await win.locator('.fr-tile[data-bg="graph"]').click();
+  await (await tile('graph')).click();
   await page.waitForTimeout(300);
   if (dir) await win.screenshot({ path: `${dir}/window-workspace.png` });
   const space = await read(await copied(() => win.locator('button', { hasText: /^\s*Copy$/ }).click()), [[3, 3], [0.5, 0.5]]);
@@ -5909,6 +5967,7 @@ async function frames(browser) {
     g.fillRect(0, 0, 3000, 1000);
     return c.toDataURL('image/png').split(',')[1];
   });
+  await tile('plain');
   const pick = win.locator('input[aria-label="Background image"]');
   await pick.setInputFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }]);
   await page.waitForTimeout(400);
@@ -5925,7 +5984,7 @@ async function frames(browser) {
   await win.locator('button', { hasText: 'Forget it' }).click();
   await win.locator('button', { hasText: 'Reset' }).click();
   await page.waitForTimeout(300);
-  check('frames: Reset is the frame as it came', (await win.locator('.fr-tile[data-bg="aurora"]').getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-shapes button', { hasText: 'As it is' }).getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-tile[data-bg="image"]').count()) === 0);
+  check('frames: Reset is the frame as it came', (await (await tile('aurora')).getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-shapes button', { hasText: 'As it is' }).getAttribute('aria-pressed')) === 'true' && (await win.locator('.fr-tile[data-bg="image"]').count()) === 0);
   await win.locator('.fr-none').click();
   check('frames: with none, the rest is greyed', await win.locator('.fr-shapes button').first().isDisabled());
   await shut();
@@ -6392,7 +6451,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

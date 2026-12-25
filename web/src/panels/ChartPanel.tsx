@@ -328,6 +328,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const [typing, setTyping] = createSignal<TypedNote | null>(null);
   const typingId = createMemo(() => typing()?.drawing.id ?? null);
   /** Where the engine has its words. */
+  /** Where the drawing picked is, as the engine last drew it: its toolbar and its settings open beside it. */
+  const [pickedBox, setPickedBox] = createSignal<number[]>([]);
+  /** Its settings opened by a double click, with the caret in its words. */
+  let toWords = false;
   const [noteSpot, setNoteSpot] = createSignal<NoteSpot | null>(null);
   /** The chart's menu, the TPO profile it was opened on, if any, and the bar with no footprint it may fill. */
   const [menu, setMenu] = createSignal<{ x: number; y: number; tpo?: TpoHover; fill?: number; axis?: boolean; trade?: number } | null>(null);
@@ -1005,6 +1009,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           setQuickMeasure(null);
           if (shiftMeasure) endMeasure(null);
           void call('key', { id: sid, key });
+          return Promise.resolve(true);
+        }
+        // A note picked: Enter types in it where it stands.
+        const note = key === 'Enter' && !tool() && editing() === null ? selectedDrawing() : null;
+        if (note && NOTE_KINDS.has(note.kind) && note.style.locked !== true) {
+          typeIn(note, false);
           return Promise.resolve(true);
         }
         // Escape the engine had no use for (no drawing being placed, nothing selected) restores a
@@ -1884,12 +1894,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       }
       case 'editRequested': {
         editAskedAt = Date.now();
-        // A note's words are typed in place, its settings the toolbar's gear and the right-click menu's.
-        const d = drawings().find((x) => x.id === e.id);
-        if (d && NOTE_KINDS.has(d.kind)) typeIn(d, false);
-        else if (e.id >= 0) setEditing(e.id);
+        toWords = NOTE_KINDS.has(drawings().find((x) => x.id === e.id)?.kind ?? '');
+        if (e.id >= 0) setEditing(e.id);
         break;
       }
+      case 'pickedBox':
+        setPickedBox(e.at);
+        break;
       case 'noteSpot':
         if (e.id === typingId()) setNoteSpot(e.spot);
         break;
@@ -2781,7 +2792,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </Show>
           <Show when={typing() || toolHint() || (selected() ?? -9e6) > -5_000_000 || drawError() || replayPicking()}>
             <div class="hint" classList={{ 'over-replay': replayOpen() && !(footprintOn() && props.panel.footprintStats === true) }}>
-              {typing() ? tl(mobile() ? 'Tap outside to finish · select words to colour only those' : 'Enter starts a new line · select words to colour only those · esc or a click outside finishes') : replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl(NOTE_KINDS.has(selectedDrawing()?.kind ?? '') ? 'Drawing selected · double-click to type in it · Delete removes it, esc deselects' : 'Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
+              {typing() ? tl(mobile() ? 'Tap outside to finish · select words to colour only those' : 'Enter starts a new line · select words to colour only those · esc or a click outside finishes') : replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl(NOTE_KINDS.has(selectedDrawing()?.kind ?? '') ? 'Drawing selected · Enter to type in it · double-click for settings · Delete removes it, esc deselects' : 'Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
             </div>
           </Show>
@@ -2818,7 +2829,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </Show>
           {/* One drawing's: with several picked, they are moved, copied and deleted together, by hand and keys. */}
           <Show when={editing() === null && !typing() && also().length === 0 && selectedDrawing()}>
-            {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
+            {(d) => <DrawingToolbar drawing={d()} near={pickedBox()} onRestyle={(patch) => restyle(d(), patch)} onType={() => typeIn(d(), false)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* An Indian stock's info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
           <Show when={infoAdded() && !props.panel.infoShut && stockExchange(market())}>
@@ -3415,6 +3426,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               {(drawing) => (
                 <DrawingSettings
                   anchor={box}
+                  near={untrack(pickedBox)}
+                  words={toWords && !(toWords = false)}
                   drawing={drawing()}
                   points={() => drawings().find((x) => x.id === editId)?.points}
                   precision={untrack(() => price()?.precision ?? 2)}

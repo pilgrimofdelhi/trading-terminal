@@ -1489,6 +1489,15 @@ class Slot {
     this.tellSpot();
   }
 
+  private boxSent = '';
+  private tellBox(): void {
+    const at = [...this.engine.picked_box()];
+    const said = at.join();
+    if (said === this.boxSent) return;
+    this.boxSent = said;
+    post({ t: 'event', id: this.id, event: { type: 'pickedBox', at } });
+  }
+
   /** None is told while the note's place is off the loaded bars: the page's field stays where it was. */
   private tellSpot(): void {
     if (this.typing === null) return;
@@ -1522,6 +1531,7 @@ class Slot {
         post({ t: 'legend', id: this.id, value: legend });
       }
       this.tellSpot();
+      this.tellBox();
       const e = this.engine;
       // Then where the bars in view start a run of time: a stock's nights and weekends lie between its bars, not under them.
       if (this.heat) this.heat.postMessage([e.visible_from(), e.right_room(), e.bar_time_at(0) ?? NaN, e.bar_time_at(1e9) ?? NaN, e.price_at(0), e.price_at(500), e.price_at(1000), legend.axisX, legend.panes[legend.panes.findIndex((p: { group: string }) => p.group === 'price') + 1]?.top, ...e.time_runs(info(this.timeframe).barMs)]);

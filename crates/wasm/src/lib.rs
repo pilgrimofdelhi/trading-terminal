@@ -490,6 +490,11 @@ impl ChartEngine {
         o.into()
     }
 
+    /// The box round the drawing picked, on the page: `[x, y, width, height]`; empty with none in sight, or a page's own line.
+    pub fn picked_box(&self) -> Vec<f32> {
+        self.chart.selected().filter(|id| *id > -1_000_000).and_then(|id| self.chart.drawing_box(id)).map_or_else(Vec::new, |r| [r.x, r.y, r.w, r.h].map(f32::round).to_vec())
+    }
+
     pub fn cursor(&self) -> String {
         self.chart.cursor().css().to_string()
     }

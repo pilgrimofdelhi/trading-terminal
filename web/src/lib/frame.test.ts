@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { BACKGROUNDS, coloursOf, known } from './frame-backgrounds.ts';
+import { BACKGROUNDS, coloursOf, FAMILIES, known } from './frame-backgrounds.ts';
 import { DARK_INK, FRAME_DEFAULTS, FRAME_MAX_PIXELS, FRAME_MAX_SIDE, frameLayout, inkFor, LIGHT_INK, READS, readChoice, type Rgb, SHAPES, titleOf } from './frame-layout.ts';
 
 const both = { title: true, name: true };
@@ -67,10 +67,10 @@ Deno.test('frames: words written for one stock are not put on another', () => {
 });
 
 Deno.test('frames: twenty backgrounds, each its own', () => {
-  assertEquals(BACKGROUNDS.length, 20);
-  assertEquals(new Set(BACKGROUNDS.map((b) => b.id)).size, 20);
-  assertEquals(new Set(BACKGROUNDS.map((b) => b.label)).size, 20);
-  assert(new Set(BACKGROUNDS.map((b) => b.family)).size >= 5);
+  assertEquals(BACKGROUNDS.length, 33);
+  assertEquals(new Set(BACKGROUNDS.map((b) => b.id)).size, 33);
+  assertEquals(new Set(BACKGROUNDS.map((b) => b.label)).size, 33);
+  assert(FAMILIES.every((f) => BACKGROUNDS.filter((b) => b.family === f).length >= 3), 'every group has something to choose from');
 });
 
 Deno.test('frames: a chart’s colours are its background and its two candles', () => {

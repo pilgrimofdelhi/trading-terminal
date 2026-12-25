@@ -114,6 +114,15 @@ export function floatWindow(o: { width: number; start: Place; box(): HTMLElement
   return { style: () => ({ left: `${at().left}px`, top: `${at().top}px`, width: `${room().width}px`, 'max-height': `${room().height}px` }), drag };
 }
 
+/** Beside what it is for, `[x, y, width, height]` in `anchor`: to its right, else its left; by the price axis where neither has room. */
+export const beside = (anchor: Element, at: readonly number[], width: number, view = innerWidth): Place => {
+  const r = anchor.getBoundingClientRect();
+  const [x, y, w = 0] = at;
+  if (x === undefined || y === undefined) return byChart(anchor, width);
+  const [right, left] = [r.left + x + w + 20, r.left + x - width - 20];
+  return right + width + GAP <= view ? { left: right, top: r.top + y - 60 } : left >= GAP ? { left, top: r.top + y - 60 } : byChart(anchor, width);
+};
+
 /** Beside the price axis of the chart `anchor` is, under its first row. */
 export const byChart = (anchor: Element, width: number): Place => {
   const r = anchor.getBoundingClientRect();

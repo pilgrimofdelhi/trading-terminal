@@ -5798,6 +5798,24 @@ impl Chart {
         Some((words, Rect { x: placed.plot.x + by, ..placed.plot }))
     }
 
+    /// The box round a drawing as it stands on the page, as much of it as its pane shows: what its toolbar and settings
+    /// open beside. None while none of it is in sight.
+    pub fn drawing_box(&self, id: i64) -> Option<Rect> {
+        let placed = self.place(self.drawings.iter().find(|d| d.id == Some(id))?, false)?;
+        let mut at = drawings::handles(&placed);
+        at.extend(drawings::note_grips(&placed).into_iter().map(|(_, p)| p));
+        if at.is_empty() {
+            at.clone_from(&placed.points);
+        }
+        let over = |pick: fn(&(f32, f32)) -> f32| at.iter().map(pick).fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        let ((left, right), (top, foot), plot) = (over(|p| p.0), over(|p| p.1), placed.plot);
+        if !(right >= plot.x && left <= plot.right() && foot >= plot.y && top <= plot.bottom()) {
+            return None;
+        }
+        let (left, right, top, foot) = (left.max(plot.x), right.min(plot.right()), top.max(plot.y), foot.min(plot.bottom()));
+        Some(Rect { x: left + self.page_x(plot.x) - plot.x, y: top, w: right - left, h: foot - top })
+    }
+
     /// The reader's own drawing under a right-click, a locked one too: its menu unlocks it.
     pub fn drawing_menu_at(&self, x: f32, y: f32) -> Option<i64> {
         if self.tool.is_some() || !matches!(self.zone(x, y), Zone::Plot(_)) {
@@ -8790,6 +8808,24 @@ mod tests {
         // The last bar off to the right: no line over older ones.
         c.time.pan(5_000.0);
         assert!(c.place(&c.drawings[0], false).is_none());
+    }
+
+    #[test]
+    fn a_drawings_box_is_what_shows_of_it() {
+        let mut c = chart();
+        let at = |c: &Chart, bar: usize, y: f32| Anchor { time: c.times[bar], price: c.panes[0].scale.price(f64::from(y)) };
+        let (a, b) = (at(&c, 470, 300.0), at(&c, 490, 200.0));
+        let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![a]);
+        note.label = Some("Breaking out".into());
+        c.set_drawings(vec![DrawingShape::new(Some(4), DrawingKind::Trendline, vec![a, b]), note]);
+        c.render(1_800_000_000_000);
+        let line = c.drawing_box(4).unwrap();
+        assert!((line.y - 200.0).abs() < 1.0 && (line.h - 100.0).abs() < 1.0 && line.w > 10.0, "{line:?}");
+        let words = c.drawing_box(5).unwrap();
+        assert!(words.w > 40.0 && words.h > 8.0 && words.bottom() <= 312.0, "round its words: {words:?}");
+        assert!(c.drawing_box(9).is_none());
+        c.time.pan(-50_000.0);
+        assert!(c.drawing_box(4).is_none() && c.drawing_box(5).is_none(), "scrolled away");
     }
 
     #[test]

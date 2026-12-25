@@ -152,6 +152,8 @@ export type ChartEvent =
   | { type: 'editRequested'; id: number }
   /** The note being typed on the chart moved, or was wrapped anew. */
   | { type: 'noteSpot'; id: number; spot: NoteSpot }
+  /** Where the drawing picked stands on the page, `[x, y, width, height]`, as it moves; empty when it is out of sight. */
+  | { type: 'pickedBox'; at: number[] }
   | { type: 'toolFinished' }
   /** A tool that reads the candles (a position, an anchored VWAP, a volume profile…) started in an indicator's pane: not drawn. */
   | { type: 'candlesOnly'; kind: string }

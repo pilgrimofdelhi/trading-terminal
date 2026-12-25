@@ -9,6 +9,20 @@
 .fr-view .warn, .fr-side .warn { color: var(--warn); }
 .fr-dialog .fr-side { gap: 8px; border-left: 1px solid var(--border); }
 .fr-side p { margin: 0; line-height: 1.5; }
+/* The library: a line for each group, its tiles under it while open. */
+.fr-group { border: 1px solid var(--border); border-radius: 10px; }
+.fr-group.open { padding-bottom: 8px; background: var(--surface-2); }
+.fr-group > :not(.fr-head) { margin: 0 8px; }
+.fr-group > .fr-own { margin-top: 8px; }
+.fr-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 42px; padding: 0 10px; color: var(--text); font-size: .75rem; text-align: left; border-radius: 9px; }
+.fr-head:hover { background: var(--surface-3); }
+.fr-head b { font-weight: 600; }
+.fr-head .dim { min-width: 0; overflow: hidden; color: var(--muted); font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
+.fr-head > svg { flex: none; color: var(--muted); transform: rotate(-90deg); transition: transform .12s; }
+.fr-group.open .fr-head > svg { transform: none; }
+.fr-head canvas { flex: none; width: 26px; height: 18px; border-radius: 4px; box-shadow: 0 0 0 1px var(--border); }
+.fr-group.open .fr-head canvas { display: none; }
+@media (prefers-reduced-motion: reduce) { .fr-head > svg { transition: none; } }
 .fr-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .fr-tile { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 4px; color: var(--muted); font-size: .625rem; text-align: left; border: 1px solid transparent; border-radius: 8px; }
 .fr-tile canvas { display: block; width: 100%; height: auto; border-radius: 5px; box-shadow: 0 0 0 1px var(--border); }
@@ -32,7 +46,7 @@
 .fr-note { font-size: .6875rem; }
 .fr-size { display: flex; flex: 1 1 200px; flex-direction: column; gap: 2px; min-width: 0; color: var(--muted); font-size: .6875rem; line-height: 1.4; }
 .fr-foot .btn { display: inline-flex; align-items: center; gap: 6px; }
-.fr-dialog :is(.fr-tile, .fr-none):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.fr-dialog :is(.fr-tile, .fr-none, .fr-head):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .backdrop:has(> .fr-dialog) { padding: 0; }
   .dialog.cs-dialog.fr-dialog { height: 100dvh; }

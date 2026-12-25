@@ -466,6 +466,7 @@ const SCENES = [
   ['frame-window', '.fr-dialog', async (page) => {
     await click('.chartcol [data-tip^="Frame a picture of this chart"]')(page);
     await page.waitForTimeout(1500);
+    await page.locator('.fr-head').first().click({ timeout: 6000 });
     await page.locator('.fr-tile').first().click({ timeout: 6000 });
     for (const label of ['Title', 'Your name']) await page.locator('.fr-side .cs-show', { hasText: label }).click();
   }],

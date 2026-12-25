@@ -4,13 +4,13 @@
  * (lib/frame) and goes round every picture the camera buttons take from then on,
  * until "No frame". Loaded, and put on the page, the first time it is opened.
  */
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { render } from 'solid-js/web';
 import { ColorField } from './ColorField';
 import { Dialog } from './Dialog';
 import { errorText } from '../lib/api';
 import { choice, chartColours, compose, forgetImage, image, layoutOf, loadImage, png, resetChoice, setChoice, sheet, takeImage } from '../lib/frame';
-import { BACKGROUNDS, paint } from '../lib/frame-backgrounds';
+import { BACKGROUNDS, FAMILIES, paint } from '../lib/frame-backgrounds';
 import { PAD_MAX, type FrameChoice, SHAPES, titleOf, WORDS_MAX } from '../lib/frame-layout';
 import { canWrite, type FrameJob, keep } from '../lib/frame-out';
 import { Icon } from '../lib/icons';
@@ -152,8 +152,8 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
     }
   };
 
-  /** A background in small, with a card on it. */
-  const Tile = (p: { id: string; label: string }) => {
+  /** A background in small. */
+  const Swatch = (p: { id: string }) => {
     let canvas!: HTMLCanvasElement;
     createEffect(() => {
       const from = p.id === 'chart' ? small() : null;
@@ -161,12 +161,35 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
       const ctx = canvas.getContext('2d');
       if (ctx) paint(ctx, canvas.width, canvas.height, p.id, { plain, image: own, chart: from ? chartColours(from) : ['#e8ebee', '#22a06b', '#e5484d'] });
     });
+    return <canvas ref={canvas} width={TILE.w * 2} height={TILE.h * 2} aria-hidden="true" />;
+  };
+  /** The group open: that of the background chosen, as the window opens. */
+  const YOURS = 'Your own';
+  const [group, setGroup] = createSignal<string | null>(untrack(() => (!choice().on ? null : (BACKGROUNDS.find((b) => b.id === choice().bg)?.family ?? YOURS))));
+  const Tile = (p: { id: string; label: string }) => {
     const on = () => choice().on && choice().bg === p.id;
     return (
       <button class="fr-tile" classList={{ on: on() }} aria-pressed={on()} data-bg={p.id} onClick={() => use(p.id)}>
-        <canvas ref={canvas} width={TILE.w * 2} height={TILE.h * 2} />
+        <Swatch id={p.id} />
         <span>{tl(p.label)}</span>
       </button>
+    );
+  };
+  /** A group of the library: its name, a few of it in small and the one chosen; open, its tiles. One open at a time. */
+  const Group = (p: { id: string; list: readonly { id: string; label: string }[]; children: JSX.Element }) => {
+    const open = () => group() === p.id;
+    const mine = () => (choice().on ? p.list.find((b) => b.id === choice().bg) : undefined);
+    return (
+      <section class="fr-group" classList={{ open: open() }}>
+        <button class="fr-head" aria-expanded={open()} data-group={p.id} onClick={() => setGroup(open() ? null : p.id)}>
+          <Icon name="chevron" size={14} />
+          <b>{tl(p.id)}</b>
+          <span class="dim">{mine() ? tl(mine()!.label) : p.list.length}</span>
+          <span class="spacer" />
+          <For each={p.list.slice(0, 4)}>{(b) => <Swatch id={b.id} />}</For>
+        </button>
+        <Show when={open()}>{p.children}</Show>
+      </section>
     );
   };
   const Slide = (p: { k: 'pad' | 'padY' | 'radius' | 'shadow'; label: string; tip: string; max: number }) => (
@@ -208,8 +231,20 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
             <b>{tl('No frame')}</b>
             <span class="dim">{tl('the picture alone')}</span>
           </button>
-          <div class="fr-tiles" role="group" aria-label={tl('Backgrounds')}>
-            <For each={BACKGROUNDS}>{(b) => <Tile id={b.id} label={b.label} />}</For>
+          <For each={FAMILIES}>
+            {(f) => {
+              const list = BACKGROUNDS.filter((b) => b.family === f);
+              return (
+                <Group id={f} list={list}>
+                  <div class="fr-tiles" role="group" aria-label={tl(f)}>
+                    <For each={list}>{(b) => <Tile id={b.id} label={b.label} />}</For>
+                  </div>
+                </Group>
+              );
+            }}
+          </For>
+          <Group id={YOURS} list={[{ id: 'plain', label: 'One colour' }, ...(image() ? [{ id: 'image', label: 'My image' }] : [])]}>
+          <div class="fr-tiles" role="group" aria-label={tl(YOURS)}>
             <Tile id="plain" label="One colour" />
             <Show when={image()}>
               <Tile id="image" label="My image" />
@@ -227,6 +262,7 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
               </button>
             </Show>
           </div>
+          </Group>
           <Show when={problem()}>
             <p class="warn" role="alert">
               {tl(problem())}
