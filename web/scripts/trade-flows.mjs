@@ -4272,6 +4272,66 @@ const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => 
   return { width: img.width, height: img.height, shares };
 }, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
 
+/** Markup's text in each of its fonts (owner, 2026-12-25): the frame fits the words, kept through a reload, and so in the picture. */
+async function markupFonts(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  const start = async () => {
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+  };
+  await start();
+  const { main } = await markupState(page);
+  await page.keyboard.press('t');
+  const sizes = await page.locator('.mk-bar [data-tip$="px high"]').evaluateAll((l) => l.map((e) => `${e.textContent.trim()} ${e.dataset.tip.match(/\d+/)[0]}`));
+  check('markup fonts: XS is 12 px and S 14', sizes.slice(0, 2).join() === 'XS 12,S 14', sizes.join());
+  await page.locator('.mk-bar .mk-w', { hasText: /^L$/ }).click();
+  await page.locator('.mk-face').click();
+  const names = await page.locator('.mk-faces button').allInnerTexts();
+  const odd = [];
+  for (const [i, name] of names.entries()) {
+    await page.keyboard.press('t');
+    await page.locator('.mk-faces button').nth(i).click();
+    await page.mouse.click(main.x + 80, main.y + 90 + i * 62);
+    await page.keyboard.type(`${name}: buy at ₹1,425 & wait`);
+    await page.waitForTimeout(350);
+    const typed = await page.locator('textarea.mk-type').evaluate((e) => [getComputedStyle(e).fontFamily, e.scrollWidth - e.clientWidth]);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    const look = () => page.evaluate(() => {
+      const t = [...document.querySelectorAll('.mk-art [data-mark="text"] text')].at(-1);
+      const f = document.querySelector('.mk-ui .mk-frame').getBoundingClientRect();
+      return [getComputedStyle(t).fontFamily, Math.round(f.width - 6 - t.getComputedTextLength())];
+    });
+    // Its file may still be coming: the frame is right once it has.
+    let seen = await look();
+    for (let n = 0; n < 25 && Math.abs(seen[1]) > 2; n += 1) {
+      await page.waitForTimeout(100);
+      seen = await look();
+    }
+    if (typed[0] !== seen[0] || typed[1] > 0 || Math.abs(seen[1]) > 2) odd.push([name, typed, seen]);
+  }
+  check('markup fonts: in each, typed and drawn alike, the frame as wide as the words', names.length === 9 && odd.length === 0, JSON.stringify(odd));
+  const all = () => page.locator('.mk-art [data-mark="text"] text').evaluateAll((l) => l.map((e) => `${getComputedStyle(e).fontFamily} ${Math.round(e.getComputedTextLength())}`));
+  const before = await all();
+  check('markup fonts: each its own', new Set(before).size === 9, before.join(' | '));
+  if (dir) await page.screenshot({ path: `${dir}/fonts-screen.png` });
+  if (dir) {
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar [data-tip^="Save the workspace"]').click()]);
+    await file.saveAs(`${dir}/fonts-picture.png`);
+  }
+  await page.waitForTimeout(500);
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await start();
+  await page.waitForTimeout(800);
+  check('markup fonts: kept through a reload', JSON.stringify(await all()) === JSON.stringify(before), (await all()).join(' | '));
+  check('markup fonts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** Markup's palette dragged by its head to the foot of the page, at the left: off the marks. */
 const barAside = async (page) => {
   const b = await page.locator('.mk-head').boundingBox();
@@ -6972,7 +7032,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

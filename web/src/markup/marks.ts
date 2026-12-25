@@ -5,6 +5,7 @@
  * `fit` carries them to an area of another size.
  */
 import { HEX, readRuns, type Run } from '../lib/text-runs.ts';
+import { FACES } from './faces.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
 
 export type Kind = 'pen' | 'hl' | 'line' | 'arrow' | 'rect' | 'round' | 'ellipse' | 'spot' | 'text';
@@ -33,6 +34,8 @@ export interface Mark {
   bg?: boolean;
   /** Left where there is none. */
   align?: Align;
+  /** Its font (faces.ts); the page's where there is none. */
+  font?: string;
   /** Words in colours of their own, in order and apart; the rest is in the text's. */
   runs?: Run[];
 }
@@ -62,8 +65,10 @@ export const LEADING = 1.3;
 export const LABEL_PAD = 0.32;
 export const TEXT_SIZES = { min: 9, max: 200 };
 
-/** How wide a line of text is, at a size: the page's own measure (a canvas's), a guess until it is given. */
-export type Measure = (line: string, size: number) => number;
+/** How wide a line of text is, at a size and in a font: the page's own measure (a canvas's), a guess until it is given. */
+export type Measure = (line: string, size: number, font?: string) => number;
+/** The measure of a mark's own font. */
+export const inFont = (m: Mark, measure: Measure): Measure => (m.font ? (line, size) => measure(line, size, m.font) : measure);
 
 /** A line as drawn, and where in the text it begins. */
 export interface Row {
@@ -133,8 +138,9 @@ function around(pts: readonly Pt[]): Box {
 export function boundsOf(m: Mark, measure: Measure): Box {
   if (m.kind !== 'text') return around(m.pts);
   const size = m.size ?? 20;
-  const lines = linesOf(m.text ?? '', size, m.wrap ?? 0, measure);
-  const w = m.wrap || Math.max(size * 0.5, ...lines.map((l) => measure(l, size)));
+  const wide = inFont(m, measure);
+  const lines = linesOf(m.text ?? '', size, m.wrap ?? 0, wide);
+  const w = m.wrap || Math.max(size * 0.5, ...lines.map((l) => wide(l, size)));
   return { x: m.pts[0]![0], y: m.pts[0]![1], w, h: lines.length * size * LEADING };
 }
 
@@ -421,8 +427,9 @@ function readMark(v: unknown, id: number): Mark | null {
   if (typeof m.text !== 'string' || !m.text.trim()) return null;
   const text = m.text.slice(0, 5000);
   const runs = readRuns(m.runs, text.length);
+  const font = FACES.find((f) => f.id === m.font)?.id;
   const align = ALIGNS.find((a) => a === m.align && a !== 'left');
-  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(align && { align }), ...(runs && { runs }) };
+  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(align && { align }), ...(font && { font }), ...(runs && { runs }) };
 }
 
 /** What was kept, whatever is in the store: a sheet that makes no sense is left out, as is such a mark. */

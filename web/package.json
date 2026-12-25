@@ -40,7 +40,7 @@
     {
       "name": "markup js (lazy: drawing over the workspace)",
       "path": ["dist/assets/Markup-*.js", "dist/assets/Markup-*.css"],
-      "limit": "14 kB"
+      "limit": "17 kB"
     },
     {
       "name": "heatmap wasm",

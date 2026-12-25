@@ -26,9 +26,10 @@ import { colorIn, painted, pieces, retyped } from '../lib/text-runs';
 import { toast } from '../lib/toasts';
 import { copyWorkspace, frameWorkspace, shootWorkspace } from '../lib/workspace-shot';
 import { activeDesktop, doc, marketOf, targetChart } from '../workspace/store';
+import { FACES, faceOf } from './faces';
 import type { Pt } from './freehand';
 import {
-  type Align, ALIGNS, boundsOf, centreOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, keptFor, keyOf, type Kind, LABEL_PAD, LEADING, type Mark,
+  type Align, ALIGNS, boundsOf, centreOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inFont, inkOn, isBox, isLine, isStroke, keep, keptFor, keyOf, type Kind, LABEL_PAD, LEADING, type Mark,
   moved, nothing, pick, readKept, redo, resized, type Row, rowAt, rowsOf, seenBox, settled, type Sheet, snap45, spin, square, steadied, strokePath, touches, turnTo, undo,
 } from './marks';
 import './markup.css';
@@ -64,7 +65,7 @@ function Glyph(props: { d: string }) {
 
 const WIDTHS = [1, 2, 3, 5, 8, 12];
 const HL_WIDTHS = [10, 16, 24, 36];
-const SIZES: [string, number][] = [['XS', 14], ['S', 17], ['M', 20], ['L', 30], ['XL', 46]];
+const SIZES: [string, number][] = [['XS', 12], ['S', 14], ['M', 20], ['L', 30], ['XL', 46]];
 const FILLS: [Fill, string][] = [['none', 'Outline only'], ['tint', 'Tinted inside'], ['solid', 'Filled in: hides what is under it']];
 
 const ALIGN: Record<Align, [string, string]> = {
@@ -86,8 +87,9 @@ interface Style {
   size: number;
   bg: boolean;
   align: Align;
+  font: string;
 }
-const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, arrow: false, hl: '', hlWidth: 16, size: 20, bg: false, align: 'left' };
+const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, arrow: false, hl: '', hlWidth: 16, size: 20, bg: false, align: 'left', font: '' };
 function storedStyle(): Style {
   const v = readJson('markupStyle') as Partial<Style> | null;
   const out = { ...PLAIN };
@@ -96,6 +98,7 @@ function storedStyle(): Style {
   for (const k of ['ink', 'hl'] as const) if (!/^#[0-9a-f]{6}$/i.test(out[k])) out[k] = '';
   if (!FILLS.some(([f]) => f === out.fill)) out.fill = 'none';
   if (!ALIGNS.includes(out.align)) out.align = 'left';
+  out.font = faceOf(out.font).id;
   return out;
 }
 
@@ -126,6 +129,8 @@ export default function Markup(props: { onClose(): void }) {
   const [away, setAway] = createSignal(false);
   const [cursor, setCursor] = createSignal('');
   const [busy, setBusy] = createSignal(false);
+  /** The list of fonts, open. */
+  const [faces, setFaces] = createSignal(false);
   /** Marks found here from before: how many, and from when. */
   const [found, setFound] = createSignal('');
 
@@ -140,13 +145,23 @@ export default function Markup(props: { onClose(): void }) {
   // ---------------------------------------------------------------- letters
 
   /** The page's font as the marks are drawn in it, and how high its letters stand in a line. */
-  const family = () => getComputedStyle(layer).fontFamily;
-  const measure = (line: string, size: number): number => {
-    pen.font = `600 100px ${family()}`;
+  const family = (font?: string) => (font ? faceOf(font).stack : getComputedStyle(layer).fontFamily);
+  /** Fonts asked for; and how many have come: what is measured by one is measured again. */
+  const asked = new Set<string>();
+  const [come, setCome] = createSignal(1);
+  const measure = (line: string, size: number, font?: string): number => {
+    if (font) {
+      come();
+      if (!asked.has(font)) {
+        asked.add(font);
+        document.fonts.load(`600 20px ${family(font)}`, 'a₹').then(() => setCome((n) => n + 1), () => {});
+      }
+    }
+    pen.font = `600 100px ${family(font)}`;
     return (pen.measureText(line).width * size) / 100;
   };
-  const baseline = (size: number): number => {
-    pen.font = `600 100px ${family()}`;
+  const baseline = (size: number, font?: string): number => {
+    pen.font = `600 100px ${family(font)}`;
     const m = pen.measureText('x');
     const [up, down] = [m.fontBoundingBoxAscent / 100 || 0.9, m.fontBoundingBoxDescent / 100 || 0.25];
     return size * ((LEADING - up - down) / 2 + up);
@@ -231,7 +246,7 @@ export default function Markup(props: { onClose(): void }) {
   const newMark = (kind: Kind, p: Pt): Mark => {
     const s = style();
     const m: Mark = { id: newId(), kind, pts: isStroke(kind) || kind === 'text' ? [p] : [p, p], color: kind === 'hl' ? hlInk() : ink(), width: kind === 'hl' ? s.hlWidth : s.width, fill: isBox(kind) && kind !== 'spot' ? s.fill : 'none', dash: kind !== 'hl' && kind !== 'spot' && kind !== 'text' && s.dash, ...(kind === 'pen' && s.arrow ? { arrow: true } : {}) };
-    return kind === 'text' ? { ...m, text: '', size: s.size, wrap: 0, bg: s.bg, align: s.align } : m;
+    return kind === 'text' ? { ...m, text: '', size: s.size, wrap: 0, bg: s.bg, align: s.align, ...(s.font && { font: s.font }) } : m;
   };
   const replace = (m: Mark, tag?: string) => change(sheet().marks.map((o) => (o.id === m.id ? m : o)), tag);
 
@@ -311,7 +326,7 @@ export default function Markup(props: { onClose(): void }) {
     setSelId(m.id);
     refit();
   };
-  const looks = (m?: Mark) => m && JSON.stringify([m.text, m.color, m.size, m.bg, m.align ?? 'left', m.runs]);
+  const looks = (m?: Mark) => m && JSON.stringify([m.text, m.color, m.size, m.bg, m.align ?? 'left', m.font ?? '', m.runs]);
   /** The colour a text's words are in, where they have none of their own. */
   const wordInk = (m: Mark) => (m.bg ? inkOn(m.color) : m.color);
   /** The toolbar, or the colour picker opened from it: what is typed goes on through a visit to either. */
@@ -668,7 +683,7 @@ export default function Markup(props: { onClose(): void }) {
     const hl = about() === 'hl';
     const { from, to } = part();
     const color = m && (typing() && to > from ? colorIn(m.runs, from, to, wordInk(m)) : m.color);
-    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, arrow: !!m.arrow, size: m.size ?? s.size, bg: !!m.bg, align: m.align ?? 'left' } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, arrow: s.arrow, size: s.size, bg: s.bg, align: s.align };
+    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, arrow: !!m.arrow, size: m.size ?? s.size, bg: !!m.bg, align: m.align ?? 'left', font: m.font ?? '' } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, arrow: s.arrow, size: s.size, bg: s.bg, align: s.align, font: s.font };
   };
   const restyle = (patch: Partial<ReturnType<typeof now>>) => {
     const t = typing();
@@ -728,7 +743,9 @@ export default function Markup(props: { onClose(): void }) {
             </mask>
             <rect class="mk-dim" width={sheet().w} height={sheet().h} mask="url(#mk-spots)" />
           </Show>
-          <For each={front()}>{(m) => (m.turn ? <g transform={turned(m)}>{draw(m)}</g> : draw(m))}</For>
+          <Show when={come()} keyed>
+            <For each={front()}>{(m) => (m.turn ? <g transform={turned(m)}>{draw(m)}</g> : draw(m))}</For>
+          </Show>
         </svg>
         <svg class="mk-ui" data-noshot aria-hidden="true">
           <Show when={held()}>
@@ -759,6 +776,7 @@ export default function Markup(props: { onClose(): void }) {
               height: `${b().h}px`,
               'font-size': `${size()}px`,
               'line-height': LEADING,
+              'font-family': faceOf(m().font).stack,
               'text-align': m().align ?? 'left',
               'white-space': m().wrap ? 'pre-wrap' : 'pre',
               ...(m().turn ? { transform: `rotate(${m().turn}deg)`, 'transform-origin': `${b().w / 2}px ${b().h / 2}px` } : {}),
@@ -858,6 +876,21 @@ export default function Markup(props: { onClose(): void }) {
               </div>
             </Show>
             <Show when={has('text')}>
+              <button type="button" class="mk-w mk-face" aria-expanded={faces()} data-tip="The font of the text" onClick={() => setFaces(!faces())}>
+                <span style={{ 'font-family': faceOf(now().font).stack }}>{faceOf(now().font).label}</span>
+                <Icon name="chevron" size={12} />
+              </button>
+              <Show when={faces()}>
+                <div class="mk-faces" role="group" aria-label={tl('Font')}>
+                  <For each={FACES}>
+                    {(f) => (
+                      <button type="button" class="mk-w" classList={{ on: now().font === f.id }} aria-pressed={now().font === f.id} data-tip={f.tip} style={{ 'font-family': f.stack }} onClick={() => restyle({ font: f.id })}>
+                        {f.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
               <div class="mk-set" role="group" aria-label={tl('Text size')}>
                 <For each={SIZES}>
                   {([name, size]) => (
@@ -981,17 +1014,17 @@ export default function Markup(props: { onClose(): void }) {
       case 'text': {
         const size = m.size!;
         const p = size * LABEL_PAD;
-        const rows = rowsOf(m.text!, size, m.wrap ?? 0, measure);
+        const rows = rowsOf(m.text!, size, m.wrap ?? 0, inFont(m, measure));
         const placed = (r: Row, i: number) => {
-          const at = rowAt(r, m.align, b.width, size, measure);
-          return { x: b.x + at.x, y: b.y + i * size * LEADING + baseline(size), 'text-anchor': at.anchor, 'word-spacing': at.space ? `${at.space}px` : undefined };
+          const at = rowAt(r, m.align, b.width, size, inFont(m, measure));
+          return { x: b.x + at.x, y: b.y + i * size * LEADING + baseline(size, m.font), 'text-anchor': at.anchor, 'word-spacing': at.space ? `${at.space}px` : undefined };
         };
         return (
           <g data-mark="text">
             <Show when={m.bg}>
               <rect x={b.x - p} y={b.y - p * 0.5} width={b.width + p * 2} height={b.height + p} rx={p} fill={m.color} />
             </Show>
-            <text class="mk-text" font-size={`${size}px`} fill={wordInk(m)}>
+            <text class="mk-text" style={m.font ? { 'font-family': faceOf(m.font).stack } : undefined} font-size={`${size}px`} fill={wordInk(m)}>
               <For each={rows}>
                 {(l, i) => (
                   <tspan {...placed(l, i())}>

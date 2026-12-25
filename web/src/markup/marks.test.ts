@@ -252,3 +252,11 @@ Deno.test('how a text is aligned is kept, and nonsense is left', () => {
   const of = (align: unknown) => readKept({ a: { w: 100, h: 100, at: 1, marks: [{ kind: 'text', pts: [[1, 2]], color: '#ff0000', width: 2, text: 'a', size: 20, align }] } }).a!.marks[0]!.align;
   assertEquals(['center', 'right', 'justify', 'left', 'odd', undefined].map(of), ['center', 'right', 'justify', undefined, undefined, undefined]);
 });
+
+Deno.test('a text is as wide as its own font makes it, and keeps it', () => {
+  const by: Measure = (line, size, font) => line.length * size * (font === 'oswald' ? 0.25 : 0.5);
+  const m: Mark = { id: 1, kind: 'text', pts: [[0, 0]], color: '#ff0000', width: 2, fill: 'none', dash: false, text: 'abcd', size: 20 };
+  assertEquals([boundsOf(m, by).w, boundsOf({ ...m, font: 'oswald' }, by).w], [40, 20]);
+  const of = (font: unknown) => readKept({ a: { w: 9, h: 9, at: 1, marks: [{ ...m, font }] } }).a!.marks[0]!.font;
+  assertEquals(['oswald', 'comic', '', undefined].map(of), ['oswald', undefined, undefined, undefined]);
+});

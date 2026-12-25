@@ -1,10 +1,27 @@
 /* Markup (markup/Markup): the layer over the workspace and its floating toolbar. */
 
+/* The fonts a Markup text can be in (markup/faces.ts): weight 600, fetched only once used. The rupee sign is in the second file of each; Jost has none. */
+@font-face { font-family: MarkJost; src: url(/fonts/mark/jost-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: MarkMontserrat; src: url(/fonts/mark/montserrat-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: MarkMontserrat; src: url(/fonts/mark/montserrat-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
+@font-face { font-family: MarkOswald; src: url(/fonts/mark/oswald-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: MarkOswald; src: url(/fonts/mark/oswald-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
+@font-face { font-family: MarkPlayfair; src: url(/fonts/mark/playfair-display-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: MarkPlayfair; src: url(/fonts/mark/playfair-display-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
+@font-face { font-family: MarkPlayfairItalic; src: url(/fonts/mark/playfair-display-latin-600-italic.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: MarkPlayfairItalic; src: url(/fonts/mark/playfair-display-latin-ext-600-italic.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
+@font-face { font-family: MarkDancing; src: url(/fonts/mark/dancing-script-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: MarkDancing; src: url(/fonts/mark/dancing-script-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
+@font-face { font-family: MarkCaveat; src: url(/fonts/mark/caveat-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: MarkCaveat; src: url(/fonts/mark/caveat-latin-ext-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; unicode-range: U+20B9; }
+
 /* While marking, everything in the workspace is stacked within it, so the layer is over all of it and under the page's dialogs. */
 main.marking { isolation: isolate; }
 .mk-layer { position: absolute; inset: 0; z-index: 1000; overflow: clip; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .mk-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: hidden; pointer-events: none; }
 .mk-dim { fill: #000; opacity: .58; }
+/* Its digits as the font has them, as the text is measured: not the page's, all of one width. */
+.mk-text, .mk-type { font-variant-numeric: normal; font-feature-settings: normal; }
 .mk-text { font-family: var(--font); font-weight: 600; white-space: pre; }
 .mk-frame { fill: none; stroke: var(--primary); stroke-width: 1; stroke-dasharray: 4 3; }
 .mk-handle { fill: var(--surface); stroke: var(--primary); stroke-width: 1.5; }
@@ -30,6 +47,11 @@ main.marking { isolation: isolate; }
 /* As high for every tool, so that the buttons under it stay where they are. */
 .mk-style { flex: none; align-content: flex-start; min-height: 92px; padding: 6px 0; border: solid var(--border); border-width: 1px 0; }
 .mk-style > .mk-set { flex-wrap: wrap; }
+/* The font: its name in itself, and the list that opens under it. */
+.mk-bar .mk-face { flex: 1 1 100%; justify-content: space-between; border: 1px solid var(--border); color: var(--text); }
+.mk-face span, .mk-faces .mk-w { font-size: .8125rem; font-weight: 600; }
+.mk-faces { display: grid; flex: 1 1 100%; grid-template-columns: 1fr 1fr; gap: 2px; }
+.mk-faces > :first-child { grid-column: 1 / -1; }
 .mk-acts { flex: none; }
 .mk-acts > .mk-w { margin-left: auto; }
 .mk-end { display: grid; flex: none; grid-template-columns: 1fr 1fr; gap: 4px; }
