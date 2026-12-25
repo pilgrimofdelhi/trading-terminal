@@ -10,7 +10,7 @@ import { accountState, watchAccount } from './account';
 import { createAlert, deleteAlert, editAlert, restartAlert } from './alert-actions';
 import { alertState } from './alerts';
 import { mineShapes, type MyPosition, positionOf } from './my-position';
-import { asleepStop, followHeld, type HeldNow, keepNew, keepStop, loadStops, plannedStop, type PlannedStop, stopKey, stopsKept } from './my-stops';
+import { asleepStop, followHeld, type HeldNow, keepNew, keepStop, loadStops, plannedStop, type PlannedStop, stopKey, stopsKept, wouldBe } from './my-stops';
 import { session } from './owner';
 import { toast } from './toasts';
 import { closesOf, levelOf, oddFall, type TrailRule, type TrailWalk, walkTrail } from './trail';
@@ -48,7 +48,7 @@ createRoot(() => {
     if (watching() === 0 || stopsKept().where !== 'server' || contextAsked().state !== 'ok') return;
     const behind = [...(open() ?? [])].some(([m, o]) => {
       const t = plannedStop(stopKey(m, isins()))?.trail;
-      const p = t && !t.odd && !o.doubt && !o.parked ? mineOf(m).position : null;
+      const p = t && !t.odd && !t.scaled && !o.doubt && !o.parked ? mineOf(m).position : null;
       return !!p && Math.abs(t!.avg / p.avg - 1) > 0.005;
     });
     if (!behind || Date.now() - asked < 600_000) return;
@@ -221,7 +221,7 @@ export async function planStop(market: string, price: number, how: string, last:
 }
 
 /** What a trailing stop on a position would be: its rule with the average he has, and its level by the closes so far. */
-export async function trailOf(market: string, first: number, trail: number, since?: string): Promise<{ rule: TrailRule; walk: TrailWalk; known: boolean; odd: { day: string; factor: number } | null } | null> {
+export async function trailOf(market: string, first: number, trail: number, since?: string): Promise<{ rule: TrailRule; walk: TrailWalk; known: boolean; odd: { day: string; factor: number } | null; note: string } | null> {
   const p = mineOf(market).position;
   if (!p) return null;
   const day = p.lots[0]?.date;
@@ -229,16 +229,10 @@ export async function trailOf(market: string, first: number, trail: number, sinc
   const closes = await closesOf(market);
   // Which day's shares the average is of: the tradebook's prices may have been read before a split.
   rule.terms = Object.values(tradebookContext()?.stocks ?? {}).find((s) => s.market === market)?.last?.[0] ?? closes.at(-1)?.[0];
-  const kept = plannedStop(stopKey(market, isins()))?.trail;
   const walk = walkTrail(rule, closes);
-  if (kept?.scaled && !kept.gone) {
-    // A demerger or a large dividend since: only the server has his average and the highest close as they are after it.
-    walk.level = levelOf({ ...rule, avg: kept.avg }, kept.high?.price ?? 0);
-    walk.high = kept.high;
-    walk.sold = first === kept.first && trail === kept.trail ? kept.sold : null;
-    if (walk.close) walk.close.under = walk.close.price <= walk.level;
-  }
-  return { rule, walk, known: day !== undefined, odd: oddFall(closes, rule.since) };
+  const would = await wouldBe(stopKey(market, isins()), put({ market, rule, level: walk.level }));
+  if (would?.trail) Object.assign(walk, { level: would.now, high: would.trail.high, sold: would.trail.sold, close: would.close ?? walk.close });
+  return { rule, walk, known: day !== undefined, odd: oddFall(closes, rule.since), note: would?.trail?.scaled ? would.trail.note : '' };
 }
 
 const nameOf = (market: string) => ({ symbol: market.replace(/^index:/, '').replace(/_(NS|BO)$/, ''), isin: isins().of.get(market) ?? '' });
@@ -253,8 +247,14 @@ export async function planTrail(x: { market: string; rule: TrailRule; level: num
   if (wrong) return wrong;
   if (old !== null && alertState.alerts.some((a) => a.id === old)) await deleteAlert(old).catch(() => toast({ tone: 'warn', title: 'The old stop’s alert is still there', body: 'Delete it in Alerts.' }, 8_000));
   const got = plannedStop(key);
-  if (got?.trail && !got.trail.scaled && Math.abs(got.trail.avg / x.rule.avg - 1) > 0.005)
-    toast({ tone: 'info', title: `Kept at ₹${got.now.toFixed(2)}`, body: `Your server has your average as ₹${got.trail.avg.toFixed(2)}, not the ₹${x.rule.avg.toFixed(2)} this page had: it goes by its own.` }, 12_000);
+  // Another average, or for whatever else another level than the box said.
+  if (got?.trail && (Math.abs(got.trail.avg / x.rule.avg - 1) > 0.005 || Math.abs(got.now - x.level) > 0.011)) {
+    const [its, page] = [got.trail.avg.toFixed(2), x.rule.avg.toFixed(2)];
+    const body = got.trail.scaled
+      ? `Your average counts as ₹${its} here, not ₹${page}: the price was brought down since you bought, by a demerger, a rights issue or a dividend paid to you.`
+      : its === page ? 'It goes by the closes your server has now.' : `Your server has your average as ₹${its}, not the ₹${page} this page had: it goes by its own.`;
+    toast({ tone: 'info', title: `Kept at ₹${got.now.toFixed(2)}`, body }, 12_000);
+  }
   return null;
 }
 /** Trailing stops set on these, where there is none yet; which were, for Undo. */

@@ -266,7 +266,7 @@ pub struct StopsApi {
 }
 
 pub fn router<S>(api: StopsApi) -> Router<S> {
-    Router::new().route("/stops", get(list).put(several)).route("/stops/held", put(held)).route("/stops/undo", post(undo)).route("/stops/{key}", put(save).delete(forget)).route("/stops/{key}/checked", post(checked)).with_state(api)
+    Router::new().route("/stops", get(list).put(several)).route("/stops/held", put(held)).route("/stops/undo", post(undo)).route("/stops/preview", post(preview)).route("/stops/{key}", put(save).delete(forget)).route("/stops/{key}/checked", post(checked)).with_state(api)
 }
 
 /// `f`'s change for the owner, off the async threads, and the stops it leaves; `extra` what else is answered.
@@ -369,6 +369,25 @@ async fn several(State(api): State<StopsApi>, headers: HeaderMap, body: axum::bo
     let only_new = serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["onlyNew"] == true);
     let list = list.into_iter().map(|(k, v)| Ok((k, if v.is_null() { None } else { Some(asked(v)?) }))).collect::<ApiResult<_>>()?;
     put_all(api, headers, list, only_new).await
+}
+
+/// What each trailing stop would be if it were kept now, by the average and the closes the server goes by (a page knows of no
+/// demerger or dividend since the buy). Nothing is kept.
+async fn preview(State(api): State<StopsApi>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Response> {
+    let list = listed(&api, &headers, &body, "stops").await?;
+    let list = list.into_iter().map(|(k, v)| Ok((k, asked(v)?.0))).collect::<ApiResult<Vec<_>>>()?;
+    let also = list.iter().map(|(k, s)| (k.clone(), s.symbol.clone(), s.isin.clone())).collect();
+    answer(api, headers, also, move |all, w| {
+        let mut would = BTreeMap::new();
+        for (key, mut stop) in list.into_iter().filter(|(_, s)| s.trail.is_some()) {
+            // One that would be refused is so when it is kept, and says why.
+            if trail::begin(&key, &mut stop, all.get(&key), w).is_ok() {
+                would.insert(key.clone(), told(&key, &stop, w));
+            }
+        }
+        Ok(json!({ "would": would }))
+    })
+    .await
 }
 
 async fn undo(State(api): State<StopsApi>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Response> {

@@ -263,8 +263,11 @@ fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64
     open.sort_by_key(|m| std::cmp::Reverse(m.day));
     open.truncate(4);
     let paid = |old: f64| (now.0 * now.1 - was.0 * old) / more;
+    // A paisa in the average of many is rupees in what one more cost: no nearer than that can it be told.
+    let paisa = 0.01 * now.0 / more.abs().max(1.0);
+    let cost = |old: f64| if (paid(old) - close).abs() <= paisa { close } else { paid(old) };
     // How far an answer is from what it would be: by the price of the new ones, or by the average.
-    let far = |old: f64| if more > ONE { off(paid(old), close) } else { off(old, now.1) };
+    let far = |old: f64| if more > ONE { off(cost(old), close) } else { off(old, now.1) };
     let mut best: Option<(f64, f64, Vec<Moved>)> = None;
     for set in (1..1usize << open.len()).rev() {
         let some: Vec<Moved> = open.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1).map(|(_, m)| *m).collect();
@@ -276,7 +279,7 @@ fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64
     let rather = best.as_ref().map_or(f64::INFINITY, |b| b.0);
 
     if more > ONE && far(was.1) <= 0.5 && far(was.1) <= rather + 0.01 {
-        return (lots.into_iter().chain([Lot { day, qty: more, price: paid(was.1) }]).collect(), had.to_vec());
+        return (lots.into_iter().chain([Lot { day, qty: more, price: cost(was.1) }]).collect(), had.to_vec());
     }
     if more < -ONE {
         // Sold: of all alike where the average stayed, the first ones first where it moved so.
@@ -306,7 +309,7 @@ fn moved(lots: Vec<Lot>, had: &[i64], was: (f64, f64), now: (f64, f64), day: i64
         let qty = if buys { 1.0 } else { now.0 / was.0 };
         let mut lots: Vec<Lot> = lots.iter().map(|l| Lot { day: l.day, qty: l.qty * qty, price: l.price * by }).collect();
         if buys {
-            lots.push(Lot { day, qty: more, price: paid(old) });
+            lots.push(Lot { day, qty: more, price: cost(old) });
         }
         let days = had.iter().copied().chain(some.iter().map(|m| m.day)).collect();
         return (lots, days);

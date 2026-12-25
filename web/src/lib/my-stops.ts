@@ -96,11 +96,11 @@ export function readStops(raw: unknown): Record<string, PlannedStop> {
 
 const mine = () => readStops(readJson(PREF));
 
-async function ask(method: 'GET' | 'PUT' | 'POST' | 'DELETE', key?: string, body?: unknown): Promise<{ status: number; stops: Record<string, PlannedStop> | null; tells?: boolean; set?: string[]; error: string }> {
+async function ask(method: 'GET' | 'PUT' | 'POST' | 'DELETE', key?: string, body?: unknown): Promise<{ status: number; stops: Record<string, PlannedStop> | null; tells?: boolean; set?: string[]; would?: Record<string, PlannedStop>; error: string }> {
   try {
     const res = await fetch(`/api/stops${key === undefined ? '' : `/${key.split('/').map(encodeURIComponent).join('/')}`}`, { method, headers: { ...authHeaders(), ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-    const got = (await res.json().catch(() => null)) as { stops?: unknown; tells?: boolean; set?: string[]; error?: string } | null;
-    return { status: res.status, stops: res.ok && got?.stops ? readStops(got.stops) : null, tells: got?.tells, set: got?.set, error: got?.error ?? `the server answered ${res.status}` };
+    const got = (await res.json().catch(() => null)) as { stops?: unknown; would?: unknown; tells?: boolean; set?: string[]; error?: string } | null;
+    return { status: res.status, stops: res.ok && got?.stops ? readStops(got.stops) : null, tells: got?.tells, set: got?.set, would: readStops(got?.would), error: got?.error ?? `the server answered ${res.status}` };
   } catch {
     return { status: 0, stops: null, error: 'the server did not answer' };
   }
@@ -128,6 +128,13 @@ const today = () => new Date(Date.now() + 19_800_000).toISOString().slice(0, 10)
 
 /** A stop as it is put: `was`, the one it is put in the place of, as shown; `atPrice`, the stock's price beside it. */
 export type StopPut = Pick<PlannedStop, 'price' | 'how' | 'symbol' | 'isin' | 'alert'> & { trail?: TrailRule; was?: number; atPrice?: number };
+
+/** What a trailing stop would be, kept now, by the average and the closes the server goes by: only it knows of a dividend or a
+ * demerger since the buy. None where this browser keeps them, or it does not say. */
+export async function wouldBe(key: string, stop: StopPut): Promise<PlannedStop | null> {
+  await loadStops();
+  return kept().where === 'server' ? ((await ask('POST', 'preview', { stops: { [key]: stop } })).would?.[key] ?? null) : null;
+}
 
 /** Several stops kept, or forgotten (null); why not, if not. */
 export async function keepStops(puts: Record<string, StopPut | null>): Promise<string | null> {

@@ -283,6 +283,9 @@ function TrailingStop(props: MyPositionProps & { hide: boolean; onClose(): void 
                   {facts()!.locks ? tlf('Locks in {0} there ({1}).', rs(facts()!.rs), pc(facts()!.fromAvg)) : tlf('{0} against what you paid ({1}).', rs(facts()!.rs), pc(facts()!.fromAvg))}
                 </Show>
               </p>
+              <Show when={!now() && v().note}>
+                {(n) => <p class="mypos-note">{`${n()[0]!.toUpperCase()}${n().slice(1)}.`}</p>}
+              </Show>
               <Show when={v().odd && !now()?.odd && v().odd}>
                 {(o) => <p class="mypos-warn">{tlf('On {0} it closed {1}% lower in a day. If that was a split, a demerger or a dividend, the average and the highest close here may be of before it: look at them.', dayWords(o().day), Math.round((1 - o().factor) * 100))}</p>}
               </Show>
