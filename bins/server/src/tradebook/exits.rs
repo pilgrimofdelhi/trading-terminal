@@ -77,7 +77,7 @@ pub struct Found {
 }
 
 /// As web lib/trade-analytics `isParked`.
-fn parked(key: &str, symbol: &str) -> bool {
+pub(super) fn parked(key: &str, symbol: &str) -> bool {
     let company = key.starts_with("INE") || key.starts_with("IN9");
     let digits = symbol.bytes().take_while(u8::is_ascii_digit).count();
     let security = digits > 0 && symbol[digits..].strip_prefix("GS").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));

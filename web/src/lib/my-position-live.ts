@@ -10,10 +10,10 @@ import { accountState, watchAccount } from './account';
 import { createAlert, deleteAlert, editAlert, restartAlert } from './alert-actions';
 import { alertState } from './alerts';
 import { mineShapes, type MyPosition, positionOf } from './my-position';
-import { followHeld, type HeldNow, keepStop, keepStops, loadStops, plannedStop, type PlannedStop, stopKey, stopsKept } from './my-stops';
+import { asleepStop, followHeld, type HeldNow, keepNew, keepStop, loadStops, plannedStop, type PlannedStop, stopKey, stopsKept } from './my-stops';
 import { session } from './owner';
 import { toast } from './toasts';
-import { closesOf, levelOf, type TrailRule, type TrailWalk, walkTrail } from './trail';
+import { closesOf, levelOf, oddFall, type TrailRule, type TrailWalk, walkTrail } from './trail';
 import { tlf } from './i18n';
 import { marketFinder, type OpenRound, roundsOf } from './trade-analytics';
 import { contextAsked, isins, loadContext, loadIsins, loadTradebook, tradebook, tradebookContext, tradebookFacts, tradebookKept } from './tradebook-store';
@@ -37,17 +37,30 @@ const open = createRoot(() => {
   });
 });
 /**
- * The trailing stops follow what is held: a changed average, or nothing left, is told to where they are kept. Only what
- * every source has answered for: a broker or a tradebook out of reach is not shares sold.
+ * The trailing stops of this browser follow what is held: a changed average, or nothing left. Only what every source has
+ * answered for: a tradebook out of reach is not shares sold. The server's follow by themselves; where one goes by another
+ * average than this page has, it is the page that is behind (open since before a split, or a file read elsewhere).
  */
 createRoot(() => {
   let said = '';
+  let asked = 0;
+  createEffect(() => {
+    if (watching() === 0 || stopsKept().where !== 'server' || contextAsked().state !== 'ok') return;
+    const behind = [...(open() ?? [])].some(([m, o]) => {
+      const t = plannedStop(stopKey(m, isins()))?.trail;
+      const p = t && !t.odd && !o.doubt && !o.parked ? mineOf(m).position : null;
+      return !!p && Math.abs(t!.avg / p.avg - 1) > 0.005;
+    });
+    if (!behind || Date.now() - asked < 600_000) return;
+    asked = Date.now();
+    void loadTradebook(true).then(() => loadContext(true));
+  });
   createEffect(() => {
     if (watching() === 0 || !isins().of.size) return;
     const { where, stops } = stopsKept();
     const a = accountState();
     const [lots, c] = [open(), contextAsked().state];
-    if ((where !== 'server' && where !== 'browser') || !lots || c === 'failed') return;
+    if (where !== 'browser' || !lots || c === 'failed') return;
     // No broker set up here is an answer; one that did not answer is none.
     const none = !session() || (a.kind === 'error' && (a.trouble.kind === 'no-broker' || a.trouble.kind === 'not-owner'));
     if (!none && (a.kind !== 'ok' || a.account.stale)) return;
@@ -87,10 +100,13 @@ export function watchPosition(): () => void {
   void loadStops();
   // The broker's account is a signed-in owner's: nobody else's page asks for one.
   const stop = session() ? watchAccount() : () => undefined;
+  // A page left open for days: each evening's look, and a split's morning.
+  const again = setInterval(() => void loadStops(), 300_000);
   let done = false;
   return () => {
     if (done) return;
     done = true;
+    clearInterval(again);
     stop();
     setWatching((n) => n - 1);
   };
@@ -101,6 +117,8 @@ export interface Mine {
   /** Shares of the tradebook left out, and why. */
   why: string | null;
   stop: PlannedStop | null;
+  /** A trailing one the shares of which were sold. */
+  asleep: PlannedStop | null;
   /** The stop's alert is there and waiting; null with none. */
   alert: 'on' | 'rang' | null;
   /** What the reader should know of where it is from: a tradebook behind, no splits, a broker not answering. */
@@ -132,7 +150,8 @@ export function mineOf(market: string): Mine {
   if (account && (a.kind === 'error' || account.stale)) notes.push('Dhan has not answered lately: its shares are as last read.');
   if (stop?.moved) notes.push('A rights issue or demerger has moved the price since you set this stop: look at it again.');
   if (stop && alert && Math.abs(alert.price - stop.now) > 0.01) notes.push(`This stop’s alert is at ₹${alert.price.toFixed(2)}, not at the stop: keep the stop again to move it there.`);
-  return { position, why, stop, alert: alert ? (alert.active ? 'on' : 'rang') : null, notes, settled: lots !== null && (!session() || a.kind !== 'loading') && stopsKept().where !== 'loading' };
+  const asleep = position ? asleepStop(key) : null;
+  return { position, why, stop, asleep, alert: alert ? (alert.active ? 'on' : 'rang') : null, notes, settled: lots !== null && (!session() || a.kind !== 'loading') && stopsKept().where !== 'loading' };
 }
 
 /** The alert that stands on its stop, whose line says it: none where the two have parted. */
@@ -153,7 +172,7 @@ export function mineLines(market: string, look: Record<string, string | undefine
   let at = seen.get(market);
   if (last !== null && (!at || Date.now() - at.at >= 1_000)) seen.set(market, (at = { at: Date.now(), price: last }));
   const page = css('--bg', '');
-  return mineShapes(position, stop?.now ?? null, at?.price ?? null, look, { avg: css('--info', '#5ab6ff'), stop: css('--warn', '#ffc247'), buy: css('--muted', '#8a8a8a'), back: /^#[0-9a-f]{6}$/i.test(page) ? `${page}d9` : '' }, stop?.trail !== undefined);
+  return mineShapes(position, stop?.now ?? null, at?.price ?? null, look, { avg: css('--info', '#5ab6ff'), stop: css('--warn', '#ffc247'), buy: css('--muted', '#8a8a8a'), back: /^#[0-9a-f]{6}$/i.test(page) ? `${page}d9` : '' }, stop?.trail && (stop.trail.odd ? 'hold' : 'trail'));
 }
 
 // ---------------------------------------------------------------- the stop
@@ -202,25 +221,35 @@ export async function planStop(market: string, price: number, how: string, last:
 }
 
 /** What a trailing stop on a position would be: its rule with the average he has, and its level by the closes so far. */
-export async function trailOf(market: string, first: number, trail: number, since?: string): Promise<{ rule: TrailRule; walk: TrailWalk; known: boolean } | null> {
+export async function trailOf(market: string, first: number, trail: number, since?: string): Promise<{ rule: TrailRule; walk: TrailWalk; known: boolean; odd: { day: string; factor: number } | null } | null> {
   const p = mineOf(market).position;
   if (!p) return null;
   const day = p.lots[0]?.date;
-  const rule = { first, trail, avg: digits(p.avg), since: since || day || new Date(Date.now() + 19_800_000).toISOString().slice(0, 10) };
-  return { rule, walk: walkTrail(rule, await closesOf(market)), known: day !== undefined };
+  const rule: TrailRule = { first, trail, avg: digits(p.avg), since: since || day || new Date(Date.now() + 19_800_000).toISOString().slice(0, 10) };
+  const closes = await closesOf(market);
+  // Which day's shares the average is of: the tradebook's prices may have been read before a split.
+  rule.terms = Object.values(tradebookContext()?.stocks ?? {}).find((s) => s.market === market)?.last?.[0] ?? closes.at(-1)?.[0];
+  return { rule, walk: walkTrail(rule, closes), known: day !== undefined, odd: oddFall(closes, rule.since) };
 }
 
 const nameOf = (market: string) => ({ symbol: market.replace(/^index:/, '').replace(/_(NS|BO)$/, ''), isin: isins().of.get(market) ?? '' });
 
-/** Trailing stops set on these, each at the level shown. An alert of a fixed one goes: the server looks at the closes itself. Why not, if not. */
-export async function planTrails(list: { market: string; rule: TrailRule; level: number }[]): Promise<string | null> {
-  const before = list.map((x) => stopsKept().stops[stopKey(x.market, isins())]?.alert ?? null);
-  const wrong = await keepStops(Object.fromEntries(list.map(({ market, rule, level }) => [stopKey(market, isins()), { ...nameOf(market), price: level, how: 'trail', alert: null, trail: rule }])));
-  if (!wrong) for (const id of before) if (id !== null && alertState.alerts.some((a) => a.id === id)) await deleteAlert(id).catch(() => toast({ tone: 'warn', title: 'The old stop’s alert is still there', body: 'Delete it in Alerts.' }, 8_000));
-  return wrong;
+const put = ({ market, rule, level }: { market: string; rule: TrailRule; level: number }) => ({ ...nameOf(market), price: level, how: 'trail', alert: null, trail: rule });
+
+/** A trailing stop set on one, at the level shown, whatever was there. An alert of a fixed one goes: the server looks at the closes itself. Why not, if not. */
+export async function planTrail(x: { market: string; rule: TrailRule; level: number }): Promise<string | null> {
+  const key = stopKey(x.market, isins());
+  const old = stopsKept().stops[key]?.alert ?? null;
+  const wrong = await keepStop(key, put(x));
+  if (wrong) return wrong;
+  if (old !== null && alertState.alerts.some((a) => a.id === old)) await deleteAlert(old).catch(() => toast({ tone: 'warn', title: 'The old stop’s alert is still there', body: 'Delete it in Alerts.' }, 8_000));
+  const got = plannedStop(key);
+  if (got?.trail && Math.abs(got.trail.avg / x.rule.avg - 1) > 0.005)
+    toast({ tone: 'info', title: `Kept at ₹${got.now.toFixed(2)}`, body: `Your server has your average as ₹${got.trail.avg.toFixed(2)}, not the ₹${x.rule.avg.toFixed(2)} this page had: it goes by its own.` }, 12_000);
+  return null;
 }
-/** Those just set, taken off again. */
-export const unplan = (markets: string[]): Promise<string | null> => keepStops(Object.fromEntries(markets.map((m) => [stopKey(m, isins()), null])));
+/** Trailing stops set on these, where there is none yet; which were, for Undo. */
+export const planTrails = (list: { market: string; rule: TrailRule; level: number }[]): ReturnType<typeof keepNew> => keepNew(Object.fromEntries(list.map((x) => [stopKey(x.market, isins()), put(x)])));
 
 /** Where a kept trailing stop would stand with another average: what adding does to it. */
 export const trailWith = (s: PlannedStop, avg: number): number => levelOf({ ...s.trail!, avg }, s.trail!.high?.price ?? 0);

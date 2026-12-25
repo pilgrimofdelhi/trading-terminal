@@ -13,9 +13,12 @@
 //!   the stop the page showed (`was`), else of the price beside it (`atPrice`), as a price
 //!   alert is (splits.rs), so that the two stay at one price over a split's ex-date;
 //!   with `trail: {first, trail, avg, since}` a trailing one. `DELETE /{key}` forgets it.
-//! - `PUT` `{stops: {key: stop or null}}` sets or forgets several at once.
-//! - `PUT /held` `{held: {key: {avg, since, entry} or null}}`: what a page finds he holds now, for
-//!   the trailing ones alone: a changed average, or nothing left (null).
+//!   What he holds is worked out here (`holding`); the page's `avg`, and the day it is of (`terms`), serve only where it cannot be.
+//! - `PUT` `{stops: {key: stop or null}, onlyNew?}` sets or forgets several at once; `onlyNew`, where there is none yet: the
+//!   answer's `set` says which.
+//! - `POST /undo` `{made: {key: made}}` forgets those set by that and not touched since (`made`, each row's own).
+//! - `POST /{key}/checked` `{real}`: a trailing one on hold for an odd price kept again, as a real fall or an adjustment.
+//! - `PUT /held`, from pages of before: read and passed over.
 //!
 //! A key is the page's name of the stock: its ISIN's company, or its market (web
 //! lib/my-stops). The owner's alone, `private, no-store`, and never in a log. The
@@ -29,14 +32,15 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{Path as Part, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tradoor_edgelab::data::{day_of_ms, day_str, parse_day};
 
 use super::context::{Kind, Prices};
-use super::trail::{self, Trail};
+use super::holding::{Holdings, Sources};
+use super::trail::{self, Trail, World};
 use crate::api::{ApiError, ApiResult};
 use crate::brokers::owner_only;
 use crate::splits::{self, Action, Actions, Own};
@@ -47,7 +51,7 @@ const MOST: usize = 2_000;
 /// A rights issue or demerger that moved the price by more than this is said.
 const MOVED: f64 = 0.05;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stop {
     pub price: f64,
     /// The day it was set, `YYYY-MM-DD` in India: splits after it apply.
@@ -70,14 +74,13 @@ pub struct Stop {
     /// fixed stop there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trail: Option<Trail>,
+    /// When it was put (epoch ms): Undo takes off only what is still what it set.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub made: i64,
 }
 
-/// What a page finds held of a stock now: his average, the first buy of it, and the day the position was begun.
-#[derive(Clone, Default, Deserialize)]
-struct Held {
-    avg: f64,
-    since: Option<String>,
-    entry: Option<String>,
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 /// What a page says of a stop besides: the one it showed, and the stock's price it showed.
@@ -154,6 +157,17 @@ impl Stops {
         Ok((all, r))
     }
 
+    /// `f`'s change with everything a trailing stop is held against, read for the stocks kept and those in `also` (key, symbol, ISIN).
+    pub fn with<R>(&self, prices: &dyn Prices, today: &Today, sources: &Sources, now: i64, also: &[(String, String, String)], f: impl FnOnce(&mut All, &World) -> R) -> Result<(All, R), String> {
+        self.change(|all| {
+            let mut names: Vec<(String, String, String)> = all.iter().filter(|(_, s)| s.trail.is_some()).map(|(k, s)| (k.clone(), s.symbol.clone(), s.isin.clone())).collect();
+            names.extend_from_slice(also);
+            let held = if names.is_empty() { Holdings::default() } else { sources.read(prices, |key, t| names.iter().any(|(k, symbol, isin)| k == key || *symbol == t.symbol || (!isin.is_empty() && *isin == t.isin))) };
+            let trading = |d: i64| (sources.trading)(d);
+            f(all, &World { prices, today, held: &held, trading: &trading, now })
+        })
+    }
+
     /// One set, or forgotten; what is kept after.
     #[cfg(test)]
     pub fn set(&self, key: &str, stop: Option<Stop>) -> Result<All, String> {
@@ -181,64 +195,11 @@ fn now_of(s: &Stop, prices: &dyn Prices, today: &Today, now: i64) -> f64 {
     }
 }
 
-/// A trailing stop with this average, in its terms: as a line drawn at the price he paid would be.
-fn averaged(mut stop: Stop, avg: f64, prices: &dyn Prices, today: &Today, now: i64) -> Stop {
-    let day = day_of_ms(now);
-    (stop.on, stop.base) = (day_str(day), Vec::new());
-    if let Some((a, _)) = prices.find(&[(stop.symbol.clone(), stop.isin.clone())]).and_then(|f| today(&f.symbol)) {
-        let put = splits::put_down(&a, &[avg], day);
-        (stop.on, stop.base) = (day_str(put.basis), put.base);
-    }
-    if let Some(t) = stop.trail.as_mut() {
-        t.avg = avg;
-    }
-    stop
-}
-
-/// A trailing stop after what he holds has changed: the average followed, the day it counts from never later. `None`: nothing held.
-fn followed(s: &Stop, held: Option<&Held>, prices: &dyn Prices, today: &Today, now: i64) -> Stop {
-    let mut s = s.clone();
-    let Some(t) = s.trail.as_mut() else { return s };
-    let Some(h) = held.filter(|h| h.avg.is_finite() && h.avg > 0.0 && h.avg < 1e9) else {
-        t.gone |= held.is_none();
-        return s;
-    };
-    let day = |d: &Option<String>| d.as_deref().and_then(parse_day);
-    let since = parse_day(&t.since);
-    // Sold out since, and bought again: another position, which this was not planned for. Asleep already, only a position
-    // known to be the old one wakes it (a broker that had answered short).
-    let entry = day(&h.entry);
-    if entry.zip(since).is_some_and(|(e, s)| e > s) || (t.gone && entry.is_none()) {
-        t.gone = true;
-        return s;
-    }
-    if let Some(d) = day(&h.since).filter(|d| since.is_none_or(|s| *d < s)) {
-        t.since = day_str(d);
-    }
-    // Under it already by his average of before: he has been told, or was as he set it.
-    let factor = s.factor(prices, today, now);
-    let t = s.trail.as_ref().expect("it has one");
-    let closes = prices.find(&[(s.symbol.clone(), s.isin.clone())]).map(|f| trail::closes(&f.symbol, prices, today, now)).unwrap_or_default();
-    let w = trail::walk(t, t.avg * factor, &closes);
-    let knew = w.under && w.crossed.last().is_none_or(|c| t.told.contains(&day_str(c.day)));
-    let mut s = averaged(s, h.avg, prices, today, now);
-    trail::begun(&mut s, prices, today, now, Some(knew));
-    s
-}
-
 /// A stop put down now, in its terms: as an alert's price is, moved or set.
 fn put_down(mut stop: Stop, said: &Said, before: Option<&Stop>, prices: &dyn Prices, today: &Today, now: i64) -> Stop {
     let day = day_of_ms(now);
     stop.on = day_str(day);
     stop.base = Vec::new();
-    // What the server alone keeps of a trailing one starts afresh.
-    if let Some(t) = stop.trail.as_mut() {
-        (t.told, t.known, t.gone) = (Vec::new(), false, false);
-        let avg = t.avg;
-        let mut stop = averaged(stop, avg, prices, today, now);
-        trail::begun(&mut stop, prices, today, now, None);
-        return stop;
-    }
     // One typed over a trailing one is a price of its own: the level it stood at is no price put down.
     let before = before.filter(|b| b.trail.is_none());
     let Some((a, own)) = prices.find(&[(stop.symbol.clone(), stop.isin.clone())]).and_then(|f| today(&f.symbol)) else { return stop };
@@ -258,30 +219,35 @@ fn put_down(mut stop: Stop, said: &Said, before: Option<&Stop>, prices: &dyn Pri
     stop
 }
 
-/// A stop as the page is told it: with its price after the splits and bonuses since.
-fn told(s: &Stop, prices: &dyn Prices, today: &Today, now: i64) -> Value {
+/// A stop as the page is told it: with its price after the splits and bonuses since, and a trailing one as a look now leaves it.
+fn told(key: &str, s: &Stop, w: &World) -> Value {
+    let mut s = s.clone();
+    let state = trail::update(key, &mut s, w);
     let since = parse_day(&s.on).unwrap_or(i64::MAX);
-    let events = prices.find(&[(s.symbol.clone(), s.isin.clone())]).map(|f| f.events).unwrap_or_default();
-    let after = || events.iter().filter(|e| e.day > since);
-    let moved = after().any(|e| e.kind == Kind::Other && (1.0 - e.factor).abs() > MOVED);
-    let mut v = serde_json::to_value(s).unwrap_or(Value::Null);
-    let mut level = now_of(s, prices, today, now);
-    let found = prices.find(&[(s.symbol.clone(), s.isin.clone())]);
-    let closes = found.map(|f| trail::closes(&f.symbol, prices, today, now)).unwrap_or_default();
-    if let Some(t) = &s.trail {
-        let avg = t.avg * s.factor(prices, today, now);
-        let w = trail::walk(t, avg, &closes);
-        level = w.level;
-        let day = |d: i64| day_str(d);
+    let found = w.found(&s);
+    let moved = s.trail.is_none() && found.iter().flat_map(|f| &f.events).any(|e| e.day > since && e.kind == Kind::Other && (1.0 - e.factor).abs() > MOVED);
+    let mut v = serde_json::to_value(&s).unwrap_or(Value::Null);
+    let day = |d: i64| day_str(d);
+    let mut level = now_of(&s, w.prices, w.today, w.now);
+    let last = match &s.trail {
+        Some(_) => state.last,
+        None => found.and_then(|f| trail::closes(&f.symbol, &[], w).last().copied()),
+    };
+    if let (Some(t), Some(walk)) = (&s.trail, &state.walk) {
+        level = walk.level;
         v["trail"] = json!({
-            "first": t.first, "trail": t.trail, "avg": (avg * 100.0).round() / 100.0, "since": t.since, "gone": t.gone,
-            "high": w.high.map(|(d, c)| json!({ "day": day(d), "price": c })),
-            "sold": w.sold.map(|u| json!({ "day": day(u.day), "price": u.close })),
+            "first": t.first, "trail": t.trail, "avg": (state.avg * 100.0).round() / 100.0, "since": t.since,
+            "gone": t.gone, "goneOn": t.gone_on, "checked": t.checked,
+            "high": walk.high.map(|(d, c)| json!({ "day": day(d), "price": c })),
+            "sold": walk.sold.map(|u| json!({ "day": day(u.day), "price": u.close })),
+            // On hold: an odd price he has not looked at; `asks`, whether it may have been a real fall.
+            "odd": state.odd.as_ref().map(|o| json!({ "day": day(o.day), "words": o.words, "asks": o.factor.is_some() })),
+            "late": state.late, "note": state.note, "waits": !t.tell.is_empty(),
         });
     }
     v["now"] = json!(level);
     v["moved"] = json!(moved);
-    v["close"] = json!(closes.last().map(|&(d, c)| json!({ "day": day_str(d), "price": c, "under": c <= level })));
+    v["close"] = json!(last.map(|(d, c)| json!({ "day": day(d), "price": c, "under": c <= level && state.odd.is_none() })));
     v
 }
 
@@ -295,27 +261,49 @@ pub struct StopsApi {
     pub auth: Auth,
     /// Whether an account has anywhere a message reaches.
     pub linked: Linked,
+    /// His tradebook, his Dhan account and the exchange's days.
+    pub sources: Sources,
 }
 
 pub fn router<S>(api: StopsApi) -> Router<S> {
-    Router::new().route("/stops", get(list).put(several)).route("/stops/held", put(held)).route("/stops/{key}", put(save).delete(forget)).with_state(api)
+    Router::new().route("/stops", get(list).put(several)).route("/stops/held", put(held)).route("/stops/undo", post(undo)).route("/stops/{key}", put(save).delete(forget)).route("/stops/{key}/checked", post(checked)).with_state(api)
 }
 
-/// `f` for the owner, off the async threads, and the stops it leaves.
-async fn answer(api: StopsApi, headers: HeaderMap, f: impl FnOnce(&Stops) -> Result<All, String> + Send + 'static) -> ApiResult<Response> {
+/// `f`'s change for the owner, off the async threads, and the stops it leaves; `extra` what else is answered.
+async fn answer<F>(api: StopsApi, headers: HeaderMap, also: Vec<(String, String, String)>, f: F) -> ApiResult<Response>
+where
+    F: FnOnce(&mut All, &World) -> Result<Value, String> + Send + 'static,
+{
     let (caller, account) = (api.auth)(headers).await;
     let owner = owner_only(caller, account.as_deref(), "keep a stop here")?;
     let tells = (api.linked)(owner.to_string()).await;
     let failed = |e: String| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e);
-    let v = tokio::task::spawn_blocking(move || f(&api.stops).map(|all| all.iter().map(|(k, s)| (k.clone(), told(s, api.prices.as_ref(), &api.today, tradoor_store::now_ms()))).collect::<BTreeMap<_, _>>()))
-        .await
-        .map_err(|_| failed("the stops could not be read".into()))?
-        .map_err(failed)?;
-    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(json!({ "stops": v, "tells": tells }))).into_response())
+    let refused = tokio::task::spawn_blocking(move || {
+        let now = tradoor_store::now_ms();
+        api.stops.with(api.prices.as_ref(), &api.today, &api.sources, now, &also, |all, w| {
+            let before = all.clone();
+            match f(all, w) {
+                Ok(mut extra) => {
+                    extra["stops"] = json!(all.iter().map(|(k, s)| (k.clone(), told(k, s, w))).collect::<BTreeMap<_, _>>());
+                    Ok(extra)
+                }
+                Err(e) => {
+                    *all = before;
+                    Err(e)
+                }
+            }
+        })
+    })
+    .await
+    .map_err(|_| failed("the stops could not be read".into()))?
+    .map_err(failed)?;
+    let mut v = refused.1.map_err(ApiError::bad_request)?;
+    v["tells"] = json!(tells);
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(v)).into_response())
 }
 
 async fn list(State(api): State<StopsApi>, headers: HeaderMap) -> ApiResult<Response> {
-    answer(api, headers, Stops::all).await
+    answer(api, headers, Vec::new(), |_, _| Ok(json!({}))).await
 }
 
 async fn save(State(api): State<StopsApi>, Part(key): Part<String>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Response> {
@@ -326,7 +314,7 @@ async fn save(State(api): State<StopsApi>, Part(key): Part<String>, headers: Hea
         return Err(ApiError::bad_request("no such stock"));
     }
     let stop = asked(serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("that is not a stop"))?)?;
-    put_all(api, headers, BTreeMap::from([(key, Some(stop))])).await
+    put_all(api, headers, BTreeMap::from([(key, Some(stop))]), false).await
 }
 
 /// A stop as a page sends it, and what it says besides.
@@ -337,22 +325,30 @@ fn asked(body: Value) -> ApiResult<(Stop, Said)> {
     Ok((stop, said))
 }
 
-async fn put_all(api: StopsApi, headers: HeaderMap, list: BTreeMap<String, Option<(Stop, Said)>>) -> ApiResult<Response> {
-    let (prices, today) = (api.prices.clone(), api.today.clone());
-    answer(api, headers, move |s| {
-        let now = tradoor_store::now_ms();
-        s.change(|all| {
-            for (key, stop) in list {
-                match stop {
-                    Some((stop, said)) => {
-                        let stop = put_down(stop, &said, all.get(&key), prices.as_ref(), &today, now);
-                        all.insert(key, stop);
-                    }
-                    None => drop(all.remove(&key)),
-                }
+async fn put_all(api: StopsApi, headers: HeaderMap, list: BTreeMap<String, Option<(Stop, Said)>>, only_new: bool) -> ApiResult<Response> {
+    let also = list.iter().filter_map(|(k, s)| s.as_ref().map(|(s, _)| (k.clone(), s.symbol.clone(), s.isin.clone()))).collect();
+    answer(api, headers, also, move |all, w| {
+        let mut set = Vec::new();
+        for (key, stop) in list {
+            // Set in another tab since the list was made: his own stands.
+            if only_new && all.contains_key(&key) {
+                continue;
             }
-        })
-        .map(|(all, ())| all)
+            match stop {
+                Some((mut stop, said)) => {
+                    if stop.trail.is_some() {
+                        trail::begin(&key, &mut stop, w)?;
+                    } else {
+                        stop = put_down(stop, &said, all.get(&key), w.prices, w.today, w.now);
+                    }
+                    stop.made = w.now;
+                    set.push(key.clone());
+                    all.insert(key, stop);
+                }
+                None => drop(all.remove(&key)),
+            }
+        }
+        Ok(json!({ "set": set }))
     })
     .await
 }
@@ -370,30 +366,41 @@ async fn listed(api: &StopsApi, headers: &HeaderMap, body: &[u8], name: &str) ->
 
 async fn several(State(api): State<StopsApi>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Response> {
     let list = listed(&api, &headers, &body, "stops").await?;
+    let only_new = serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["onlyNew"] == true);
     let list = list.into_iter().map(|(k, v)| Ok((k, if v.is_null() { None } else { Some(asked(v)?) }))).collect::<ApiResult<_>>()?;
-    put_all(api, headers, list).await
+    put_all(api, headers, list, only_new).await
 }
 
-async fn held(State(api): State<StopsApi>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Response> {
-    let list = listed(&api, &headers, &body, "held").await?;
-    let list = list.into_iter().map(|(k, v)| Ok((k, serde_json::from_value::<Option<Held>>(v).map_err(|_| ApiError::bad_request("that is no holding"))?))).collect::<ApiResult<BTreeMap<_, _>>>()?;
-    let (prices, today) = (api.prices.clone(), api.today.clone());
-    answer(api, headers, move |s| {
-        let now = tradoor_store::now_ms();
-        s.change(|all| {
-            for (key, h) in &list {
-                if let Some(stop) = all.get_mut(key).filter(|s| s.trail.is_some()) {
-                    *stop = followed(stop, h.as_ref(), prices.as_ref(), &today, now);
-                }
-            }
-        })
-        .map(|(all, ())| all)
+async fn undo(State(api): State<StopsApi>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Response> {
+    let list = listed(&api, &headers, &body, "made").await?;
+    answer(api, headers, Vec::new(), move |all, _| {
+        let undone: Vec<String> = list.iter().filter(|(k, v)| v.as_i64().is_some_and(|m| m != 0 && all.get(*k).is_some_and(|s| s.made == m))).map(|(k, _)| k.clone()).collect();
+        all.retain(|k, _| !undone.contains(k));
+        Ok(json!({ "undone": undone }))
     })
     .await
 }
 
+async fn checked(State(api): State<StopsApi>, Part(key): Part<String>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<Response> {
+    let (caller, account) = (api.auth)(headers.clone()).await;
+    owner_only(caller, account.as_deref(), "keep a stop here")?;
+    let real = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["real"].as_bool()).ok_or_else(|| ApiError::bad_request("a real fall, or an adjustment?"))?;
+    answer(api, headers, Vec::new(), move |all, w| {
+        let s = all.get_mut(&key).filter(|s| s.trail.is_some()).ok_or("there is no trailing stop on it")?;
+        trail::settle(&key, s, real, w);
+        s.made = w.now;
+        Ok(json!({}))
+    })
+    .await
+}
+
+/// A page of before 26 December 2026 says what it finds held; the server reads that itself now (`holding`).
+async fn held(State(api): State<StopsApi>, headers: HeaderMap) -> ApiResult<Response> {
+    answer(api, headers, Vec::new(), |_, _| Ok(json!({}))).await
+}
+
 async fn forget(State(api): State<StopsApi>, Part(key): Part<String>, headers: HeaderMap) -> ApiResult<Response> {
-    put_all(api, headers, BTreeMap::from([(key, None)])).await
+    put_all(api, headers, BTreeMap::from([(key, None)]), false).await
 }
 
 #[cfg(test)]

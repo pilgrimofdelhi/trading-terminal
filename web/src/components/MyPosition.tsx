@@ -12,8 +12,9 @@ import { useFeed } from '../lib/live-market';
 import { healthFeed } from '../lib/market-feeds';
 import { stockExchange } from '../lib/markets';
 import { dayWords, gainOf, ifAdded, MINE, mineOn, pc, rs, shareCount, stopFacts } from '../lib/my-position';
-import { clearStop, mineOf, planStop, planTrails, trailOf, trailWith } from '../lib/my-position-live';
-import { stopsKept } from '../lib/my-stops';
+import { clearStop, mineOf, planStop, planTrail, trailOf, trailWith } from '../lib/my-position-live';
+import { type PlannedStop, settleStop, stopKey, stopsKept } from '../lib/my-stops';
+import { isins } from '../lib/tradebook-store';
 import { toast } from '../lib/toasts';
 import { percentOk, TRAIL_FIRST, TRAIL_UNDER } from '../lib/trail';
 import './my-position.css';
@@ -44,7 +45,7 @@ export default function MyPosition(props: MyPositionProps) {
   const about = () => {
     const p = mine().position!;
     const g = props.last === null ? null : gainOf(p, props.last);
-    return [parts(), ...(g ? [`Open ${hide() ? pc(g.pct) : `${rs(g.rs)} (${pc(g.pct)})`}, before charges`] : []), ...(p.since ? [`First bought ${dayWords(p.since)}`] : []), ...(mine().why ? [`Your tradebook’s shares are left out: ${mine().why}`] : []), ...mine().notes].join('\n');
+    return [parts(), ...(g ? [`Open ${hide() ? pc(g.pct) : `${rs(g.rs)} (${pc(g.pct)})`}, before charges`] : []), ...(p.since ? [`First bought ${dayWords(p.since)}`] : []), ...(mine().why ? [`Your tradebook’s shares are left out: ${mine().why}`] : []), ...mine().notes, ...standing(mine().stop ?? mine().asleep)].join('\n');
   };
   const flip = (what: 'stop' | 'add') => setOpen((o) => (o === what ? null : what));
   return (
@@ -54,6 +55,9 @@ export default function MyPosition(props: MyPositionProps) {
           when={mine().position}
           fallback={
             <span class="mypos-say">
+              <Show when={mine().stop?.trail?.odd}>
+                <OddPrice market={props.market} stop={mine().stop!} />
+              </Show>
               <Show when={mine().why} fallback={tl('You no longer hold this, and a stop is still planned for it.')}>
                 {(w) => tlf('Your position is not shown: {0}.', tl(w()))}
               </Show>
@@ -75,18 +79,18 @@ export default function MyPosition(props: MyPositionProps) {
                 <Show when={days() !== null}>
                   <span class="dim">{tlf(days() === 1 ? '{0} day' : '{0} days', days())}</span>
                 </Show>
-                <Show when={mine().notes.length || mine().why}>
+                <Show when={mine().notes.length || mine().why || mine().asleep || mine().stop?.trail?.odd || mine().stop?.trail?.late}>
                   <i class="mypos-flag" role="img" aria-label={tl('There is something to know: point here')}>
                     !
                   </i>
                 </Show>
               </span>
               <button class="mypos-b" aria-expanded={open() === 'stop'} data-tip="The price you plan to sell at if it goes wrong: a line here and, if you like, an alert. Never an order" onClick={() => flip('stop')}>
-                {mine().stop ? tlf('My stop {0}', mine().stop!.now.toFixed(2)) : tl('Set a stop')}
+                {mine().stop?.trail?.odd ? tl('My stop: on hold') : mine().stop ? tlf('My stop {0}', mine().stop!.now.toFixed(2)) : mine().asleep ? tl('My stop: asleep') : tl('Set a stop')}
                 <Show when={mine().alert === 'on'}>
                   <span class="dim">{tl('alert on')}</span>
                 </Show>
-                <Show when={mine().stop?.trail}>
+                <Show when={mine().stop?.trail && !mine().stop!.trail!.odd}>
                   <span class="dim">{tl('trailing')}</span>
                 </Show>
               </button>
@@ -107,6 +111,54 @@ export default function MyPosition(props: MyPositionProps) {
         </Show>
       </div>
     </Show>
+  );
+}
+
+/** How a kept trailing stop stands, where that is not simply well, in sentences. */
+function standing(s: PlannedStop | null): string[] {
+  const t = s?.trail;
+  if (!t) return [];
+  if (t.gone) return [`Your trailing stop is asleep since ${dayWords(t.goneOn)}: the shares it was for were sold. It says nothing until you set it again.`];
+  return [
+    ...(t.odd ? [`Your trailing stop is on hold: price adjusted or unusual on ${dayWords(t.odd.day)} (${t.odd.words}).`] : []),
+    ...(t.late ? [`Your trailing stop is not being checked: ${t.late}.`] : []),
+  ];
+}
+
+/** A price adjusted or unusual: what it was is his to say, and until then the stop is on hold. */
+function OddPrice(props: { market: string; stop: PlannedStop; onDone?(): void }) {
+  const [busy, setBusy] = createSignal(false);
+  const odd = () => props.stop.trail!.odd!;
+  const say = async (real: boolean) => {
+    setBusy(true);
+    const wrong = await settleStop(stopKey(props.market, isins()), real);
+    setBusy(false);
+    if (wrong) toast({ tone: 'warn', title: 'Stop not kept', body: wrong }, 8_000);
+    else props.onDone?.();
+  };
+  return (
+    <div class="mypos-warn mypos-odd" role="alert">
+      <p>
+        <b>{tl('Price adjusted or unusual: check this stop.')}</b> {tlf('On {0}: {1}. It is on hold, and no word of a close under it comes, until you keep it again.', dayWords(odd().day), odd().words)}
+      </p>
+      <div class="mypos-picks">
+        <Show
+          when={odd().asks}
+          fallback={
+            <button class="mypos-b" disabled={busy()} data-tip="Your average is taken down as the chart’s earlier prices were" onClick={() => void say(false)}>
+              {tl('Keep it, adjusted as the chart is')}
+            </button>
+          }
+        >
+          <button class="mypos-b" disabled={busy()} data-tip="Your average and the earlier closes are taken down by as much as the price was" onClick={() => void say(false)}>
+            {tl('It was a split, demerger or dividend')}
+          </button>
+          <button class="mypos-b" disabled={busy()} data-tip="Nothing is adjusted: the stop stays where it was" onClick={() => void say(true)}>
+            {tl('It was a real fall')}
+          </button>
+        </Show>
+      </div>
+    </div>
   );
 }
 
@@ -141,7 +193,7 @@ const num = (s: string) => (s.trim() === '' ? Number.NaN : Number(s.replace(/,/g
 
 /** My stop: a price that stays, or one that trails; one clear choice between them. */
 function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
-  const [trails, setTrails] = createSignal(mineOf(props.market).stop?.trail !== undefined);
+  const [trails, setTrails] = createSignal((mineOf(props.market).stop ?? mineOf(props.market).asleep)?.trail !== undefined);
   return (
     <Pop label={tl('My stop')} onClose={props.onClose}>
       <div class="mypos-kind" role="radiogroup" aria-label={tl('Kind of stop')}>
@@ -164,10 +216,10 @@ function StopBox(props: MyPositionProps & { hide: boolean; onClose(): void }) {
 function TrailingStop(props: MyPositionProps & { hide: boolean; onClose(): void }) {
   const mine = () => mineOf(props.market);
   const p = () => mine().position!;
-  const kept = mine().stop?.trail;
+  const kept = (mine().stop ?? mine().asleep)?.trail;
   const [first, setFirst] = createSignal(String(kept?.first ?? TRAIL_FIRST));
   const [under, setUnder] = createSignal(String(kept?.trail ?? TRAIL_UNDER));
-  const [since, setSince] = createSignal(kept?.since ?? '');
+  const [since, setSince] = createSignal(kept?.gone ? '' : (kept?.since ?? ''));
   const [busy, setBusy] = createSignal(false);
   const ok = () => percentOk(num(first())) && percentOk(num(under()));
   const [got] = createResource(
@@ -183,13 +235,25 @@ function TrailingStop(props: MyPositionProps & { hide: boolean; onClose(): void 
     const v = seen();
     if (!v) return;
     setBusy(true);
-    const wrong = await planTrails([{ market: props.market, rule: v.rule, level: v.walk.level }]);
+    const wrong = await planTrail({ market: props.market, rule: v.rule, level: v.walk.level });
     setBusy(false);
     if (wrong) toast({ tone: 'warn', title: 'Stop not saved', body: wrong }, 8_000);
     else props.onClose();
   };
+  const now = () => mine().stop?.trail;
   return (
     <>
+      <Show when={now()?.odd}>
+        <OddPrice market={props.market} stop={mine().stop!} onDone={props.onClose} />
+      </Show>
+      <Show when={mine().asleep}>
+        {(s) => <p class="mypos-warn" role="alert">{tlf('Asleep since {0}: the shares it was for were sold, and it says nothing. Keep it to set it on what you hold now.', dayWords(s().trail!.goneOn))}</p>}
+      </Show>
+      <Show when={now() && !now()!.odd}>
+        <p class={now()!.late ? 'mypos-warn' : 'mypos-note'} role={now()!.late ? 'alert' : undefined}>
+          {now()!.checked ? tlf('Checked up to {0}.', dayWords(now()!.checked)) : tl('Not checked yet.')} {now()!.late ? tlf('Not since: {0}.', now()!.late) : ''} {now()!.note ? `${now()!.note[0]!.toUpperCase()}${now()!.note.slice(1)}.` : ''} {now()!.waits ? tl('A message about it is waiting: nothing has taken it yet, and it is tried again.') : ''}
+        </p>
+      </Show>
       <div class="mypos-row">
         <label>
           {tl('First, % under my average')}
@@ -219,6 +283,9 @@ function TrailingStop(props: MyPositionProps & { hide: boolean; onClose(): void 
                   {facts()!.locks ? tlf('Locks in {0} there ({1}).', rs(facts()!.rs), pc(facts()!.fromAvg)) : tlf('{0} against what you paid ({1}).', rs(facts()!.rs), pc(facts()!.fromAvg))}
                 </Show>
               </p>
+              <Show when={v().odd && !now()?.odd && v().odd}>
+                {(o) => <p class="mypos-warn">{tlf('On {0} it closed {1}% lower in a day. If that was a split, a demerger or a dividend, the average and the highest close here may be of before it: look at them.', dayWords(o().day), Math.round((1 - o().factor) * 100))}</p>}
+              </Show>
               <Show when={v().walk.sold}>
                 {(s) => (
                   <p class="mypos-warn" role="alert">

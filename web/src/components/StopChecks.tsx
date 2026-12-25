@@ -9,11 +9,11 @@ import { tl, tlf } from '../lib/i18n';
 import type { Position } from '../lib/holdings';
 import { symbolOf } from '../lib/markets';
 import { dayWords, pc } from '../lib/my-position';
-import { mineOf, planTrails, trailOf, unplan, watchPosition } from '../lib/my-position-live';
-import { stopKey, stopsKept } from '../lib/my-stops';
+import { mineOf, planTrails, trailOf, watchPosition } from '../lib/my-position-live';
+import { loadStops, stopKey, stopsKept, undoStops } from '../lib/my-stops';
 import { readPref, writePref } from '../lib/prefs';
-import { type CheckId, checksOf, RISK_USUAL } from '../lib/stop-checks';
-import { isins } from '../lib/tradebook-store';
+import { type CheckId, checksOf, RISK_USUAL, type Trouble } from '../lib/stop-checks';
+import { isins, tradebookFacts } from '../lib/tradebook-store';
 import { toast } from '../lib/toasts';
 import { percentOk, TRAIL_FIRST, TRAIL_UNDER, type TrailRule, type TrailWalk } from '../lib/trail';
 import './stop-checks.css';
@@ -28,10 +28,15 @@ interface Planned {
   known: boolean;
 }
 
+/** What keeps a trailing stop from working, if anything. */
+export const troubleOf = (t: { gone: boolean; odd: unknown; late: string } | undefined): Trouble | null => (!t ? null : t.gone ? 'asleep' : t.odd ? 'hold' : t.late ? 'late' : null);
+
 export default function StopChecks(props: {
   rows: Position[];
   /** Cash in the Dhan account, where it is among what is shown; null where it is not. */
   cash: number | null;
+  /** Some of the shares are bought with the broker's money (MTF). */
+  mtf: boolean;
   /** Chosen: which stocks the table keeps; null, all. */
   onPick(markets: ReadonlySet<string> | null): void;
 }) {
@@ -39,7 +44,15 @@ export default function StopChecks(props: {
   const [percent, setPercent] = createSignal(Number(readPref(PREF)) > 0 ? Number(readPref(PREF)) : RISK_USUAL);
   const worth = () => props.rows.reduce((a, r) => a + r.value, 0);
   const account = () => worth() + (props.cash ?? 0);
-  const checks = createMemo(() => checksOf(props.rows, (m) => stopsKept().stops[stopKey(m, isins())]?.close?.under ?? null, account(), percent()));
+  /** Until they are read, nobody knows which stocks have none. */
+  const ready = () => stopsKept().where === 'server' || stopsKept().where === 'browser';
+  const stopOf = (m: string) => stopsKept().stops[stopKey(m, isins())];
+  const checks = createMemo(() => checksOf(props.rows, (m) => stopOf(m)?.close?.under ?? null, account(), percent(), (m) => troubleOf(stopOf(m)?.trail)));
+  /** The trailing stops here that are at work: the earliest day any was checked up to, and what keeps one from it. */
+  const checked = createMemo(() => props.rows.flatMap((r) => { const t = stopOf(r.market)?.trail; return t && !t.gone ? [{ market: r.market, day: t.checked, late: t.late }] : []; }));
+  const upTo = () => checked().map((c) => c.day).filter(Boolean).sort()[0];
+  const late = () => checked().filter((c) => c.late);
+  const mtf = () => (props.mtf ? '. Shares bought with MTF are counted whole, though part of that is the broker’s money: the account is smaller than this, and the share of it at risk larger' : '');
   const [on, setOn] = createSignal<CheckId | null>(null);
   createEffect(() => {
     const id = on();
@@ -59,7 +72,9 @@ export default function StopChecks(props: {
   const [first, setFirst] = createSignal(String(TRAIL_FIRST));
   const [under, setUnder] = createSignal(String(TRAIL_UNDER));
   const [busy, setBusy] = createSignal(false);
-  const [done, setDone] = createSignal<string[]>([]);
+  const [done, setDone] = createSignal<Record<string, number>>({});
+  const count = () => Object.keys(done()).length;
+  const [missed, setMissed] = createSignal(0);
   const fine = () => percentOk(Number(first())) && percentOk(Number(under()));
   let turn = 0;
   /** Each one's level by its own closes, six stocks at a time. */
@@ -90,7 +105,7 @@ export default function StopChecks(props: {
   };
   const begin = () => {
     setOff(new Set<string>());
-    setDone([]);
+    setDone({});
     setList([]);
     void work();
   };
@@ -99,27 +114,41 @@ export default function StopChecks(props: {
   const keep = async () => {
     const put = chosen();
     setBusy(true);
-    const wrong = await planTrails(put.map((p) => ({ market: p.market, rule: p.rule, level: p.walk.level })));
+    const got = await planTrails(put.map((p) => ({ market: p.market, rule: p.rule, level: p.walk.level })));
     setBusy(false);
-    if (wrong) return toast({ tone: 'warn', title: 'Stops not saved', body: wrong }, 8_000);
-    setDone(put.map((p) => p.market));
+    if ('wrong' in got) return toast({ tone: 'warn', title: 'Stops not saved', body: got.wrong }, 8_000);
+    setDone(got.made);
+    setMissed(put.length - Object.keys(got.made).length);
     setList(null);
   };
   const undo = async () => {
     setBusy(true);
-    const wrong = await unplan(done());
+    const wrong = await undoStops(done());
     setBusy(false);
     if (wrong) return toast({ tone: 'warn', title: 'Not undone', body: wrong }, 8_000);
-    setDone([]);
+    setDone({});
   };
 
   return (
     <section class="st" aria-label={tl('Stops')}>
-      <div class="st-bar">
+      <Show when={!ready()}>
+        <p class="st-bar" role="status">
+          {stopsKept().where === 'loading' ? tl('Reading your stops…') : tl('Your stops could not be read from the server, so nothing here can say which stocks have none.')}{' '}
+          <Show when={stopsKept().where === 'unknown'}>
+            <button class="st-link" onClick={() => void loadStops()}>
+              {tl('Try again')}
+            </button>
+          </Show>
+        </p>
+      </Show>
+      <div class="st-bar" hidden={!ready()}>
         <Check id="none" label={tl('with no stop set')} tip="Stocks you have planned no stop for. The table shows the rule’s for them" />
         <Check id="under" label={tl('closed under its stop')} tip="Stocks whose last close is at or under the stop you set" />
-        <Check id="risk" label={tlf('over {0}% at risk', percent())} tip={`Stocks where falling from today’s price to the stop you set would lose more than ${percent()}% of the account. The account is taken as ₹${inr.format(account())}: what these holdings are worth${props.cash === null ? '' : ', and the cash Dhan says is available'}`} />
-        <label class="st-n" data-tip={`The most of the account one stock may lose to its stop. The account: ₹${inr.format(account())}, what these holdings are worth${props.cash === null ? '' : ' and the cash in Dhan'}`}>
+        <Check id="risk" label={tlf('over {0}% at risk', percent())} tip={`Stocks where falling from today’s price to the stop you set would lose more than ${percent()}% of the account. The account is taken as ₹${inr.format(account())}: what these holdings are worth${props.cash === null ? '' : ', and the cash Dhan says is available'}${mtf()}`} />
+        <Show when={checks().look.length}>
+          <Check id="look" label={tl('to look at')} tip="Trailing stops that are not working: asleep, as the shares they were for were sold; on hold, as the price was adjusted or is unusual; or not checked, as the closes have not come. Each says which in its own box on the chart" />
+        </Show>
+        <label class="st-n" data-tip={`The most of the account one stock may lose to its stop. The account: ₹${inr.format(account())}, what these holdings are worth${props.cash === null ? '' : ' and the cash in Dhan'}${mtf()}`}>
           <input class="box num" type="number" min="0.1" max="100" step="0.5" aria-label={tl('Percent of the account at risk')} value={percent()} onChange={(e) => { const v = Number(e.currentTarget.value); if (v > 0 && v <= 100) { setPercent(v); writePref(PREF, String(v)); } else e.currentTarget.value = String(percent()); }} />
           <span>{tlf('% of ₹{0}', inr.format(account()))}</span>
         </label>
@@ -129,15 +158,22 @@ export default function StopChecks(props: {
           </button>
         </Show>
         <span class="spacer" />
-        <Show when={checks().none.length && !list()}>
+        <Show when={ready() && checks().none.length && !list()}>
           <button class="btn st-all" data-tip="Nothing is saved until you have seen each one’s level" onClick={begin}>
             {tl('Set the trailing stop on all without one…')}
           </button>
         </Show>
       </div>
-      <Show when={done().length}>
+      <Show when={ready() && checked().length}>
+        <p class="st-done" classList={{ 'st-late': late().length > 0 }} role={late().length ? 'alert' : undefined}>
+          {upTo() ? tlf('Trailing stops checked up to {0}.', dayWords(upTo()!)) : tl('Trailing stops not checked yet.')}{' '}
+          <For each={late()}>{(x) => <span>{tlf('{0}: {1}.', symbolOf(x.market), x.late)} </span>}</For>
+        </p>
+      </Show>
+      <Show when={count()}>
         <p class="st-done" role="status">
-          {tlf(done().length === 1 ? 'Trailing stop set on {0} stock.' : 'Trailing stops set on {0} stocks.', done().length)}{' '}
+          {tlf(count() === 1 ? 'Trailing stop set on {0} stock.' : 'Trailing stops set on {0} stocks.', count())}{' '}
+          {missed() ? `${tlf('{0} had one by now, and kept it.', missed())} ` : ''}
           <button class="st-link" disabled={busy()} onClick={() => void undo()}>
             {tl('Undo')}
           </button>
@@ -150,6 +186,9 @@ export default function StopChecks(props: {
               {tl('First')} <input class="box num" inputmode="decimal" aria-label={tl('First, % under my average')} value={first()} onChange={(e) => (setFirst(e.currentTarget.value), void work())} /> {tl('% under your average, then')}{' '}
               <input class="box num" inputmode="decimal" aria-label={tl('Then, % under highest close')} value={under()} onChange={(e) => (setUnder(e.currentTarget.value), void work())} /> {tl('% under the highest close since you bought. Decided on the close, never an order.')}
             </p>
+            <Show when={tradebookFacts().last}>
+              <p class="dim">{tlf('Your averages are by the tradebook up to {0}: what you bought or sold after it is not in them.', dayWords(tradebookFacts().last))}</p>
+            </Show>
             <Show when={fine()} fallback={<p class="st-warn" role="alert">{tl('Each from 1 to 90 percent.')}</p>}>
               <div class="st-row st-head" aria-hidden="true">
                 <span />

@@ -196,14 +196,34 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         let n = notify.clone();
         Box::pin(async move { match n { Some(n) => n.linked(&owner).await.unwrap_or(false), None => false } })
     });
-    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), today: today.clone(), auth: auth.clone(), linked });
+    // What he holds, for his trailing stops: his tradebook, Dhan's last answer, and the exchange's days.
+    let (book, account, clock) = (state.tradebook.clone(), state.account.clone(), state.brokers.clone());
+    let sources = crate::tradebook::holding::Sources {
+        book: Arc::new(move || match book.all()? {
+            // Set aside as unreadable: nothing in it says what he does not hold.
+            (b, Some(why)) if b.trades.is_empty() => Err(why),
+            (b, _) => Ok(b),
+        }),
+        dhan: Arc::new(move || {
+            let (rows, at) = account.as_ref()?.holdings()?;
+            Some(crate::tradebook::holding::Dhan { day: tradoor_brokers::IstDate::of_ms(at).0, rows: rows.into_iter().map(|h| (h.market, h.isin.unwrap_or_default(), h.qty as f64, h.avg_price)).collect() })
+        }),
+        trading: Arc::new(move |day| clock.clock.is_trading_day(tradoor_brokers::IstDate(day))),
+    };
+    let stops = crate::tradebook::stops::router(crate::tradebook::stops::StopsApi { stops: state.stops.clone(), prices: prices.clone(), today: today.clone(), auth: auth.clone(), linked, sources: sources.clone() });
     // Each day's closes, held against the trailing stops: told the ways an alert is, never an order.
     let asks = state.clone();
-    let owner: Arc<dyn Fn() -> tradoor_brokers::BoxFuture<'static, Option<String>> + Send + Sync> = Arc::new(move || {
+    let sender: crate::tradebook::trail::Sender = Arc::new(move |text| {
         let s = asks.clone();
-        Box::pin(async move { if s.local.is_some() { crate::local::owner_id(&s.pool).await.ok() } else { s.brokers.owner() } })
+        Box::pin(async move {
+            let owner = if s.local.is_some() { crate::local::owner_id(&s.pool).await.ok() } else { s.brokers.owner() };
+            match (&s.notify, owner) {
+                (Some(n), Some(owner)) => n.deliver(&owner, &text).await,
+                _ => false,
+            }
+        })
     });
-    tokio::spawn(crate::tradebook::trail::watch(state.stops.clone(), prices.clone(), today, crate::tradebook::trail::Teller { notify: state.notify.clone(), owner }));
+    tokio::spawn(crate::tradebook::trail::watch(state.stops.clone(), prices.clone(), today, sources, sender));
     let tradebook_context = crate::tradebook::context::router(crate::tradebook::context::ContextApi { book: state.tradebook.clone(), prices: prices.clone(), auth: auth.clone(), kept: Default::default() });
     let tradebook_exits = crate::tradebook::exits::router(crate::tradebook::exits::ExitsApi { book: state.tradebook.clone(), prices, auth: auth.clone(), kept: Default::default(), weekly: Default::default(), trends: Default::default() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });

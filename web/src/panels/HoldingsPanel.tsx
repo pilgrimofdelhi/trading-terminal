@@ -18,7 +18,7 @@ import { analyse, flowsOf, isLong, salesOf, xirr, type Book, type Closed, type O
 import { contextAsked, forgetTradebook, importTradebooks, isins, loadContext, loadIsins, loadTradebook, tradebookContext, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
 import { MarketLogo } from '../lib/exchanges';
 import { Icon } from '../lib/icons';
-import { loadStops, plannedStop, stopKey } from '../lib/my-stops';
+import { asleepStop, loadStops, plannedStop, stopKey } from '../lib/my-stops';
 import { TradebookUpTo } from '../components/TradebookUpTo';
 import { loadHoldings, mergeHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Merged, type Position, type StopRule } from '../lib/holdings';
 import { symbolOf } from '../lib/markets';
@@ -144,6 +144,12 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   const [picked, setPicked] = createSignal<ReadonlySet<string> | null>(null);
   const shown = () => (picked() ? rows().filter((r) => picked()!.has(r.market)) : rows());
   const ownStop = (r: Position) => (r.planned ? plannedStop(stopKey(r.market, isins())) : null);
+  /** Which stop a row shows: his own, how that stands, or none of his. */
+  const stopWord = (r: Position) => {
+    const t = ownStop(r)?.trail;
+    if (asleepStop(stopKey(r.market, isins()))) return tl('asleep');
+    return t?.odd ? tl('on hold') : t?.late ? tl('late') : t ? tl('trail') : r.planned ? tl('mine') : '';
+  };
   const sum = createMemo(() => summarise(rows()));
   /** The holdings' worth by sector, in percent, largest first; unknown last. */
   const bySector = createMemo(() => {
@@ -379,7 +385,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </div>
         </Show>
         <Suspense>
-          <StopChecks rows={rows()} cash={source() === 'csv' ? null : (dhan()?.funds?.available ?? null)} onPick={setPicked} />
+          <StopChecks rows={rows()} cash={source() === 'csv' ? null : (dhan()?.funds?.available ?? null)} mtf={source() !== 'csv' && (dhan()?.holdings ?? []).some((h) => h.mtfQty > 0)} onPick={setPicked} />
         </Suspense>
         <div class="sc-list">
           <div class="hd-head">
@@ -433,10 +439,10 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                     return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? DATE(h.next) : '–';
                   })()}
                 </span>
-                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop!, 'hd-own': r().planned }} data-tip={ownStop(r())?.trail ? `Your trailing stop for the next close: ${ownStop(r())!.trail!.first}% under your average first, then ${ownStop(r())!.trail!.trail}% under the highest close` : r().planned ? 'The stop you planned on this stock’s chart, in place of the rule' : undefined}>
+                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop!, 'hd-own': stopWord(r()) !== '' }} data-tip={asleepStop(stopKey(r().market, isins())) ? 'Your trailing stop is asleep: the shares it was for were sold. This is the rule’s until you set it again' : ownStop(r())?.trail?.odd ? `On hold: price adjusted or unusual (${ownStop(r())!.trail!.odd!.words}). Check it in its box on the chart` : ownStop(r())?.trail?.late ? `Not checked: ${ownStop(r())!.trail!.late}` : ownStop(r())?.trail ? `Your trailing stop for the next close: ${ownStop(r())!.trail!.first}% under your average first, then ${ownStop(r())!.trail!.trail}% under the highest close` : r().planned ? 'The stop you planned on this stock’s chart, in place of the rule' : undefined}>
                   {fixed(r().stop, 2)}
-                  <Show when={r().planned}>
-                    <i>{ownStop(r())?.trail ? tl('trail') : tl('mine')}</i>
+                  <Show when={stopWord(r())}>
+                    <i>{stopWord(r())}</i>
                   </Show>
                 </span>
                 <span class="num r" classList={{ bear: r().stop !== null && !!r().health && r().health!.close <= r().stop! }}>{r().stop !== null && r().health ? signed((r().stop! / r().health!.close - 1) * 100) : '–'}</span>

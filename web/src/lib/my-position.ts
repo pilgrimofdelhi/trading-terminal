@@ -127,7 +127,8 @@ export function averageLabel(p: MyPosition, last: number | null, hide: boolean):
   return ['Avg', ...(hide ? [] : [`₹${inr.format(p.cost)}`]), ...(g ? [pc(g.pct)] : [])].join(' · ');
 }
 
-export function stopLabel(p: MyPosition, stop: number, last: number | null, hide: boolean, trails = false): string {
+export function stopLabel(p: MyPosition, stop: number, last: number | null, hide: boolean, trails?: 'trail' | 'hold'): string {
+  if (trails === 'hold') return 'Trail · on hold: check it';
   const f = stopFacts(p, stop, last);
   return [trails ? 'Trail' : 'Stop', ...(hide ? [] : [rs(f.rs)]), pc(f.fromAvg), ...(f.hit ? ['price is under it'] : [])].join(' · ');
 }
@@ -159,7 +160,7 @@ const line = (price: number, label: string | null, color: string, dash: 'solid' 
  * picked and dragged to set a first stop; the stop, dragged to move it;
  * the buys behind them. Their colours are none of a paper order's or position's (trade/paper-lines).
  */
-export function mineShapes(p: MyPosition | null, stop: number | null, last: number | null, look: Look, inks: Inks, trails = false): Shape[] {
+export function mineShapes(p: MyPosition | null, stop: number | null, last: number | null, look: Look, inks: Inks, trails?: 'trail' | 'hold'): Shape[] {
   if (!p || !mineOn(look, MINE.on)) return [];
   const hide = mineOn(look, MINE.hide);
   const out: Shape[] = [];

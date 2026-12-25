@@ -5234,7 +5234,7 @@ const MP_SESSION = { 'tradoor:session': 'a'.repeat(64) };
 /** A server that holds stops and alerts, and a Dhan account with one stock, as bins/server does. */
 function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
   const trade = tradeServer({ trades, fills: [], status });
-  const state = { stops: {}, puts: [], tells: true, close: null, alerts: [], next: 700, orders: 0, scale: 1, dhan, trade: trade.state };
+  const state = { stops: {}, puts: [], made: 100, down: false, stand: {}, tells: true, close: null, alerts: [], next: 700, orders: 0, scale: 1, dhan, trade: trade.state };
   const json = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
   return {
     state,
@@ -5254,15 +5254,24 @@ function mineServer({ trades = MP_TRADES, dhan = 20, status = 200 } = {}) {
         if (status !== 200) return json(route, { error: 'sign in' }, status);
         const [how, key] = [route.request().method(), decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')];
         const body = how === 'PUT' ? route.request().postDataJSON() : null;
-        const put = (k, v) => (state.stops[k] = { ...v, on: '2026-12-15', put: state.scale });
-        if (how !== 'GET') state.puts.push([how, key, body]);
-        if (key === 'held') {
-          for (const [k, h] of Object.entries(body.held)) if (state.stops[k]?.trail) Object.assign(state.stops[k].trail, h ? { avg: h.avg } : { gone: true });
-        } else if (how === 'PUT' && !key) {
-          for (const [k, v] of Object.entries(body.stops)) if (v) put(k, v); else delete state.stops[k];
-        } else if (how === 'PUT') put(key, body);
+        const [one, sub] = [key, new URL(route.request().url()).pathname.split('/')[4]];
+        const put = (k, v) => (state.stops[k] = { ...v, on: '2026-12-15', put: state.scale, made: (state.made += 1) });
+        if (how !== 'GET') state.puts.push([how, sub ? `${one}/${sub}` : one, body ?? route.request().postDataJSON()]);
+        if (state.down) return json(route, { error: 'the disk is full' }, 500);
+        const set = [];
+        if (how === 'PUT' && !key) {
+          for (const [k, v] of Object.entries(body.stops)) {
+            if (body.onlyNew && state.stops[k]) continue;
+            if (v) (put(k, v), set.push(k));
+            else delete state.stops[k];
+          }
+        } else if (how === 'PUT' && key !== 'held') put(key, body);
+        else if (how === 'POST' && key === 'undo') {
+          for (const [k, m] of Object.entries(route.request().postDataJSON().made)) if (state.stops[k]?.made === m) delete state.stops[k];
+        } else if (how === 'POST' && sub === 'checked') state.stand = {};
         if (how === 'DELETE') delete state.stops[key];
-        return json(route, { tells: state.tells, stops: Object.fromEntries(Object.entries(state.stops).map(([k, v]) => [k, { ...v, now: +((v.price * state.scale) / v.put).toFixed(2), moved: false, close: state.close, ...(v.trail && { trail: { gone: false, high: { day: '2026-10-16', price: 1500 }, sold: null, ...v.trail } }) }])) });
+        const trail = { gone: false, goneOn: '', checked: '2026-12-14', odd: null, late: null, note: null, waits: false, high: { day: '2026-10-16', price: 1500 }, sold: null };
+        return json(route, { tells: state.tells, set, stops: Object.fromEntries(Object.entries(state.stops).map(([k, v]) => [k, { ...v, now: +((v.price * state.scale) / v.put).toFixed(2), moved: false, close: state.close, ...(v.trail && { trail: { ...trail, ...v.trail, ...state.stand } }) }])) });
       });
       await c.route(/\/api\/alerts(\/\d+)?(\?|$)/, (route) => {
         const how = route.request().method();
@@ -5648,7 +5657,7 @@ async function trailingStop(browser) {
   const said = await text(box);
   check('trailing stop: 20% under the highest close, worked out before it is kept', /₹1448\.00 for the next close: 20% under the highest close, ₹1810\.00 on 20 Nov 26/.test(said) && /Locks in \+₹600 there \(\+0\.4%\)/.test(said), said);
   check('trailing stop: 15 and 20 the usual, and what buying more does', (await box.locator('input').nth(0).inputValue()) === '15' && (await box.locator('input').nth(1).inputValue()) === '20' && /If you buy more, or sell a part, the first stop follows your new average/.test(said) && /not an order/.test(said), said);
-  check('trailing stop: not under water, not said so', !/under water/.test(said));
+  check('trailing stop: not under water, not said so', !/would have sold/.test(said));
   await shot('box');
   await box.locator('input').nth(1).fill('35');
   await page.waitForTimeout(400);
@@ -5705,22 +5714,54 @@ async function trailingStop(browser) {
   await box.locator('button', { hasText: /^Keep$/ }).click();
   await page.waitForTimeout(700);
 
-  // More bought, by the tradebook: the average is followed, once.
+  // More bought, by the tradebook: the server works out his average itself, and no page says a word of it.
   state.trade.trades = [...MP_TRADES, ['MACPOWER', TM_ISIN, '2026-12-01', '2026-12-01T10:05:00', 'NSE', true, 100, 1700, '4', 'O4']];
   state.puts.length = 0;
   await page.reload({ waitUntil: 'load' });
   await strip.waitFor({ timeout: 10_000 });
   await page.waitForTimeout(2500);
-  // 144,200 and 170,000 over 200.
-  const followed = state.puts.filter(([, k]) => k === 'held');
-  check('trailing stop: a new average is told to the server, once', followed.length === 1 && followed[0][2].held.INE000M01.avg === 1571 && followed[0][2].held.INE000M01.since === '2026-09-22', JSON.stringify(state.puts));
-  // Sold out: it sleeps, and is offered to be cleared.
+  check('trailing stop: the page does not tell the server his average', state.puts.length === 0, JSON.stringify(state.puts));
+  // A page behind: what it shows is not what is kept, and that is said.
+  state.stand = { avg: 288.4 };
+  await openStop();
+  await box.locator('b', { hasText: 'for the next close' }).waitFor({ timeout: 6000 });
+  await box.locator('button', { hasText: /^Keep$/ }).click();
+  await page.waitForTimeout(700);
+  const sent = state.puts.find(([h]) => h === 'PUT')?.[2];
+  check('trailing stop: his average goes with the day whose shares it is of', /^2026-\d\d-\d\d$/.test(sent?.trail?.terms ?? ''), JSON.stringify(sent));
+  check('trailing stop: another average on the server is said', /Your server has your average as ₹288\.40, not the ₹1571\.00/.test(await text(page.locator('.toasts'))), await text(page.locator('.toasts')));
+
+  // Checked up to, and what keeps it from being.
+  const stand = async (x) => {
+    state.stand = x;
+    await page.reload({ waitUntil: 'load' });
+    await strip.waitFor({ timeout: 10_000 });
+    await openStop();
+  };
+  await stand({});
+  check('trailing stop: checked up to a day', /Checked up to 14 Dec 26\./.test(await text(box)), await text(box));
+  await stand({ checked: '2026-12-10', late: 'its prices of 14 Dec 2026 have not come: the last here are of 10 Dec 2026', waits: true });
+  check('trailing stop: a check that stopped is said, and why', /Checked up to 10 Dec 26\. Not since: its prices of 14 Dec 2026 have not come/.test(await text(box)) && /A message about it is waiting/.test(await text(box)), await text(box));
+  await shot('late');
+  // On hold for an odd price.
+  await stand({ odd: { day: '2026-12-09', words: 'it closed 48% lower in a day', asks: true } });
+  check('trailing stop: an odd price is asked about, the stop on hold', /Price adjusted or unusual: check this stop\. On 9 Dec 26: it closed 48% lower in a day/.test(await text(box)) && /on hold/.test(await text(strip)), await text(box));
+  await shot('odd');
+  await box.locator('button', { hasText: 'It was a split' }).click();
+  await page.waitForTimeout(700);
+  check('trailing stop: settled as an adjustment, it is at work again', JSON.stringify(state.puts.at(-1)) === '["POST","INE000M01/checked",{"real":false}]' && !/on hold/.test(await text(strip)), JSON.stringify(state.puts.at(-1)));
+  await stand({ odd: { day: '2026-12-09', words: 'a demerger', asks: false } });
+  check('trailing stop: one the exchange adjusted for is only kept again', (await box.locator('.mypos-odd button').count()) === 1 && /a demerger/.test(await text(box)));
+  // Asleep, with something else bought: shown as that.
+  await stand({ gone: true, goneOn: '2026-12-10' });
+  check('trailing stop: asleep is said, and is not no stop', /My stop: asleep/.test(await text(strip)) && /Asleep since 10 Dec 26: the shares it was for were sold/.test(await text(box)), `${await text(strip)} ${await text(box)}`);
+  await shot('asleep');
+  // Sold out: offered to be cleared.
   state.trade.trades = [...state.trade.trades, ['MACPOWER', TM_ISIN, '2026-12-10', '2026-12-10T10:05:00', 'NSE', false, 180, 1700, '5', 'O5']];
   state.dhan = 0;
-  state.puts.length = 0;
   await page.reload({ waitUntil: 'load' });
   await page.waitForTimeout(4000);
-  check('trailing stop: nothing held any more: it sleeps, and is offered to be cleared', state.puts.some(([, k, b]) => k === 'held' && b.held.INE000M01 === null) && state.stops.INE000M01.trail.gone === true && /You no longer hold this/.test(await text(strip)), `${JSON.stringify(state.puts)} ${await text(strip)}`);
+  check('trailing stop: nothing held any more, it is offered to be cleared', /You no longer hold this/.test(await text(strip)), await text(strip));
   check('trailing stop: no order was ever sent', state.orders === 0);
   check('trailing stop: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
@@ -5757,7 +5798,7 @@ async function trailingStop(browser) {
     await shot('holdings-all', p);
     await p.locator('.st-list label.st-row', { hasText: 'RELIANCE' }).locator('input').uncheck();
     await p.locator('.st-go .primary').click();
-    await p.locator('.st-done').waitFor({ timeout: 5000 });
+    await p.locator('.st-done', { hasText: 'set on' }).waitFor({ timeout: 5000 });
     check('trailing stop: one unticked is left out, one set', Object.keys(h.state.stops).join() === 'INE000M01' && h.state.stops.INE000M01.trail.avg === 1442 && (await count('none')) === 2, JSON.stringify(h.state.stops));
     check('trailing stop: its row says which stop, and how far', /1448\.00 ?trail/.test(await text(p.locator('.hd-row', { hasText: 'MACPOWER' }))) && /%/.test(await text(p.locator('.hd-row', { hasText: 'MACPOWER' }))), await text(p.locator('.hd-row', { hasText: 'MACPOWER' })));
     await check3('none').click();
@@ -5768,6 +5809,34 @@ async function trailingStop(browser) {
     await p.locator('.st-done .st-link').click();
     await p.waitForTimeout(600);
     check('trailing stop: Undo takes them off', Object.keys(h.state.stops).length === 0 && (await count('none')) === 3 && (await p.locator('.st-done').count()) === 0, JSON.stringify(h.state.stops));
+    // One of them set in another tab since the list was made: it stands. Undone, one changed since stands too.
+    await p.locator('.st-all').click();
+    await p.locator('.st-list label.st-row').nth(1).waitFor({ timeout: 10_000 });
+    await p.waitForTimeout(600);
+    h.state.stops.INE000R01 = { price: 1200, on: '2026-12-15', how: 'price', symbol: 'RELIANCE', isin: 'INE000R01010', alert: 5, put: 1, made: 3 };
+    await p.locator('.st-go .primary').click();
+    await p.locator('.st-done', { hasText: 'set on' }).waitFor({ timeout: 5000 });
+    check('trailing stop: one set meanwhile in another tab stands', h.state.stops.INE000R01.price === 1200 && !!h.state.stops.INE000M01.trail && /1 had one by now, and kept it/.test(await text(p.locator('.st-done', { hasText: 'set on' }))), await text(p.locator('.st-done', { hasText: 'set on' })));
+    h.state.stops.INE000M01 = { price: 1300, on: '2026-12-15', how: 'price', symbol: 'MACPOWER', isin: TM_ISIN, alert: 9, put: 1, made: 999 };
+    await p.locator('.st-done .st-link').click();
+    await p.waitForTimeout(600);
+    check('trailing stop: Undo leaves what was changed since', h.state.stops.INE000M01.price === 1300 && h.state.stops.INE000R01.price === 1200, JSON.stringify(h.state.stops));
+    // Not working: asleep is told from none, and what is late is said.
+    h.state.stops = { INE000M01: { price: 1448, how: 'trail', symbol: 'MACPOWER', isin: TM_ISIN, alert: null, put: 1, made: 5, trail: { first: 15, trail: 20, avg: 1442, since: '2026-09-22', gone: true, goneOn: '2026-12-10' } }, INE000R01: { price: 1448, how: 'trail', symbol: 'RELIANCE', isin: 'INE000R01010', alert: null, put: 1, made: 6, trail: { first: 15, trail: 20, avg: 1400, since: '2026-10-05', checked: '2026-12-09', late: 'its prices of 14 Dec 2026 have not come: the last here are of 9 Dec 2026' } } };
+    await p.reload({ waitUntil: 'load' });
+    await check3('look').waitFor({ timeout: 10_000 });
+    await p.waitForTimeout(1500);
+    check('trailing stop: Holdings tells what is not working, and up to when it was checked', (await count('look')) === 2 && (await count('none')) === 1 && /asleep/.test(await text(p.locator('.hd-row', { hasText: 'MACPOWER' }))) && /late/.test(await text(p.locator('.hd-row', { hasText: 'RELIANCE' }))) && /checked up to 9 Dec 26\. RELIANCE: its prices of 14 Dec 2026 have not come/.test(await text(p.locator('.st-late'))), `${await count('look')} ${await count('none')} ${await text(p.locator('.st'))}`);
+    await shot('holdings-look', p);
+    // The stops not to be read: nothing is said to have none, and nothing can be set on all.
+    h.state.down = true;
+    await p.reload({ waitUntil: 'load' });
+    await p.locator('.st p', { hasText: 'could not be read' }).waitFor({ timeout: 10_000 });
+    check('trailing stop: with the stops not read, no counts and no "all"', !(await check3('none').isVisible()) && (await p.locator('.st-all').count()) === 0);
+    h.state.down = false;
+    await p.locator('.st .st-link', { hasText: 'Try again' }).click();
+    await check3('none').waitFor({ timeout: 6000 });
+    h.state.stops = {};
     // Under its stop at the last close, and past the percent.
     h.state.close = { day: '2026-12-14', price: 1700, under: true };
     h.state.stops.INE000M01 = { price: 100, on: '2026-12-01', how: 'price', symbol: 'MACPOWER', isin: TM_ISIN, alert: null, put: 1 };

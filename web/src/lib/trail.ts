@@ -18,6 +18,8 @@ export interface TrailRule {
   avg: number;
   /** `YYYY-MM-DD`: the first buy of the shares held. */
   since: string;
+  /** The day the average is of: a split after it is in it no more than in the prices of then. */
+  terms?: string;
 }
 /** A day's close: `YYYY-MM-DD` and the price. */
 export type Close = readonly [day: string, close: number];
@@ -47,6 +49,17 @@ export function walkTrail(r: TrailRule, closes: readonly Close[]): TrailWalk {
     out.close = { day, price, under };
   }
   return out;
+}
+
+/** A close this far under the day before's is no day's trading: NSE's bands stop most stocks at 20%. */
+const FALL = 0.65;
+/** The first such day after `after`, and what is left of the price; the server knows more of why (tradebook/trail.rs `Odd`). */
+export function oddFall(closes: readonly Close[], after: string): { day: string; factor: number } | null {
+  for (let i = 1; i < closes.length; i += 1) {
+    const [[, before], [day, close]] = [closes[i - 1]!, closes[i]!];
+    if (day > after && before > 0 && close / before < FALL) return { day, factor: close / before };
+  }
+  return null;
 }
 
 /** The last day whose close is in at `now`: today's from 16:30 in India. */

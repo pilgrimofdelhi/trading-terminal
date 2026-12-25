@@ -28,3 +28,5 @@
   .st-row > :nth-child(3), .st-row > :nth-child(4) { display: none; }
   .st-list { margin: 0 4px 8px; padding: 8px; }
 }
+.st-bar[hidden] { display: none; }
+.st .st-late { margin: 0 10px 7px; padding: 0 0 0 6px; border-left: 2px solid var(--warn); }

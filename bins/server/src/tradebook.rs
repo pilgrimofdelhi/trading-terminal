@@ -61,6 +61,7 @@ use crate::brokers::owner_only;
 use crate::trade::api::Auth;
 
 pub mod context;
+pub mod holding;
 pub mod stops;
 pub mod trail;
 pub mod exits;
