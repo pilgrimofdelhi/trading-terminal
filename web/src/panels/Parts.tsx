@@ -115,7 +115,7 @@ function Parts(props: { p: PartsResult }) {
         <div class="el-row">
           <Segmented
             items={[
-              { id: 'risk' as const, label: tl('1% at risk'), tip: 'Every plan as it is: begun only if all of it fits, the later parts’ money set aside for them' },
+              { id: 'risk' as const, label: tl('1% planned at risk'), tip: 'Every plan as it is: begun only if all of it fits, the later parts’ money set aside for them' },
               { id: 'loose' as const, label: tl('Money not set aside'), tip: 'Each buy takes what cash there is: some are made smaller than planned' },
               { id: 'fall' as const, label: tl('Same worst fall'), tip: 'The plan and the two single buys, each made small enough to fall as little as the one that falls least, over all years' },
               { id: 'invested' as const, label: tl('Same money invested'), tip: 'Each made small enough to have as little invested as the one with the least' },

@@ -510,7 +510,8 @@ fn made(p: &Path, buy: usize, way: &Way, w: &Walk, market: &Calendar, model: &Ch
         filled: (put * 100.0) as f32,
         days: o.days,
         cost: o.cost,
-        rose: p.bars[buy..=w.sold.end].iter().any(|b| b.close >= w.sold.deals[0].fill.price * (1.0 + HALF / 100.0) - 1e-9),
+        // Sold at the open of its last day: that day's close was no longer held.
+        rose: p.bars[buy..w.sold.end + usize::from(w.sold.left > 0.0)].iter().any(|b| b.close >= w.sold.deals[0].fill.price * (1.0 + HALF / 100.0) - 1e-9),
         parts: w.parts as u8,
         why: o.why,
     })
@@ -741,7 +742,8 @@ impl Desk<'_> {
                     let rules = Rules { capital: self.capital, risk, full: true };
                     if of(&mine::told(self.runs(k, rules, WARMUP), self.days, WARMUP, rules, None)) > level { high = risk } else { low = risk }
                 }
-                self.account(k, (low + high) / 2.0, true)
+                // The last risk found at or under the level; if none was, the smallest tried.
+                self.account(k, if low > 0.0 { low } else { high }, true)
             })
             .into();
         Equal { by: by.into(), level, accounts }

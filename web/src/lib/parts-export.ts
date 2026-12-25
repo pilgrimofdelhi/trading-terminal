@@ -111,7 +111,7 @@ export function partsText(p: PartsResult, made: string, version: string): string
   say('The same with no money set aside: each buy takes what cash there is.');
   table('accounts_money_not_set_aside', both(p.loose), account);
   for (const e of p.equal) {
-    say(e.by === 'fall' ? `Each made small enough for the same worst fall, ${e.level.toFixed(1)}%, in the middle order over all years.` : `Each made small enough for the same part of the money invested, ${e.level.toFixed(0)}%, over all years.`);
+    say(e.by === 'fall' ? `Each made small enough for about the same worst fall, ${e.level.toFixed(1)}%, in the middle order over all years.` : `Each made small enough for the same part of the money invested, ${e.level.toFixed(0)}%, over all years.`);
     table(`equal_${e.by}`, both(e.accounts), account);
   }
   table('indices', p.indices.flatMap((i) => (['whole', 'later'] as const).flatMap((part) => (i[part] ? [{ name: INDICES[i.id], part, f: i[part]! }] : []))), [

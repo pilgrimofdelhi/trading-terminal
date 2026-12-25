@@ -49,7 +49,7 @@ Deno.test('the answers hold the figures and nothing undone', () => {
   assert(said.some((s) => s.includes('is no edge by itself')));
   // What the money allowed, of the three; the risk of the first part alone; and 5R set right.
   const [main, loose] = [P.accounts[0]!, P.loose[0]!];
-  assert(said.some((s) => s.startsWith(`Bought of the money planned for first buys: ${Math.round(main.firstBought)}% in parts, `) && s.includes(`for later parts: ${Math.round(main.laterBought!)}% in parts. `) && s.includes(`skipped because the whole position did not fit in the cash: ${Math.round(main.short)}% in parts`)));
+  assert(said.some((s) => s.startsWith(`Bought of the money planned for first buys: ${Math.round(main.firstBought)}% in parts, `) && s.includes(`for later parts: ${Math.round(main.laterBought!)}% in parts. `) && s.includes(`for want of a place or of the cash: ${Math.round(main.passed)}% in parts`) && s.includes(`a place but not the cash: ${Math.round(main.short)}% in parts`)));
   assert(said.some((s) => s.includes(`${Math.round(loose.firstBought)}% of the money planned for first parts was bought and ${Math.round(loose.laterBought!)}% of that for later ones`)));
   assert(said.some((s) => s.includes('only got the first part risks about 0.86R')) && said.some((s) => s.includes('35% on a full position with a 7% stop and of 75% with a 15% one')));
   assert(said.some((s) => s.includes(`in ${Math.round(P.rows[0]!.halfUp[0])} of 100 trades in parts and ${Math.round(P.rows[1]!.halfUp[0])} with one buy`)));
