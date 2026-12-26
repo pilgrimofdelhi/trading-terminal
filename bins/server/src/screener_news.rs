@@ -507,7 +507,7 @@ pub fn start(filings: Arc<crate::filings::Filings>, indices: Arc<crate::indices:
         tokio::time::sleep(Duration::from_secs(180)).await;
         let store = filings.screener();
         let mut targets: Vec<(String, &'static str, Option<String>, bool)> = Vec::new();
-        let mut built_at = i64::MIN;
+        let mut built_at = i64::MIN / 2; // halved: `now - i64::MIN` overflows, and then never comes due
         let mut turnover: (i64, Vec<String>) = (-1, Vec::new());
         loop {
             let now = now_ms();

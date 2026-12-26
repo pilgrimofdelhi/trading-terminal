@@ -428,7 +428,7 @@ const SCENES = [
   ['edgelab-my-entry-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }, unfold],
   ['edgelab-winners-open', '.wn', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, unfold],
   ['winnerstudy-export', '.wsx', { type: 'winnerstudy', market: 'index:CO16_NS' }, click('.ws-head .el-btn', 800)],
-  ['winnerstudy-settings', '.cs-dialog', { type: 'winnerstudy', market: 'index:CO16_NS' }, async (page) => { await click('.ws-pop > button', 200)(page); await click('.ws-show button', 1200)(page); }],
+  ['winnerstudy-settings', '.cs-dialog', { type: 'winnerstudy', market: 'index:CO16_NS' }, async (page) => { await click('.ws-pop > button', 200)(page); await click('.ws-show button:last-child', 1200)(page); }],
   ['winnerstudy-show', '.ws-show', { type: 'winnerstudy', market: 'index:CO16_NS' }, click('.ws-pop > button', 300)],
   ['winnerstudy-more', '.ws-more[open]', { type: 'winnerstudy', market: 'index:CO16_NS' }, click('.ws-more summary', 500)],
   ['edgelab-winners-story', '.wn-strips', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, winnerStory],
