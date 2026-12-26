@@ -107,6 +107,8 @@ const PANELS = [
   ['edgelab-tracking', { type: 'edgelab', tab: 'tracking' }],
   ['edgelab-parts', { type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }],
   ['edgelab-my-entry', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }],
+  ['winnerstudy', { type: 'winnerstudy', market: 'index:CO16_NS' }],
+  ['winnerstudy-eye', { type: 'winnerstudy', market: 'index:CO16_NS', ws: { mode: 'eye' } }],
   ['edgelab-winners', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
@@ -446,6 +448,8 @@ const SCENES = [
     await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
     await page.waitForTimeout(500);
   }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }) }],
+  ['winnerstudy-export', '.wsx', click('.ws-head .el-btn'), { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
+  ['winnerstudy-settings', '.cs-dialog', click('.ws-chip.more'), { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
   ['edgelab-winners-story', '.wn-strips', async (page) => {
     await page.locator('.wn-cases .pick').first().click({ timeout: 6000 });
     await page.waitForSelector('.wn-strips', { timeout: 6000 });

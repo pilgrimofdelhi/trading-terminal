@@ -96,7 +96,7 @@ function addNear(type: PanelType, zone: DropZone): void {
 
 /** A picked market lands in the panel that asked: a watchlist gains a row, anything else switches. */
 function pickMarket(panelId: string | null, market: string, at?: number): void {
-  const panel = (panelId && doc.panels[panelId]) || targetChart();
+  const panel = (panelId && (doc.panels[panelId] ?? detached[panelId])) || targetChart();
   if (!panel) return;
   if (panel.type === 'watchlist') {
     addMarket(panel, market, at);

@@ -48,6 +48,10 @@
  *   Snort, the quarter's and year's lowest), and its five bar colours; Bull Snort's colour changed there
  *   changes its square under the candles; HVQ turned off takes its triangle away; both kept after a reload.
  *
+ * - Winner Study: every trend of a stock in the table and on the app's own chart, a row's zoom, switches and limits kept,
+ *   tags and notes, any stock searched for, the picture and the data; without a study run; on an ordinary chart, and in a
+ *   replay. Train my eye: nothing on the page or sent to it tells the stock or what came (--wstudy-shot DIR).
+ *
  * - Settings windows: at 700 px and 1500 px, dragged both ways at one height, its header kept on screen; a press on
  *   the chart closes and keeps, and draws nothing; Esc undoes; the colour picker's presses do not close it; the
  *   controls stand in one column; an indicator's values off, and all of them, still so after a reload.
@@ -175,6 +179,7 @@ import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
 import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_TRACK, MOCK_TRACKS, MOCK_WINNER_STORIES, MOCK_WINNERS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
+import { MOCK_WSTUDY, WS_EYE, WS_OTHER, WS_STOCK, wsAnswer } from './mock-winner-study.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
@@ -910,6 +915,229 @@ async function winnersStudy(browser) {
   const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
   check('winners: the file, every setup in it', file.suggestedFilename() === `stonky-winners-study-${w.to}.md` && ['reached', 'traits', 'stages', 'before_the_top', 'by_market', 'by_year', 'by_setup', 'cases'].every((n) => text.includes(`csv ${n}\n`)) && text.split('csv cases\n')[1].split('```')[0].trim().split('\n').length === all + 1 && !/undefined|NaN/.test(text), file.suggestedFilename());
   check('winners: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** The Winner Study's own requests answered, its changes kept: `run` false, no study has been run; `slow`: the market's figures not in for the first asks. */
+function winnerStudyRoutes({ run = true, slow = 0 } = {}) {
+  const seen = { puts: [], posts: [], gets: [] };
+  let [note, step, waits] = [{ tags: [], note: '', trends: {} }, 0, slow];
+  const route = (ctx) =>
+    ctx.route('**/api/winner-study/**', async (r) => {
+      const req = r.request();
+      const url = new URL(req.url());
+      const path = url.pathname.replace('/api/winner-study', '');
+      const send = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (req.method() === 'GET') seen.gets.push(path + url.search);
+      if (path === '/notes' && req.method() === 'PUT') {
+        const b = req.postDataJSON();
+        seen.puts.push(b);
+        if (b.trend) note.trends[b.trend] = { tags: b.tags, note: b.note };
+        else [note.tags, note.note] = [b.tags, b.note];
+      }
+      if (path === '/notes') return send({ note, tags: ['leader', 'late buy'] });
+      if (path === '/cases' && !run) return send({ run: null, cases: [] });
+      if (path === '/stock' && waits > 0) return ((waits -= 1), send({ building: true }, 202));
+      if (path.startsWith('/train')) {
+        if (!run) return send({ none: true });
+        if (req.method() === 'POST') seen.posts.push([path, req.postDataJSON()]);
+        if (path === '/train/more') step = 1;
+        if (path === '/train/answer') return ((step = 2), send(MOCK_WSTUDY.answer));
+        return send(MOCK_WSTUDY.train[step].card);
+      }
+      return send(wsAnswer(url.pathname, url.searchParams));
+    });
+  return { seen, route };
+}
+const wsPanel = (page) => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('tradoor:workspace')).panels)[0].ws ?? null);
+/** Two pictures of the chart are the same: `true`. */
+const chartPixels = (page) => page.locator('.ws-chart .canvasbox').screenshot();
+
+/** The Winner Study: the list, a stock searched by hand, the table's zoom, what is switched off, notes, and what goes out (--wstudy-shot DIR). */
+async function winnerStudy(browser) {
+  const dir = args.includes('--wstudy-shot') ? args[args.indexOf('--wstudy-shot') + 1] : null;
+  const picture = async (page, name) => dir && page.screenshot({ path: `${dir}/${name}.png` });
+  const { seen, route } = winnerStudyRoutes({ slow: 1 });
+  const { context, page, errors } = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, route);
+  await page.waitForSelector('.ws-trends tbody tr', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  const h = MOCK_WSTUDY.stocks[WS_STOCK].history;
+  const real = h.trends.filter((t) => t.rise >= 20).length;
+  const falses = h.trends.filter((t) => t.rise < 20 && t.ended !== 'open').length;
+  const facts = async () => Object.fromEntries((await page.locator('.ws-side .ws-card').first().locator('.ws-facts > div').allInnerTexts()).map((t) => t.split('\n').map((x) => x.trim()).filter(Boolean)));
+  const f = await facts();
+  check('winner study: asked again while the server works out the day, then every trend there is', (await page.locator('.ws-trends tbody tr').count()) === h.trends.length && seen.gets.filter((g) => g.startsWith('/stock')).length === 2);
+  check('winner study: how the stock behaves', Number(f[`Trends since ${h.from.slice(0, 4)}`]?.match(/^\d+/)?.[0]) === real && f['False starts'] === String(falses), JSON.stringify(f));
+  const listed = new Set(MOCK_WSTUDY.cases.cases.filter((c) => c.outcome === 'winner' || c.outcome === 'failure').map((c) => c.market));
+  check('winner study: the list has each stock of the study once', (await page.locator('.ws-list li').count()) === Math.min(100, listed.size), `${listed.size}`);
+  check('winner study: the chart is the app’s own, its trends in its legend', (await page.locator('.ws-chart .toolbar .tb').count()) > 10 && /Trends/.test(await page.locator('.ws-chart .legend').first().innerText()) && (await page.locator('.ws-chart .pane-legend').count()) === 2);
+  // No way to an order from it, on paper either: not by its menu, nor by the keys.
+  const area = await page.locator('.ws-chart .canvasbox').boundingBox();
+  await page.mouse.click(area.x + area.width / 2, area.y + 120, { button: 'right' });
+  await page.waitForTimeout(400);
+  const menu = await page.locator('.menu').allInnerTexts();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Shift+B');
+  await page.waitForTimeout(400);
+  check('winner study: no order can be placed from its chart', menu.length > 0 && !/\b(buy|sell)\b/i.test(menu.join(' ')) && (await page.locator('.ct-dock, .ct-q-buy').count()) === 0, menu.join(' ').slice(0, 200));
+  await page.keyboard.press('Escape');
+  await picture(page, 'whole-history');
+  // One trend: its row clicked zooms the chart to it, and its setup is beside it.
+  const before = await chartPixels(page);
+  const best = [...h.trends].filter((t) => t.setup && t.rise >= 20).sort((a, b) => b.rise - a.rise)[0];
+  await page.locator(`.ws-trends tr[data-start="${best.start}"]`).click();
+  await page.waitForTimeout(700);
+  check('winner study: a row clicked zooms the chart to its trend', !(await chartPixels(page)).equals(before) && (await page.locator('.ws-head [role=radio][aria-checked=true]').first().innerText()) === 'One trend');
+  check('winner study: with the figures of its setup’s day', (await page.locator('.ws-side .ws-card').nth(1).innerText()).includes('On the day of the setup'));
+  await picture(page, 'one-trend');
+  // Switches: off, the strip leaves the chart, and stays off after a reload.
+  await page.locator('.ws-chips .ws-chip', { hasText: 'Growth' }).click();
+  await page.waitForTimeout(500);
+  check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
+  await page.locator('.ws-chips .ws-chip', { hasText: 'All settings' }).click();
+  await page.waitForSelector('.cs-dialog', { timeout: 6000 });
+  check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1);
+  await picture(page, 'settings');
+  const limit = page.locator('.cs-dialog [data-row="A trend is a rise of"] input');
+  await limit.fill('5');
+  await page.locator('.cs-dialog [data-row="Start line"] select').last().selectOption('1');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(700);
+  const now = await facts();
+  check('winner study: a lower limit makes trends of false starts', Number(now[`Trends since ${h.from.slice(0, 4)}`]?.match(/^\d+/)?.[0]) === h.trends.filter((t) => t.rise >= 5).length, JSON.stringify(now));
+  // Tags and notes: of the stock and of the trend, sent once each.
+  await page.locator('.ws-mine .ws-chip', { hasText: 'leader' }).click();
+  await page.locator('.ws-mine .seg-mini button').nth(1).click();
+  await page.locator('.ws-mine textarea').fill('Bought late, sold early.');
+  await page.waitForTimeout(1100);
+  check('winner study: tags on the stock, notes on the trend', JSON.stringify(seen.puts) === JSON.stringify([{ market: `index:${WS_STOCK}`, trend: null, tags: ['leader'], note: '' }, { market: `index:${WS_STOCK}`, trend: best.start, tags: [], note: 'Bought late, sold early.' }]), JSON.stringify(seen.puts));
+  await page.waitForTimeout(600);
+  const kept = await wsPanel(page);
+  check('winner study: all of it is kept with the panel', kept?.pick === best.start && kept.chart.chartTheme.trGrowth === '0' && kept.chart.chartTheme.trLimit === '5' && kept.chart.chartTheme.trStartS === '1', JSON.stringify(kept?.chart?.chartTheme));
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.ws-trends tbody tr', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  check('winner study: and there after a reload', (await page.locator('.ws-chart .pane-legend').count()) === 1 && (await page.locator(`.ws-trends tr.on[data-start="${best.start}"]`).count()) === 1);
+  // The next stock of the list, and one searched for by hand.
+  await page.locator('.ws-steps button').nth(1).click();
+  await page.waitForTimeout(800);
+  check('winner study: Next opens the list’s first stock from one the filter does not have, or the one after', (await page.locator('.ws-list li .cur').count()) === 1);
+  await page.locator('.ws-search').click();
+  await page.waitForSelector('.dialog input', { timeout: 6000 });
+  await page.keyboard.type('MACPOWER');
+  await page.waitForTimeout(700);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(1500);
+  check('winner study: any stock searched for is studied the same', seen.gets.at(-1).includes('MACPOWER') || seen.gets.some((g) => g.startsWith('/stock?market=index%3AMACPOWER_NS')), seen.gets.slice(-3).join(' '));
+  check('winner study: no trend of the stock before stays picked', (await wsPanel(page)).pick !== best.start);
+  // Out: the picture with what is ticked, the data, and notes only where asked.
+  await page.locator('.ws-list li button', { hasText: WS_OTHER.replace('_NS', '') }).first().click();
+  await page.waitForTimeout(1500);
+  await page.locator('.ws-head .el-btn', { hasText: 'Export' }).click();
+  await page.waitForSelector('.wsx', { timeout: 6000 });
+  const download = async (label) => {
+    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 25_000 }), page.locator('.wsx button', { hasText: label }).click()]);
+    const parts = [];
+    for await (const c of await d.createReadStream()) parts.push(c);
+    return { name: d.suggestedFilename(), body: Buffer.concat(parts) };
+  };
+  const size = (b) => [b.readUInt32BE(16), b.readUInt32BE(20)];
+  const full = await download('Save picture');
+  await page.locator('.wsx label', { hasText: 'Facts' }).click();
+  await page.locator('.wsx label', { hasText: 'Table of trends' }).click();
+  const bare = await download('Save picture');
+  check('winner study: the picture has the facts and table under the chart, or not', full.name.endsWith('.png') && size(full.body)[0] === size(bare.body)[0] && size(full.body)[1] > size(bare.body)[1] * 1.3, `${size(full.body)} ${size(bare.body)}`);
+  if (dir) (await import('node:fs')).writeFileSync(`${dir}/export.png`, full.body);
+  const md = (await download('Markdown')).body.toString();
+  await page.locator('.wsx label', { hasText: 'My tags and notes too' }).click();
+  const mine = (await download('Markdown')).body.toString();
+  check('winner study: the data has every trend, his notes only when ticked', md.includes('```csv trends') && md.includes('```csv setups') && !md.includes('My notes') && mine.includes('## My notes') && mine.includes('leader') && !/undefined|NaN/.test(md));
+  const csv = (await download('CSV')).body.toString().trim().split('\n');
+  check('winner study: and as a CSV', csv.length === MOCK_WSTUDY.stocks[WS_OTHER].history.trends.length + 1, `${csv.length}`);
+  await picture(page, 'export');
+  await page.locator('.wsx button', { hasText: 'Frame' }).click();
+  await page.waitForSelector('.dialog canvas', { timeout: 20_000 }).then(() => page.waitForTimeout(1500));
+  check('winner study: the frame window takes the same picture', (await page.locator('.wsx').count()) === 0 && (await page.locator('.dialog canvas').count()) > 0);
+  await picture(page, 'framed');
+  check('winner study: no order was sent', !seen.posts.length);
+  check('winner study: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+
+  // No study run yet: the list says how to get one, and the stock is studied all the same.
+  const none = winnerStudyRoutes({ run: false });
+  const b = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, none.route);
+  await b.page.waitForSelector('.ws-trends tbody tr', { timeout: 15_000 });
+  check('winner study: without a run, how to get the list, and all the rest', /Run the winners study/i.test(await b.page.locator('.ws-list').innerText()) && (await b.page.locator('.ws-list select').count()) === 0);
+  await b.page.locator('.ws-head [role=radio]', { hasText: 'Train my eye' }).click();
+  await b.page.waitForTimeout(800);
+  check('train my eye: without a run it says so', /Run it once: Edge Lab/.test(await b.page.locator('.ws-eye').innerText()));
+  check('winner study: without a run, no page errors', b.errors.length === 0, b.errors.join(' | '));
+  await b.context.close();
+
+  // An ordinary chart has none of it until it is switched on in its settings.
+  const plain = winnerStudyRoutes();
+  const c = await open(browser, { type: 'chart', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, plain.route);
+  await c.page.waitForTimeout(1000);
+  check('winner study: an ordinary chart asks for nothing', plain.seen.gets.length === 0 && !/Trends/.test(await c.page.locator('.legend').first().innerText()));
+  await c.page.locator('.chartcol .cs-gear').click();
+  await c.page.waitForSelector('.cs-dialog', { timeout: 6000 });
+  await c.page.locator('.cs-dialog [data-show="Trends"] input').click();
+  await c.page.keyboard.press('Escape');
+  await c.page.waitForTimeout(1200);
+  check('winner study: switched on, the same trends are drawn on it', plain.seen.gets.some((g) => g.startsWith('/stock')) && /Trends/.test(await c.page.locator('.legend').first().innerText()));
+  await picture(c.page, 'ordinary-chart');
+  // A replay knows only what was known on its bar: the server is asked for that day.
+  const box = await c.page.locator('.canvasbox').first().boundingBox();
+  await c.page.locator('button', { hasText: 'Replay' }).first().click();
+  await c.page.waitForTimeout(400);
+  await c.page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.3);
+  await c.page.waitForTimeout(1200);
+  const asked = plain.seen.gets.filter((g) => g.startsWith('/stock')).at(-1);
+  check('winner study: in a replay only what was known by then is asked for', /until=\d{4}-\d{2}-\d{2}/.test(asked ?? ''), asked);
+  check('winner study: on an ordinary chart, no page errors', c.errors.length === 0, c.errors.join(' | '));
+  await c.context.close();
+}
+
+/** Train my eye: nothing on the page or sent to it says which stock it is or what came, until he has answered. */
+async function trainMyEye(browser) {
+  const dir = args.includes('--wstudy-shot') ? args[args.indexOf('--wstudy-shot') + 1] : null;
+  const { seen, route } = winnerStudyRoutes();
+  const { context, page, errors } = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}`, ws: { mode: 'eye' } }, async () => null, {}, route);
+  const got = [];
+  page.on('response', async (r) => /\/api\//.test(r.url()) && got.push([r.url(), await r.text().catch(() => '')]));
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.ws-ask', { timeout: 15_000 });
+  await page.waitForTimeout(2000);
+  const name = WS_EYE.replace('_NS', '');
+  const [one, two] = MOCK_WSTUDY.train;
+  const last = one.bars.at(-1)[0];
+  /** The name anywhere on the page: its text, its tips and labels, or the tab. */
+  const said = () => page.evaluate((n) => { const re = new RegExp(`\\b${n}\\b`); return re.test(document.title) || re.test(document.querySelector('.ws').innerText) || [...document.querySelectorAll('.ws *')].some((e) => [...e.attributes].some((a) => re.test(a.value))); }, name);
+  const bars = () => got.filter(([u]) => u.includes('/api/index/candles') && u.includes('EYE_')).flatMap(([, t]) => JSON.parse(t));
+  const told = () => got.filter(([u, t]) => (u.includes('winner-study') || u.includes('EYE_')) && !u.includes('/cases') && !u.includes(`market=index%3A${WS_STOCK}`) && new RegExp(`"${name}(_NS)?"|"outcome"`).test(t)).map(([u]) => u);
+  check('train my eye: the chart is there, without its name', /466|\d+ bars/.test(await page.locator('.ws-eye').innerText()) && !(await said()));
+  check('train my eye: no bar after the day was given to the page', bars().length > 100 && bars().every((b) => b[0] <= last), `${bars().length} bars`);
+  check('train my eye: nothing sent says which stock or what came', told().length === 0, told().join(' '));
+  check('train my eye: no 360, watchlist star, events or search on it', (await page.locator('.ws-eye .toolbar:visible').count()) === 0 && (await page.locator('.ws-eye .rail:visible').count()) === 0 && !got.some(([u]) => /chart-events|stock-info|tradebook|holdings/.test(u) && u.includes('EYE_')));
+  // Letters typed over it must not open a search that names stocks.
+  check('train my eye: the set’s mix in plain words', new RegExp(`About ${one.card.score.mix} in 100`).test(await page.locator('.ws-eye').innerText()));
+  if (dir) await page.screenshot({ path: `${dir}/train-my-eye.png` });
+  await page.locator('.ws-ask button', { hasText: '+1 week' }).click();
+  await page.waitForTimeout(1800);
+  check('train my eye: a week more, and no further', bars().some((b) => b[0] > last) && bars().every((b) => b[0] <= two.bars.at(-1)[0]) && !(await said()) && /1 weeks after|week after/.test(await page.locator('.ws-side').innerText()));
+  await page.locator('.ws-tags .ws-chip', { hasText: 'tight base' }).click();
+  await page.locator('.ws-ask button', { hasText: 'Buy' }).click();
+  await page.waitForSelector('.ws-was', { timeout: 6000 });
+  await page.waitForTimeout(1800);
+  check('train my eye: one answer sent, with its reason', JSON.stringify(seen.posts.filter(([p]) => p === '/train/answer')) === JSON.stringify([['/train/answer', { said: 'buy', reasons: ['tight base'] }]]), JSON.stringify(seen.posts));
+  const was = await page.locator('.ws-was').innerText();
+  check('train my eye: then the name, the date and what happened', was.includes(name) && /You read it (right|wrong)/.test(was) && (await said()), was);
+  if (dir) await page.screenshot({ path: `${dir}/train-answer.png` });
+  await page.locator('.ws-side button', { hasText: 'Next chart' }).click();
+  await page.waitForSelector('.ws-ask', { timeout: 6000 });
+  await page.waitForTimeout(1200);
+  check('train my eye: the next one is hidden again', !(await said()));
+  check('train my eye: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -7233,7 +7461,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['winner study module', winnerStudy], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

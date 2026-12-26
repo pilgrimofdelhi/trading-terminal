@@ -8,6 +8,7 @@
 import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_WINNER_STORIES, MOCK_WINNERS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
+import { wsAnswer, wsBars } from './mock-winner-study.mjs';
 
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 11, 15, 6, 0);
@@ -407,10 +408,13 @@ export function answer(path, q) {
   }
   const health1 = STOCKS.map(health);
   switch (path) {
-    case '/api/index/candles':
+    case '/api/index/candles': {
+      const own = wsBars(q.get('symbol'), q.get('interval'), q.get('end') ? Number(q.get('end')) : null, Number(q.get('limit')) || 500);
+      if (own) return own;
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
+    }
     // The owner's own trades (Chart settings → My trades, Holdings → Realised and Analytics): invented (mock-tradebook.mjs),
     // on stocks no scene's chart shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
     case '/api/tradebook':
@@ -572,6 +576,7 @@ export function answer(path, q) {
     case '/api/workspaces/default':
       return undefined;
     default:
+      if (path.startsWith('/api/winner-study/')) return wsAnswer(path, q);
       if (path === `/api/edgelab/runs/${EL_MOM_RUN.id}`) return EDGE_LAB.momRun;
       if (path === `/api/edgelab/runs/${MOCK_MY_ENTRY.id}`) return MOCK_MY_ENTRY;
       if (path.startsWith('/api/edgelab/tracks/')) return MOCK_TRACK;

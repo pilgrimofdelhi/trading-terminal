@@ -34,7 +34,7 @@ export const SECTIONS: readonly Section[] = [
 ];
 
 /** The rest of the India sections, in the bar's More menu. */
-export const MORE: readonly PanelType[] = ['breadth', 'regime', 'sectors', 'holdings', 'stock360', 'financials', 'seasonality', 'filings', 'edgelab'];
+export const MORE: readonly PanelType[] = ['breadth', 'regime', 'sectors', 'holdings', 'stock360', 'financials', 'seasonality', 'filings', 'edgelab', 'winnerstudy'];
 
 /** `Alt+Shift+J`: what a section's key reads as in a tip and in Help. */
 export const keyText = (s: Section): string => `Alt+Shift+${s.code.slice(3)}`;

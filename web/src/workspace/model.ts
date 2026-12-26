@@ -16,7 +16,7 @@ import { emptyWatch, ensureWatch, isObj, readCollapsed, readItems, readWatch, WA
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality' | 'edgelab' | 'regime';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality' | 'edgelab' | 'regime' | 'winnerstudy';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -74,8 +74,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'regime', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'edgelab', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality', edgelab: 'Edge Lab', regime: 'Market Regime' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'regime', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'edgelab', 'winnerstudy', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality', edgelab: 'Edge Lab', regime: 'Market Regime', winnerstudy: 'Winner Study' };
 
 interface PanelBase {
   id: string;
@@ -352,6 +352,13 @@ export interface EdgeLabPanelState extends PanelBase {
   runId?: string;
 }
 
+/** Any stock's trends over its 30-week average, on a chart of its own; see panels/WinnerStudyPanel. */
+export interface WinnerStudyPanelState extends PanelBase {
+  type: 'winnerstudy';
+  /** Its stock, chart and filters, kept as stored, and read with every value checked by lib/winner-study readStudy before anything uses them. */
+  ws?: unknown;
+}
+
 /** Company announcements filed with NSE; see panels/FilingsPanel. */
 export interface FilingsPanelState extends PanelBase {
   type: 'filings';
@@ -400,7 +407,7 @@ export interface SectorsPanelState extends PanelBase {
   ss?: unknown;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState | EdgeLabPanelState | RegimePanelState;
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState | EdgeLabPanelState | RegimePanelState | WinnerStudyPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -597,6 +604,7 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type, tab: 'positions' };
     case 'tradeplan':
     case 'regime':
+    case 'winnerstudy':
       return { ...base, type };
     case 'journal':
       return { ...base, type };
@@ -755,6 +763,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
     if (raw.view === 'quarter' || raw.view === 'year') p.view = raw.view;
     if (isObj(raw.ssn) && JSON.stringify(raw.ssn).length <= 2_000) p.ssn = raw.ssn;
   }
+  if (p.type === 'winnerstudy' && isObj(raw.ws) && JSON.stringify(raw.ws).length <= 16_000) p.ws = raw.ws;
   if (p.type === 'filings') {
     if (raw.scope === 'all' || raw.scope === 'holdings') p.scope = raw.scope;
     if (typeof raw.category === 'string' && /^[a-z]{2,12}$/.test(raw.category)) p.category = raw.category;
