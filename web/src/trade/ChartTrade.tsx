@@ -2034,7 +2034,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                       <input type="checkbox" checked={ed().sameQty} onChange={(e) => pickSame(e.currentTarget.checked)} />
                       <span>Same quantity per leg</span>
                     </label>
-                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: one quantity for the legs, split by the slider, set under Quantity. Off: type each leg’s shares in the Ladder preview." data-tip="When on, every leg uses the quantity you set under Quantity or by risk, divided by the Split slider. When off, enter each leg’s shares in the Ladder preview.">
+                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: Quantity is the shares per leg, and the Split slider moves shares between legs. Off: enter each leg’s shares in the Ladder preview." data-tip="When on, Quantity is the shares per leg, typed or sized by risk. The Split slider moves shares between legs, so the figure is then an average. When off, enter each leg’s shares in the Ladder preview.">
                       <I n="info" />
                     </span>
                   </div>

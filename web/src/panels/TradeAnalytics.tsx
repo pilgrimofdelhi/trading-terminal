@@ -112,7 +112,7 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
             items={[
               { id: 'all' as const, label: tl('All trades'), tip: 'See every closed trade, with figures by month and by setup' },
               { id: 'since' as const, label: tl('Since a date'), tip: 'See only trades you started on or after a chosen day, with the positions that are still open' },
-              { id: 'after' as const, label: tl('After I sold'), tip: 'See what each stock did after you sold it, for up to 1 year' },
+              { id: 'after' as const, label: tl('After I sold'), tip: 'See what each stock did after you sold it, from 1 month later up to today' },
               { id: 'exits' as const, label: tl('Exit test'), tip: 'See how simple exit rules would have done on your own buys, and how your weekly RSI idea does on every stock' },
             ]}
             value={view()}

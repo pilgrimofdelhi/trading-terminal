@@ -386,7 +386,7 @@ function Rules(props: { s: JStats }) {
           <For each={a().blockedBy}>{(b) => row(`  · ${b.label}`, b.count, b.key)}</For>
           {row('Tickets rejected', a().ticketsRejected, 'Tickets you turned down')}
           {row('Tickets expired', a().ticketsExpired, 'Tickets left unconfirmed until they expired')}
-          {row('Tickets that expired because you did not confirm them', a().ticketsRefused, 'Tickets you confirmed, but the rules no longer allowed')}
+          {row('Tickets refused at the tap', a().ticketsRefused, 'Tickets you confirmed, but the rules no longer allowed')}
           {row('Entries that did not fill', a().entriesCancelled, 'Entry orders cancelled unfilled')}
           {row('Manual trades', a().manualTrades, 'Trades you entered yourself')}
           {row('Carry decisions you overrode', a().ownerOverrides, '15:00 reviews where you overrode the rules')}
@@ -663,7 +663,7 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                 <div class="jr-figs">
                   {fig('Entry', `${t().qty} @ ${t().entryPrice?.toFixed(2) ?? '–'}`)}
                   {fig('Planned', t().plannedEntry?.toFixed(2) ?? '–', 'The entry order’s limit')}
-                  {fig('Slippage', t().slippageRs == null ? '–' : `${money(-t().slippageRs!, 0)} · ${t().slippageBps?.toFixed(1)} bps`, 'How your fill compares with the limit price. A positive figure cost you money.')}
+                  {fig('Slippage', t().slippageRs == null ? '–' : `${money(-t().slippageRs!, 0)} · ${t().slippageBps?.toFixed(1)} bps`, 'How your fill compares with the limit price. A cost shows as negative rupees and positive bps.')}
                   {fig('Stop', t().initialStop == null ? 'unknown' : `${t().initialStop!.toFixed(2)} (${BASIS[t().stopBasis ?? ''] ?? t().stopBasis ?? '–'})`)}
                   {fig('Risk', t().riskRs == null ? '–' : `${money(t().riskRs).replace('+', '')}${t().riskPct == null ? '' : ` · ${t().riskPct!.toFixed(2)}%`}`)}
                   <Show when={t().regime}>{(g) => fig('Size', g().fullQty !== null && g().fullQty !== t().qty ? `${regimeWords(g())}: ${t().qty} of ${g().fullQty}` : regimeWords(g()), regimeTip(g(), t().qty))}</Show>

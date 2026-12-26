@@ -235,7 +235,7 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
         <Cell
           label="Product"
           value={t.product === 'mtf' ? 'MTF' : 'MIS'}
-          tip={t.product === 'mtf' ? 'This swing stock is on the MTF list, so it is bought with MTF and held overnight' : 'Intraday trade. It is reviewed at 15:00, then moved to MTF or squared off by 15:15.'}
+          tip={t.product === 'mtf' ? 'This swing stock is on the MTF list, so it is bought with MTF and held overnight' : 'Intraday trade. It is reviewed at 15:00, then moved to MTF or squared off (by 15:15 unless you changed the time).'}
         />
       </div>
       <Show when={t.reason}>
@@ -450,7 +450,7 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
         <div class="tk-row">
           <Seg items={[['buy', 'Buy'], ['sell', 'Sell']]} value={side()} onChange={setSide} tone />
           <Seg items={KINDS.map((k) => [k.id, k.label, k.tip])} value={kind()} onChange={setKind} />
-          <Seg items={[['intraday', 'MIS', 'Intraday: squared off by 15:15 unless moved to MTF'], ['mtf', 'MTF', 'Margin trading facility: held overnight, partly funded by the broker']]} value={product()} onChange={setProduct} />
+          <Seg items={[['intraday', 'MIS', 'Intraday: squared off by your square-off time (15:15 by default) unless moved to MTF'], ['mtf', 'MTF', 'Margin trading facility: held overnight, partly funded by the broker']]} value={product()} onChange={setProduct} />
         </div>
         <div class="tk-row">
           <Show when={kind() === 'limit' || kind() === 'sl'}>
