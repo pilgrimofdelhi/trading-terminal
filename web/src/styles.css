@@ -2512,6 +2512,7 @@ table.venues tr.off td { color: var(--dim); }
 .stock-info.bare { display: flex; flex-direction: row-reverse; align-items: center; gap: 8px; min-width: 0; }
 .stock-info.bare .si-head { margin: 0; }
 .stock-info.bare .si-class { display: none; }
+.stock-info.bare .si-row { flex-wrap: wrap; gap: 0 10px; min-width: 0; }
 .stock-info .si-class { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stock-info .si-row { display: flex; justify-content: space-between; gap: 10px; }
 .stock-info .si-row span { flex: none; }

@@ -18,10 +18,11 @@ import { session } from '../lib/owner';
 import { readPref, writePref } from '../lib/prefs';
 import { anotherId, CATEGORIES, entries, instanceLabel, savedDefault, searchEntries, startingStyles, startingValues, studyId, type Entry } from '../lib/study-schema';
 import { BUILT_IN, builtIn } from '../lib/formula-sources';
-import { INFO_BOX, splitList, withLayer, type StudyStyles } from '../lib/study-style';
+import { INFO_BOX, infoSet, infoShown, splitList, withLayer, type StudyStyles } from '../lib/study-style';
 import { toast } from '../lib/toasts';
 import type { ChartPanelState } from '../workspace/model';
-import { doc, patchPanel } from '../workspace/store';
+import { stockExchange } from '../lib/markets';
+import { doc, marketOf, patchPanel } from '../workspace/store';
 import { tl, tlf } from '../lib/i18n';
 import { Tabs } from './controls';
 import { Dialog } from './Dialog';
@@ -46,7 +47,7 @@ const INFO_ENTRY: Listed = (() => {
     short: 'Info box',
     category: 'Built in' as const,
     keywords: 'stock facts circuit rs rvol relative volume delivery adr atr smoothness smooth choppy choppiness 52 week market cap sector pe promoters results mtf',
-    about: 'The stock’s facts in a box on the chart: market cap, circuit band, RS rating, relative volume, delivery, ADR, ATR, Smoothness (does this timeframe grind or whip up and down), 52-week range, trend, P/E, results and sector. Smoothness on every chart, the rest for NSE and BSE stocks; its settings choose the rows.',
+    about: 'The stock’s facts in a box on the chart: market cap, circuit band, RS rating, relative volume, delivery, ADR, ATR, Smoothness (does this timeframe grind or whip up and down), 52-week range, trend, P/E, results and sector. For NSE and BSE stocks; on an index or a coin, once turned on, Smoothness alone. Its settings choose the rows.',
     candles: false,
     inputs: [],
     plots: [],
@@ -76,7 +77,8 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
   };
 
   const active = () => splitList(props.panel.studies);
-  const hidden = () => [...splitList(props.panel.hidden), ...(props.panel.infoShut ? [INFO_BOX] : [])];
+  const stock = () => stockExchange(marketOf(props.panel)) !== null;
+  const hidden = () => [...splitList(props.panel.hidden), ...(infoShown(props.panel, stock()) ? [] : [INFO_BOX])];
   const removed = () => splitList(props.panel.removed);
   const on = (kind: string) => active().filter((id) => id.split(':')[0] === kind);
   /** Stonky's own scripts, listed and starred as the indicators they sit beside: no author's mark, nothing to copy. */
@@ -188,13 +190,13 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
     const id = another ? anotherId(def, active(), start) : studyId(def, start);
     return id && add(id, saved ? startingStyles(props.panel.studyStyles, def.kind, id, saved) : undefined) ? id : null;
   };
-  const toggleLayer = (id: string) => id === INFO_BOX ? patchPanel(props.panel.id, { infoShut: !props.panel.infoShut || undefined }) : patchPanel(props.panel.id, { hidden: hidden().includes(id) ? hidden().filter((h) => h !== id).join(',') : [...hidden(), id].join(',') });
+  const toggleLayer = (id: string) => id === INFO_BOX ? patchPanel(props.panel.id, infoSet(!infoShown(props.panel, stock()), stock())) : patchPanel(props.panel.id, { hidden: hidden().includes(id) ? hidden().filter((h) => h !== id).join(',') : [...hidden(), id].join(',') });
 
   /** A click on a row, or Enter on the one highlighted. */
   const pick = (e: Entry | undefined) => {
     if (!e) return;
     if (e.layer) {
-      if (removed().includes(e.id)) patchPanel(props.panel.id, { ...withLayer(props.panel, e.id), ...(e.id === INFO_BOX && { infoShut: undefined }) });
+      if (removed().includes(e.id)) patchPanel(props.panel.id, { ...withLayer(props.panel, e.id), ...(e.id === INFO_BOX && infoSet(true, stock())) });
       else if (hidden().includes(e.id)) toggleLayer(e.id);
       else settings(e.id);
     } else if (on(e.id).length > 0) settings(on(e.id).at(-1)!);

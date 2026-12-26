@@ -66,6 +66,8 @@ const PANELS = [
   ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
   ['chart-pine', { type: 'chart', studies: 'fx-tradoor.emaribbon,fx-tradoor.dpz,fx-tradoor.rsiribbon,fx-tradoor.trendstrength' }],
   ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
+  // An index's chart with the info box turned on: Smoothness alone.
+  ['chart-index-info', { type: 'chart', market: 'index:NIFTY_BANK_NSEI', link: null, infoShut: false }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],

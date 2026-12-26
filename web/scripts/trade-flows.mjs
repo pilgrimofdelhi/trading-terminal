@@ -97,7 +97,7 @@
  *
  * - Smoothness: the info box's row after ATR, of the days or of the chart's own bars at another timeframe; the
  *   Screener's column and its sort, "Hide choppy stocks" and a least number, kept over a reload and shared with
- *   Market Pulse (--smooth-shot DIR keeps pictures).
+ *   Market Pulse; an index's chart has none until it is turned on (--smooth-shot DIR keeps pictures).
  *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
@@ -3873,12 +3873,26 @@ async function smoothnessFlow(browser) {
   check('smoothness: no page errors on the chart', box.errors.length === 0, box.errors.join(' | '));
   await box.context.close();
 
-  // An index: that row alone, no header.
+  // An index: no box until it is turned on in Chart settings, then that row alone, no header; put away by its ✕.
   const index = await open(browser, { ...CHART, market: 'index:NIFTY_50_NSEI', link: null }, async () => null);
+  await index.page.waitForTimeout(2500);
+  const box0 = index.page.locator('.chartcol .stock-info');
+  check('smoothness: an index’s chart has no box, nor a row for one, until asked', (await box0.count()) === 0 && !(await index.page.locator('.chartcol').first().innerText()).includes('Info box'));
+  await index.page.locator('.chartcol .toolbar button, .toolbar button', { hasText: 'Indicators' }).first().click();
+  await index.page.keyboard.type('info box');
+  await index.page.waitForTimeout(500);
+  await index.page.keyboard.press('Enter');
+  await index.page.keyboard.press('Escape');
   await index.page.waitForSelector('.chartcol .stock-info.bare .si-row', { timeout: 10_000 }).catch(() => undefined);
   const alone = await index.page.evaluate(() => [...document.querySelectorAll('.chartcol .stock-info.bare .si-row')].map((r) => r.textContent));
   check('smoothness: an index’s chart has that row alone', alone.length === 1 && /^Smoothness.* · D$/.test(alone[0]), alone.join(' | '));
   if (shotDir) await index.page.screenshot({ path: `${shotDir}/index-mock.png` });
+  await index.page.reload();
+  await index.page.waitForSelector('.chartcol .stock-info.bare .si-row', { timeout: 15_000 }).catch(() => undefined);
+  check('smoothness: still on after a reload', (await box0.count()) === 1);
+  await box0.locator('button').click();
+  await index.page.waitForTimeout(300);
+  check('smoothness: its ✕ puts it away, a stock’s box untouched', (await box0.count()) === 0 && !JSON.stringify(index.sent['/api/workspaces/default'] ?? []).includes('"infoShut":true'));
   await index.context.close();
 
   const { context, page, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'minervini' }, async () => null);

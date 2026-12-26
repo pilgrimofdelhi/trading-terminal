@@ -101,6 +101,8 @@ const PANELS = [
   ['chart-trendstrength', { type: 'chart', studies: 'fx-tradoor.trendstrength' }],
   // The volatility forecast's band on the candles (sources/expmove.frost), the info box's "Exp. move" beside it.
   ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
+  // An index's chart with the info box turned on: Smoothness alone.
+  ['chart-index-info', { type: 'chart', market: 'index:NIFTY_BANK_NSEI', link: null, infoShut: false }],
   // Pocket Pivot Volume along the price pane's foot: its labels, Q/Y marks and table in the theme's colours (sources/ppv.frost).
   ['chart-ppv', { type: 'chart', studies: 'fx-tradoor.ppv', legendShut: false }],
   ['pulse', { type: 'pulse' }],

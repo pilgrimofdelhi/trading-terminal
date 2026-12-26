@@ -119,6 +119,10 @@ export function withoutLayer(panel: { hidden: string; removed: string; studyStyl
 
 /** The stock's info box, as an indicator: its id in a chart's `removed`, and the settings' target. */
 export const INFO_BOX = '@info';
+/** Whether a chart shows it: on an Indian stock's unless shut, on any other only once turned on. */
+export const infoShown = (panel: { infoShut?: boolean }, stock: boolean): boolean => (stock ? !panel.infoShut : panel.infoShut === false);
+/** The panel's change that shows it, or puts it away; what the kind of market has anyway is not kept. */
+export const infoSet = (on: boolean, stock: boolean): { infoShut: boolean | undefined } => ({ infoShut: on === stock ? undefined : !on });
 
 /** A built-in layer back on a chart, and drawn. */
 export function withLayer(panel: { hidden: string; removed: string }, layer: string): { hidden: string; removed: string } {

@@ -27,7 +27,7 @@ import { DEFAULTS, fieldsOf, find, keysOf, type Tab, TABS } from '../lib/chart-o
 import { Icon, type IconName } from '../lib/icons';
 import { stockExchange } from '../lib/markets';
 import { MINE } from '../lib/my-position';
-import { INFO_BOX, splitList, withLayer } from '../lib/study-style';
+import { INFO_BOX, infoSet, infoShown, splitList, withLayer } from '../lib/study-style';
 import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
 import { tl, tlf } from '../lib/i18n';
 import type { ChartPanelState } from '../workspace/model';
@@ -337,8 +337,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
 
   // ---------------------------------------------------------------- the switches
   const stock = () => stockExchange(marketOf(props.panel)) !== null;
-  const infoOn = () => !props.panel.infoShut && !splitList(props.panel.removed).includes(INFO_BOX);
-  const flipInfo = () => pick(infoOn() ? { infoShut: true } : { ...withLayer(props.panel, INFO_BOX), infoShut: undefined });
+  const infoOn = () => infoShown(props.panel, stock()) && !splitList(props.panel.removed).includes(INFO_BOX);
+  const flipInfo = () => pick(infoOn() ? infoSet(false, stock()) : { ...withLayer(props.panel, INFO_BOX), ...infoSet(true, stock()) });
   const flipRows = () => pick({ legendShut: !props.panel.legendShut });
   const flipButtons = () => pick({ buySell: props.panel.buySell === true ? undefined : true });
   /** One thing that can be on the chart: its switch, and the gear to its details (`row` on `tab`). */
@@ -361,7 +361,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
   const rows: Switch = { label: 'Indicator rows', tip: 'A row for each indicator under the symbol, or all folded under its arrow. The eye on a row hides that one', on: () => !props.panel.legendShut, flip: flipRows, tab: 'labels', row: 'Indicator rows' };
   const inputs = key(LEGEND.inputs, 'Indicator settings', 'The figures an indicator is set with, after its name: Stochastics 14 3 3', 'labels');
   const values = key(LEGEND.values, 'Indicator values', 'Each indicator’s figures at the crosshair, or at the last bar', 'labels');
-  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, and how smoothly any chart moved, in the corner you choose', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box' };
+  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, in the corner you choose. On an index or a coin, once turned on, how smoothly it moved', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box' };
   const watermark = key(WATERMARK.on, 'Watermark', 'The market, its exchange and timeframe, faint behind the bars', 'labels');
   const buttons: Switch = { label: 'Buy/sell buttons', tip: 'On an NSE stock’s chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it', on: () => props.panel.buySell === true, flip: flipButtons, tab: 'trades', row: 'Buy/sell buttons', stocks: true };
   const events = key('events', 'Event marks', 'The small marks at the foot of a stock’s chart, each on its day', 'events', 'Event marks', { stocks: true });

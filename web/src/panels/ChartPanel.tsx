@@ -50,7 +50,7 @@ import { VenueTag } from '../lib/exchanges';
 import { WatchlistToggle } from '../components/WatchlistToggle';
 import { liquidationVenues } from '../lib/liquidation-venues';
 import { formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
-import { INFO_BOX, dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
+import { INFO_BOX, dropOwner, infoSet, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
 import { serializeTpo, tpoValue } from '../lib/tpo-settings';
 import { isGroupIndex, isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { publishStudies } from '../lib/chart-studies';
@@ -2010,7 +2010,8 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
 
   const editStudy = (study: string) => setStudyEditing({ panelId: id, id: study });
 
-  const infoAdded = () => (stockExchange(market()) || !(props.training || props.study)) && !splitList(props.panel.removed).includes(INFO_BOX);
+  /** On an index's or a coin's chart only once turned on, and never on a picture's or the training's. */
+  const infoAdded = () => (stockExchange(market()) || (props.panel.infoShut === false && !props.training && !props.study)) && !splitList(props.panel.removed).includes(INFO_BOX);
 
   /** The built-in layers with a row in the legend. */
   const layers = () => {
@@ -2765,7 +2766,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
           </Show>
           {/* The info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
           <Show when={infoAdded() && !props.panel.infoShut}>
-            <ChartInfo sid={sid} market={market()} timeframe={timeframe()} bars={bars()} replaying={replaying()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
+            <ChartInfo sid={sid} market={market()} timeframe={timeframe()} bars={bars()} replaying={replaying()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, infoSet(false, !!stockExchange(market())))} onEmpty={setInfoEmpty} />
           </Show>
           <Show when={look().trends === '1' && !tpoShown() && !footprintOn()}>
             <TrendLayer sid={sid} market={market()} bars={bars()} look={look()} replay={replayAt()} />
@@ -2932,7 +2933,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label), layer.id)} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
               {/* The info box: an indicator of the picker's (INFO_BOX), hidden, set and taken off here. */}
               <Show when={infoAdded()}>
-                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onRemove={() => removeLayer(INFO_BOX)} onSettings={() => editStudy(INFO_BOX)} />
+                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, infoSet(!!props.panel.infoShut, !!stockExchange(market())))} onRemove={() => removeLayer(INFO_BOX)} onSettings={() => editStudy(INFO_BOX)} />
               </Show>
             </Show>
             <For each={props.panel.legendShut ? [] : topStudies().map((s) => s.id)}>{studyRow}</For>

@@ -141,7 +141,7 @@ export interface ChartPanelState extends PanelBase {
   paneShut?: string;
   /** The one pane over the others, which fold to their legends. */
   paneMax?: string;
-  /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
+  /** The info box: true, shut on a stock's chart, where it stands unless shut; false, turned on for an index's or a coin's, where it does not until asked for (lib/study-style `infoShown`). */
   infoShut?: boolean;
   /** The paper BUY / SELL buttons on an NSE stock's chart: hidden unless true (Chart settings → My trades). */
   buySell?: boolean;
@@ -788,7 +788,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.pctApart = raw.pctApart === true;
     p.paneShut = typeof raw.paneShut === 'string' && raw.paneShut.length < 200 ? raw.paneShut : undefined;
     p.paneMax = typeof raw.paneMax === 'string' && raw.paneMax.length < 40 ? raw.paneMax : undefined;
-    p.infoShut = raw.infoShut === true || undefined;
+    p.infoShut = typeof raw.infoShut === 'boolean' ? raw.infoShut : undefined;
     // The info box's Delivery pane, ticked: the Delivery % indicator in its place, once.
     if (raw.deliveryPane === true) p.studies = withDelivery(p.studies);
     p.line = raw.line === true;

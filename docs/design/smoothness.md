@@ -26,7 +26,7 @@ market's state.
 
 | Place | What |
 |---|---|
-| Chart's info box | "Smoothness: Smooth · 70 · W" after ATR: of **the chart's own timeframe**, the tag last. On hover the move, its swings, the three parts and how far back it read. On by default, switched and moved in the box's settings as every row is. On an index or a coin the box has this row alone. |
+| Chart's info box | "Smoothness: Smooth · 70 · W" after ATR: of **the chart's own timeframe**, the tag last. On hover the move, its swings, the three parts and how far back it read. On by default, switched and moved in the box's settings as every row is. On an index's or a coin's chart the box is off until turned on (Indicators, or Chart settings → Labels), and has this row alone. |
 | Stock 360 | The daily figure. |
 | Screener | A sortable **Smooth** column, daily (↓ after a stock that fell), and **Hide choppy** in the toolbar. |
 | Market Pulse (Top Picks), Sectors (a group's stocks) | The daily figure a row, and the same **Hide choppy**. |

@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from 'jsr:@std/assert@1';
-import { dropOwner, numberOf, plotStyle, readStyles, renameOwner, replaceStudy, serializeStyles, withLayer, withNumber, withoutLayer, withPlot } from './study-style.ts';
+import { dropOwner, infoSet, infoShown, numberOf, plotStyle, readStyles, renameOwner, replaceStudy, serializeStyles, withLayer, withNumber, withoutLayer, withPlot } from './study-style.ts';
 
 Deno.test('a removed layer stays undrawn and comes back drawn, its settings gone', () => {
   const chart = { hidden: 'ema200,rsi:14', removed: '', studyStyles: { 'ribbon/fast': '9', 'ema200/length': '100' } };
@@ -73,4 +73,10 @@ Deno.test('a stored chart keeps only what can be a style', () => {
 Deno.test('a Frost Script keeps its style when the chart is read back', () => {
   const styles = { 'fx-k3j9x2m0q7pa:50/p0': ',3,,1', 'fx-k3j9x2m0q7pa:20:1:4294967295:1767225600000/p1': '#ff0000,2,,' };
   assertEquals(readStyles(styles), styles);
+});
+
+Deno.test('the info box stands on a stock’s chart unless shut, on any other only once turned on', () => {
+  assertEquals([undefined, true, false].map((infoShut) => [infoShown({ infoShut }, true), infoShown({ infoShut }, false)]), [[true, false], [false, false], [true, true]]);
+  for (const stock of [true, false]) for (const on of [true, false]) assertEquals(infoShown(infoSet(on, stock), stock), on);
+  assertEquals([infoSet(true, true), infoSet(false, false)], [{ infoShut: undefined }, { infoShut: undefined }], 'what the market has anyway is not kept');
 });
