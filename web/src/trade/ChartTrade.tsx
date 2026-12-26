@@ -202,30 +202,6 @@ export function QuickTrade(props: { market: string; last: number | null; onOpen(
   );
 }
 
-// ---------------------------------------------------------------- the chart's menu
-
-/** The chart's right-click menu on a stock: a paper order at that price. */
-export function TradeMenu(props: { at: number; pick(side: Side, type: 'limit' | 'stop'): void }) {
-  const items: [Side, 'limit' | 'stop', string][] = [
-    ['buy', 'limit', 'Buy limit at'],
-    ['sell', 'limit', 'Sell limit at'],
-    ['buy', 'stop', 'Buy stop at'],
-  ];
-  return (
-    <>
-      <For each={items}>
-        {([side, type, words]) => (
-          <button onClick={() => props.pick(side, type)}>
-            {`${words} ${inr(onTick(props.at))}`}
-            <span class="dim">paper</span>
-          </button>
-        )}
-      </For>
-      <hr />
-    </>
-  );
-}
-
 // ---------------------------------------------------------------- the × on an order line
 
 /** What a line's × cancels: the order, one rung of a ladder, a breakout, or an older ladder's unfilled rungs. */

@@ -3,10 +3,10 @@
  * side, each one's fields beside them. Every change applies at once; a value
  * set back to its default is forgotten.
  */
-import './settings-look.css';
 import { createSignal, For, Index, Match, Show, Switch } from 'solid-js';
 import { ColorField } from './ColorField';
 import { Dialog } from './Dialog';
+import { SideTabs } from './SettingsShell';
 import { Icon, type IconName } from '../lib/icons';
 import { TPO_SECTIONS, type TpoField } from '../lib/tpo-schema';
 import { CHART_THEME } from '../lib/theme';
@@ -182,18 +182,9 @@ export function TpoSettings(props: { panel: ChartPanelState; onClose(): void }) 
   );
 
   return (
-    <Dialog cross class="tpo-dialog" title={tl('TPO settings')} onClose={() => props.onClose()}>
+    <Dialog class="tpo-dialog" title={tl('TPO settings')} onClose={() => props.onClose()}>
       <div class="set">
-        <nav class="set-nav">
-          <For each={TPO_SECTIONS}>
-            {(section, i) => (
-              <button classList={{ on: tab() === i() }} onClick={() => setTab(i())}>
-                <Icon name={ICONS[section.title] ?? 'tpo'} size={18} />
-                <span>{tl(section.title)}</span>
-              </button>
-            )}
-          </For>
-        </nav>
+        <SideTabs label={tl('TPO settings')} items={TPO_SECTIONS.map((s, i) => ({ id: String(i), label: tl(s.title), icon: ICONS[s.title] ?? 'tpo' }))} value={String(tab())} onChange={(i) => setTab(Number(i))} />
         <div class="tpo-body">
           <For each={TPO_SECTIONS[tab()]!.fields}>{(field) => <Control field={field} />}</For>
         </div>

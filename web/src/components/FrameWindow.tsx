@@ -215,8 +215,8 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
   const words = () => (chart() ? (choice().chartFor === props.of.symbol ? choice().chartWords : '') : choice().workspaceWords);
 
   return (
-    <Dialog class="cs-dialog fr-dialog" title={tl('Frame a picture')} cross onClose={() => props.onClose()} onKey={(e) => e.stopPropagation()}>
-      <div class="fr-main" role="dialog" aria-label={tl('Frame a picture')}>
+    <Dialog class="cs-dialog fr-dialog" title={tl('Frame a picture')} onClose={() => props.onClose()} onKey={(e) => e.stopPropagation()}>
+      <div class="fr-main">
         <div class="fr-view" ref={view}>
           <canvas ref={shown} hidden={!picture()} role="img" aria-label={tl('The picture as it will be')} />
           <Show when={!picture()}>

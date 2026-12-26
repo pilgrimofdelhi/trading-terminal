@@ -9,10 +9,10 @@
  * or in its own fields; the footer says so, on every tab, and has the button
  * that gives it to every chart and the two that take it back.
  */
-import { createEffect, createSignal, For, type JSX, on as when, onMount, Show } from 'solid-js';
-import './settings-look.css';
+import { createEffect, createSignal, For, type JSX, on as when, Show } from 'solid-js';
 import ApplyCharts from './ApplyCharts';
 import { Dialog } from './Dialog';
+import { FindSetting, FoundSettings, goToRow, SideTabs } from './SettingsShell';
 import { ColorField } from './ColorField';
 import { ThemePreview } from './ThemePreview';
 import TradesSettings from './TradesSettings';
@@ -86,11 +86,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
     setTab(to);
     body.scrollTop = 0;
     const el = row && body.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: 'start' });
-    el.classList.add('cs-found');
-    setTimeout(() => el.classList.remove('cs-found'), 1_400);
-    (el.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), select:not(:disabled)') ?? nav.querySelector<HTMLElement>('.on'))?.focus({ preventScroll: true });
+    if (el) goToRow(el, nav.querySelector<HTMLElement>('.on'));
   };
   createEffect(when(() => props.tab, (t) => t && go(t), { defer: true }));
   const own = (): Record<string, string> => props.panel.chartTheme ?? {};
@@ -608,67 +604,22 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
     </>
   );
 
-  /** The arrows move along the tabs, as a tab list's do. */
-  const arrows = (e: KeyboardEvent) => {
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-    const i = TABS.findIndex((t) => t.id === tab());
-    const to = step ? (i + step + TABS.length) % TABS.length : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : null;
-    if (to === null) return;
-    e.preventDefault();
-    go(TABS[to]!.id);
-    nav.querySelector<HTMLElement>('.on')?.focus();
-  };
   const found = () => find(text());
-  onMount(() => nav.querySelector<HTMLElement>('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
 
   return (
     <Dialog
-      cross
       class="cs-dialog"
       title={tl('Chart settings')}
       head={
-        <input
-          class="box cs-find"
-          type="search"
-          placeholder={tl('Find a setting')}
-          aria-label={tl('Find a setting')}
-          value={text()}
-          onInput={(e) => setText(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter' && found()[0]) go(found()[0]!.tab, found()[0]!.label);
-            if (e.key === 'Escape') text() ? setText('') : props.onClose();
-          }}
-        />
+        <FindSetting value={text()} onInput={setText} onEnter={() => found()[0] && go(found()[0]!.tab, found()[0]!.label)} onClose={() => props.onClose()} />
       }
       onClose={() => props.onClose()}
     >
       <div class="set">
-        <nav class="set-nav" role="tablist" aria-label={tl('Chart settings')} ref={nav} onKeyDown={arrows}>
-          <For each={TABS}>
-            {(t) => (
-              <button role="tab" classList={{ on: tab() === t.id }} aria-selected={tab() === t.id} tabIndex={tab() === t.id ? 0 : -1} onClick={() => go(t.id)}>
-                <Icon name={ABOUT[t.id][0]} size={18} />
-                <span>{tl(t.label)}</span>
-              </button>
-            )}
-          </For>
-        </nav>
+        <SideTabs label={tl('Chart settings')} items={TABS.map((t) => ({ id: t.id, label: tl(t.label), icon: ABOUT[t.id][0] }))} value={tab()} onChange={go} ref={(el) => (nav = el)} />
         <div class="set-body cs-body" role="tabpanel" ref={body}>
           <Show when={text().trim()}>
-            <Show when={found().length} fallback={<p class="cs-note dim">{tl('No setting by that name.')}</p>}>
-              <ul class="cs-finds">
-                <For each={found()}>
-                  {(f) => (
-                    <li>
-                      <button onClick={() => go(f.tab, f.label)}>
-                        {tl(f.label)} <span class="dim">{tl(TABS.find((t) => t.id === f.tab)!.label)}</span>
-                      </button>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
+            <FoundSettings found={found()} where={(f) => TABS.find((t) => t.id === f.tab)!.label} go={(f) => go(f.tab, f.label)} />
           </Show>
           {/* Hidden, not taken down, while a search is on: a setting found is there at once. */}
           <div class="cs-tab" hidden={text().trim() !== ''}>

@@ -329,7 +329,7 @@ function onKeyDown(e: KeyboardEvent): void {
     // box takes them once it is there, and before that the first letter's search
     // opens with them (it reads `initial` as it is made), so "eth" is never just "E".
     if (open.kind === 'symbol' && e.key.length === 1) {
-      const box = document.querySelector<HTMLInputElement>('.dialog input.q');
+      const box = document.querySelector<HTMLInputElement>('.dialog input.q:not([data-leaving] *)');
       if (box) box.focus();
       else {
         e.preventDefault();
