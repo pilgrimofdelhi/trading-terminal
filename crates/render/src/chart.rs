@@ -1535,6 +1535,10 @@ impl Chart {
                     let Some(c) = take(n) else { return };
                     art.bar_colors = colours(c);
                 }
+                ["volumes"] => {
+                    let Some(c) = take(n) else { return };
+                    art.volume_colors = colours(c);
+                }
                 ["line", color, width, style, extend] => {
                     let Some(&[x1, y1, x2, y2]) = take(4) else { return };
                     art.lines.push(ArtLine { x1, y1, x2, y2, color: int(color), width: int(width) as f32 / 10.0, style: small(style), extend: small(extend) });
@@ -3185,13 +3189,12 @@ impl Chart {
     }
 
     /// The scripts' bar marks on the price chart.
-    fn paint_bar_marks(&self, f: &mut Frame, price: &PaneView) {
-        let marks = self.bar_marks(price);
+    fn paint_bar_marks(&self, f: &mut Frame, price: &PaneView, marks: &[BarMark]) {
         if marks.is_empty() {
             return;
         }
         f.clip(Some(price.plot));
-        for m in &marks {
+        for m in marks {
             if let Some(look) = &m.trade {
                 self.paint_trade_mark(f, m, look, price.plot);
                 continue;
@@ -3563,6 +3566,11 @@ impl Chart {
             (LineType::Histogram, Some(_)) => self.styles.color(owner, "histogramDown", self.theme.study_down).with_alpha(255),
             _ => self.line_color(owner, line, study_index, line_index),
         }
+    }
+
+    /// The colour the page gives the chart's own volume at bar `i`, where it does.
+    fn volume_rgba(&self, i: usize) -> Option<Color> {
+        self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.volume_colors.get(i).copied()).filter(|c| *c != 0).last().map(|c| self.ink(c))
     }
 
     /// A script's colour for candle `i`, where one colours them.
@@ -3955,7 +3963,10 @@ impl Chart {
         // A script's volume band (Pocket Pivot Volume) stands where these bars would: they give way to it.
         let banded = self.visible_studies().any(|(_, s)| s.art.as_ref().is_some_and(|a| a.band));
         if !tpo && !foot && !self.hidden.contains("volume") && !banded {
-            let max_vol = (i0..=i1).filter_map(|i| self.bar(i)).map(|b| b.volume).fold(0.0, f64::max);
+            let seen: Vec<f64> = (i0..=i1).filter_map(|i| self.bar(i)).map(|b| b.volume).collect();
+            // Coloured by the page, every bar is there to be read: one of 30 × the usual is cut, as a script's `clipspikes`.
+            let coloured = self.formulas.iter().any(|s| !self.hidden.contains(&s.id) && s.art.as_ref().is_some_and(|a| !a.volume_colors.is_empty()));
+            let max_vol = if coloured { spike_cut(&seen).unwrap_or(0.0) } else { seen.iter().copied().fold(0.0, f64::max) };
             if max_vol > 0.0 {
                 let share = self.volume_share();
                 // Standing on the overlays, where a script lies along the foot.
@@ -3972,11 +3983,14 @@ impl Chart {
                     let values: Vec<Option<f64>> = (0..=i1).map(|i| self.bar(i).map(|b| b.volume)).collect();
                     let ink = |i: usize, _: f64| {
                         let b = self.bar(i)?;
+                        if let Some(c) = self.volume_rgba(i) {
+                            return Some(c);
+                        }
                         let c = if b.close >= b.open { up } else { down };
                         Some(if ty.is_bars() { c } else { c.with_alpha(255) })
                     };
                     let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| top + h * (1.0 - (v / max_vol) as f32), |_: usize| false);
-                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, column, by_volume: by_volume.as_deref(), apart: self.spaced(), ground: t.background, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
+                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, column, by_volume: by_volume.as_deref(), apart: self.spaced(), ground: t.background, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: coloured.then_some((0.0, max_vol)) };
                     crate::plots::paint(f, ty, &values, i0, i1, &plotting);
                 }
             }
@@ -4165,6 +4179,10 @@ impl Chart {
         // The long EMA is worked out still, for what reads it, but no longer drawn: an EMA study of 200 is.
 
         // ---- studies, each in its pane
+        // Scripts' marks by the bars, then his own trades, which stand over all words.
+        let marks = self.bar_marks(&price);
+        let (scripts, own) = marks.split_at(marks.partition_point(|m| m.trade.is_none()));
+        let mut marked = false;
         for (index, study) in self.visible_studies() {
             let Some(pane) = self.panes.iter().find(|p| p.group == self.pane_group(study)) else { continue };
             f.clip(Some(pane.plot));
@@ -4320,6 +4338,11 @@ impl Chart {
                 }
             }
             if let Some(art) = study.art.as_ref() {
+                // The bars' marks go under words that stand by a bar: SETUP is read through no dot.
+                if !marked && pane.group == Group::Price && art.labels.iter().any(|l| l.place < 5) {
+                    marked = true;
+                    self.paint_bar_marks(f, &price, scripts);
+                }
                 self.paint_art(f, &pane, art);
             }
         }
@@ -4349,7 +4372,10 @@ impl Chart {
         }
 
         // ---- scripts' marks under and over the bars, from whatever pane they draw in
-        self.paint_bar_marks(f, &price);
+        if !marked {
+            self.paint_bar_marks(f, &price, scripts);
+        }
+        self.paint_bar_marks(f, &price, own);
 
         // ---- event marks: an announcement or a corporate action, a lettered disc at the foot
         if !self.event_marks.is_empty() {
@@ -8112,6 +8138,35 @@ mod tests {
         c.set_formula("fx-tradoor.cvdaggregated", "CVD Aggregated", "pane\t1\nplot\tline\t-\t15\t0\t0\t0\tBinance\nplot\tline\t-\t15\t0\t0\t0\tTotal\n", &values, false);
         c.render(1_800_000_000_000);
         assert!(c.panes.iter().all(|p| !p.over) && c.panes.len() == stacked + 1);
+    }
+
+    #[test]
+    fn the_page_colours_the_charts_own_volume_bar_by_bar() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let of = |c: &mut Chart, k: [u8; 4]| c.render(1_800_000_000_000).colors.chunks(4).filter(|v| *v == k).count();
+        let (up, down) = (c.theme.study_up.with_alpha(c.theme.volume_alpha), c.theme.study_down.with_alpha(c.theme.volume_alpha));
+        let own = |c: &mut Chart| of(c, [up.r, up.g, up.b, up.a]) + of(c, [down.r, down.g, down.b, down.a]);
+        let before = own(&mut c);
+        // The last bar but one; 0 leaves the others as they are.
+        let values: Vec<f64> = (0..n).map(|i| if i == n - 2 { f64::from(0x1234_56ff_u32) } else { 0.0 }).collect();
+        c.set_formula("ws", "Trends", "pane\t0\nvolumes\n", &values, false);
+        let one = of(&mut c, [0x12, 0x34, 0x56, 0xff]);
+        assert!(one > 0 && own(&mut c) == before - one, "{one} of {before}");
+        c.set_hidden("ws");
+        assert_eq!(own(&mut c), before, "hidden, the volume is its own again");
+    }
+
+    #[test]
+    fn a_script_s_words_by_a_bar_stand_over_the_marks_under_it() {
+        let mut c = chart();
+        let i = (c.candles().len() - 5) as f64;
+        let low = c.candles()[i as usize].low;
+        c.set_formula("ws", "Trends", "pane\t0\nlabel\t287454207\t0\t5\t1\t0\t●\nlabel\t1432778751\t0\t1\t1\t0\tSETUP\n", &[i, 0.0, i, low], false);
+        let frame = c.render(1_800_000_000_000);
+        let at = |k: [u8; 4]| frame.colors.chunks(4).enumerate().filter(move |(_, v)| *v == k).map(|(n, _)| n).collect::<Vec<_>>();
+        let (dot, words) = (at([0x11, 0x22, 0x33, 0xff]), at([0x55, 0x66, 0x77, 0xff]));
+        assert!(!dot.is_empty() && dot.last() < words.first(), "{:?} {:?}", dot.last(), words.first());
     }
 
     #[test]

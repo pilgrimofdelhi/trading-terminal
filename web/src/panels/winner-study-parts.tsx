@@ -92,11 +92,11 @@ export const TREND_COLS: readonly TrendCol[] = [
   { id: 'started', name: 'Started', tip: 'The week it closed back over the 30-week average', text: (t) => dayWords(t.start) },
   { id: 'under', name: 'Under before', tip: 'Weeks closed under the average since the trend before it ended', text: (t) => wks(t.under) + (t.underMore ? '+' : '') },
   { id: 'falses', name: 'False starts', tip: 'Before it, since the trend before it ended', text: (t) => String(t.falseBefore) },
-  { id: 'before', name: 'Pivots before', tip: 'Pocket pivots in the ten weeks to the start', text: (t) => String(t.pivots[0]) },
+  { id: 'before', name: 'Pivots before', tip: 'Days that were pocket pivots, in the ten weeks to the start: the dots of the daily chart. A weekly chart marks weeks instead', text: (t) => String(t.pivots[0]) },
   { id: 'rise', name: 'Rise', tip: 'From the start’s close to the highest close; of one still going, so far', text: (t) => signed0(t.rise) },
   { id: 'weeks', name: 'Weeks to top', tip: 'From the start', text: (t) => String(Math.round(t.weeksToTop)) },
   { id: 'rests', name: 'Rests', tip: 'On the way to the top: their number, and the longest', text: (t) => (t.rests.length ? tlf('{0}, max {1}', t.rests.length, wks(Math.max(...t.rests.map((r) => r.weeks)))) : '0') },
-  { id: 'inside', name: 'Pivots in rise', tip: 'Pocket pivots from the start to the top', text: (t) => String(t.pivots[1]) },
+  { id: 'inside', name: 'Pivots in rise', tip: 'Days that were pocket pivots, from the start to the top: the dots of the daily chart. A weekly chart marks weeks instead', text: (t) => String(t.pivots[1]) },
   { id: 'back', name: 'Top to end', tip: 'Given back before the average was closed under', text: (t) => pct0(t.back) },
   { id: 'ended', name: 'Ended', tip: 'The week it closed under the average', text: (t) => (t.end === null ? tl('still going') : t.ended === 'gone' ? tlf('{0}, stopped trading', dayWords(t.end)) : dayWords(t.end)) },
 ];

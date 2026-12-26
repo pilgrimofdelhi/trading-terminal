@@ -14,6 +14,8 @@ import { Segmented } from '../components/controls';
 import { chartSlot, send } from '../engine/client';
 import { chartControllers, controllersChanged, openChartSettings, setOverlay } from '../app/ui';
 import { useDismiss } from '../lib/dismiss';
+import { pointerDrag } from '../lib/drag';
+import { clearPref, readPref, writePref } from '../lib/prefs';
 import { lazy } from '../lib/lazy';
 import { tl, tlf } from '../lib/i18n';
 import { symbolOf } from '../lib/markets';
@@ -38,8 +40,12 @@ const WEEK = 7 * DAY;
 const at = (d: string) => Date.parse(`${d}T00:00:00Z`);
 /** Rows of the list drawn at first, and by each "more". */
 const PAGE = 100;
+const HEIGHT_KEY = 'winnerStudy.height';
+/** The least the chart and the table are dragged to, pixels. */
+const CHART_LEAST = 200;
+const TABLE_LEAST = 64;
 /** The Show menu's switches: the same keys as Chart settings → Trends. */
-const SHOWN: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['trPivot', 'Pocket pivots'], ['trFalse', 'False starts'], ['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Sales and profit growth']];
+const SHOWN: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['trPivot', 'Pocket pivots'], ['trSnort', 'Bull Snorts'], ['trLoud', 'Above-average volume'], ['trFalse', 'False starts'], ['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Sales and profit growth']];
 
 export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; chart: typeof ChartPanel }) {
   const id = props.panel.id;
@@ -50,6 +56,26 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   const [filter, setFilter] = createSignal(first.filter);
   const [parts, setParts] = createSignal({ list: first.list, facts: first.facts, table: first.table });
   const [exporting, setExporting] = createSignal(false);
+  // The bar between the chart and its table, dragged: the table's height, or on a narrow page (which scrolls) the chart's own. 0 until it is.
+  const [heights, setHeights] = createSignal({ table: Number(readPref(`${HEIGHT_KEY}.table`)) || 0, chart: Number(readPref(`${HEIGHT_KEY}.chart`)) || 0 });
+  const keepHeights = () => (['table', 'chart'] as const).forEach((k) => (heights()[k] ? writePref(`${HEIGHT_KEY}.${k}`, String(heights()[k])) : clearPref(`${HEIGHT_KEY}.${k}`)));
+  /** By so many pixels from now: down is a taller chart. */
+  const sizer = () => {
+    const [chart0, table] = [host!.offsetHeight, host!.parentElement!.querySelector<HTMLElement>('.ws-table')!.offsetHeight];
+    const narrow = getComputedStyle(host!).flexGrow === '0';
+    return (by: number) =>
+      setHeights((v) => (narrow ? { ...v, chart: Math.round(Math.min(1600, Math.max(CHART_LEAST, chart0 + by))) } : { ...v, table: Math.round(Math.max(TABLE_LEAST, Math.min(table + chart0 - CHART_LEAST, table - by))) }));
+  };
+  let stopSizing: (() => void) | undefined;
+  onCleanup(() => stopSizing?.());
+  const onSplitKey = (e: KeyboardEvent) => {
+    const by = { ArrowUp: -24, ArrowDown: 24 }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    e.stopPropagation();
+    sizer()(by);
+    keepHeights();
+  };
   const [notes, setNotes] = createSignal<ReadNotes | null>(null);
   const [showing, setShowing] = createSignal(false);
   useDismiss(showing, () => setShowing(false));
@@ -145,7 +171,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   };
   const put = (f: Partial<ReturnType<typeof filter>>) => (setFilter({ ...filter(), ...f }), setMost(PAGE));
 
-  const swatch = (key: string) => trendColour(look(), TREND_ITEMS.find((i) => i.key === key)!, (n) => look()[n] || themeDefault(n) || '#808080').slice(0, 7);
+  const swatch = (key: string) => trendColour(look(), TREND_ITEMS.find((i) => i.key === key)!, (n) => look()[n] || themeDefault(n) || (n.startsWith('ink') ? '' : '#808080')).slice(0, 7);
   const trouble = () => (history.error ? errorText(history.error) : '');
   const Host = props.chart;
 
@@ -294,7 +320,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
           <Show when={parts().list}>
             <List />
           </Show>
-          <main class="ws-main">
+          <main class="ws-main" classList={{ sized: heights().table > 0 }} style={{ '--ws-table': `${heights().table}px`, '--ws-chart': heights().chart ? `${heights().chart}px` : undefined }}>
             <Show when={trouble()}>
               <p class="el-trouble" role="alert">
                 {trouble()}
@@ -311,7 +337,9 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
               <span><i style={{ background: swatch('trEnd') }} />{tl('Under it')}</span>
               <Show when={on_('trFalse')}><span><b>×</b> {tlf('False start: rose under {0}%', limitOf(look()))}</span></Show>
               <Show when={on_('trRests')}><span><i class="dash" style={{ 'border-color': swatch('trRests') }} />{tlf('Rest: {0} weeks or more without a new high', restOf(look()))}</span></Show>
-              <Show when={on_('trPivot')}><span><i class="dot" style={{ background: swatch('trPivot') }} />{tl('Pocket pivot day')}</span></Show>
+              <Show when={on_('trPivot')}><span><i class="dot" style={{ background: swatch('trPivot') }} />{tl('Pocket pivot')}</span></Show>
+              <Show when={on_('trSnort')}><span><i style={{ background: swatch('trSnort') }} />{tl('Bull Snort')}</span></Show>
+              <Show when={on_('trLoud')}><span data-tip={tl('Volume bars above the 50-bar average: up, down')}><Show when={on_('trLoudUp')}><i class="bar" style={{ background: swatch('trLoudUp') }} /></Show><Show when={on_('trLoudDown')}><i class="bar" style={{ background: swatch('trLoudDown') }} /></Show>{tl('High volume')}</span></Show>
             </p>
             <div class="ws-chart" ref={host}>
               <Show when={market()} fallback={<p class="el-empty">{tl('Search a stock to see its trends.')}</p>}>
@@ -323,12 +351,29 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
             </Show>
             <Show when={parts().table && !replaying() && read()}>
               {(r) => (
+                <>
+                <div
+                  class="ws-split"
+                  role="separator"
+                  tabIndex={0}
+                  aria-orientation="horizontal"
+                  aria-label={tl('Chart height')}
+                  data-tip="Drag up or down: a taller chart, or more of the table. Double-click to put it back"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    const [y, size] = [e.clientY, sizer()];
+                    stopSizing = pointerDrag((m) => size(m.clientY - y), keepHeights);
+                  }}
+                  onDblClick={() => (setHeights({ table: 0, chart: 0 }), keepHeights())}
+                  onKeyDown={onSplitKey}
+                />
                 <section class="ws-table" aria-label={tl('Every trend of this stock')}>
                   <h4>
                     {tl('Every trend of this stock')} <small class="el-dim">{tl('Click a row to zoom to it')}</small>
                   </h4>
                   <TrendTable trends={r().trends} falses={on_('trFalse')} pick={mode() === 'trend' ? (trend()?.start ?? null) : pick()} onPick={(t) => batch(() => { setPick(t.start); setMode('trend'); })} />
                 </section>
+                </>
               )}
             </Show>
           </main>

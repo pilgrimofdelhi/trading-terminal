@@ -2758,7 +2758,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
             <ChartInfo sid={sid} market={market()} timeframe={timeframe()} bars={bars()} replaying={replaying()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, infoSet(false, !!stockExchange(market())))} onEmpty={setInfoEmpty} />
           </Show>
           <Show when={look().trends === '1' && !tpoShown() && !footprintOn()}>
-            <TrendLayer sid={sid} market={market()} bars={bars()} look={look()} replay={replayAt()} />
+            <TrendLayer sid={sid} market={market()} bars={bars()} look={look()} replay={replayAt()} studies={props.panel.studies ?? ''} hidden={props.panel.hidden ?? ''} />
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>

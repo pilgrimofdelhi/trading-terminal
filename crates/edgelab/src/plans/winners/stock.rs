@@ -101,7 +101,7 @@ pub struct History {
     pub to: String,
     pub weeks: Vec<StockWeek>,
     pub trends: Vec<TrendRow>,
-    /// Days of pocket pivots, by the Screener's rule.
+    /// Days of pocket pivots, as the chart's Pocket Pivot Volume indicator marks them (`own_pivots`).
     pub pivots: Vec<String>,
     pub quarters: Vec<Growth>,
     pub years: Vec<Growth>,
@@ -126,6 +126,7 @@ pub fn history(src: &dyn DataSource, days: &Days, symbol: &str, info: Option<&St
         let wk = s.weeks;
         let scan = find::scan(s.p, &market, &[None, None], &Tally::new(market.days.len(), std::iter::empty()));
         let day = |i: usize| bars[i].day;
+        let pivots = own_pivots(&bars);
         let weeks_from = |a: usize, b: usize| to((day(b) - day(a)) as f64 / 7.0, 1);
         let trends = find::trends(wk, s.average)
             .iter()
@@ -138,7 +139,7 @@ pub fn history(src: &dyn DataSource, days: &Days, symbol: &str, info: Option<&St
                 // One over before there was a year to read is not in the scan: no setup could be.
                 let hit = scan.trends.iter().find(|(x, _)| x.start == t.start).and_then(|(_, hits)| if let Picked::Setup(h) = pick(hits, &days.ratings) { Some(h) } else { None });
                 let case = hit.and_then(|h| match follow(s, (symbol, info), torn, t, &h, gone) { Followed::Case(c) => Some(c.row), _ => None });
-                let count = |a: usize, b: usize| if a > b { 0 } else { s.count(&s.pivot, a, b) as usize };
+                let count = |a: usize, b: usize| if a > b { 0 } else { s.count(&pivots, a, b) as usize };
                 TrendRow {
                     start: day_str(day(start.last)),
                     end: (ended != "open").then(|| day_str(day(last))),
@@ -168,15 +169,26 @@ pub fn history(src: &dyn DataSource, days: &Days, symbol: &str, info: Option<&St
                 .zip(s.average)
                 .map(|(w, a)| {
                     let b = &bars[w.first..=w.last];
-                    StockWeek { day: day_str(day(w.last)), price: [b[0].open, b.iter().map(|b| b.high).fold(0.0, f64::max), b.iter().map(|b| b.low).fold(f64::MAX, f64::min), w.close].map(price), volume: b.iter().map(|b| b.volume).sum::<f64>().round(), average: a.map(price), pivots: s.count(&s.pivot, w.first, w.last) as u8 }
+                    StockWeek { day: day_str(day(w.last)), price: [b[0].open, b.iter().map(|b| b.high).fold(0.0, f64::max), b.iter().map(|b| b.low).fold(f64::MAX, f64::min), w.close].map(price), volume: b.iter().map(|b| b.volume).sum::<f64>().round(), average: a.map(price), pivots: s.count(&pivots, w.first, w.last) as u8 }
                 })
                 .collect(),
             trends,
-            pivots: s.pivot.iter().enumerate().filter(|(_, p)| **p).map(|(i, _)| day_str(day(i))).collect(),
+            pivots: pivots.iter().enumerate().filter(|(_, p)| **p).map(|(i, _)| day_str(day(i))).collect(),
             quarters: known(&s.quarters),
             years: known(&s.years),
             now: on.map(|w| rounded(s.traits(&w, last_bar))),
             torn: torn.iter().map(|(i, _)| day_str(day(*i))).collect(),
         }
     }))
+}
+
+/// Which days are pocket pivots to the chart's Pocket Pivot Volume indicator: closed up on more volume than any
+/// down day of the ten before. The Screener's rule, a setup's figure, asks for a close over the 50-day average too.
+fn own_pivots(bars: &[DayBar]) -> Vec<bool> {
+    (0..bars.len())
+        .map(|i| {
+            let down = |k: &usize| bars[*k].close < bars[k - 1].close;
+            i >= 11 && bars[i].close > bars[i - 1].close && bars[i].volume > (i - 10..i).filter(down).map(|k| bars[k].volume).fold(0.0, f64::max)
+        })
+        .collect()
 }
