@@ -444,6 +444,29 @@ const SCENES = [
     await page.locator('.tabs .panelbody .sym-btn, .tabs .panelbody .symbol').first().click({ timeout: 4000 });
     await page.waitForTimeout(1000);
   }],
+  // The indicators: the list, and a search with its counts down the side.
+  ['indicators', '.dialog.picker', { type: 'chart', studies: 'rsi:14' }, async (page) => {
+    await page.keyboard.press('/');
+    await page.waitForSelector('.picker .ind', { timeout: 6000 });
+    await page.waitForTimeout(400);
+  }],
+  ['indicators-search', '.dialog.picker', { type: 'chart', studies: 'rsi:14' }, async (page) => {
+    await page.keyboard.press('/');
+    await page.waitForSelector('.picker .ind', { timeout: 6000 });
+    await page.keyboard.type('volume');
+    await page.waitForTimeout(400);
+  }],
+  // Settings' search, and the price scale's menu.
+  ['settings-search', '.dialog.settings', null, async (page) => {
+    await click('.item.icon[data-tip="Settings and colours"]')(page);
+    await page.locator('.settings .cs-find').fill('size');
+    await page.waitForTimeout(300);
+  }],
+  ['scale-menu', '.menu', { type: 'chart' }, async (page) => {
+    const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
+    await page.mouse.click(box.x + box.width - 15, box.y + box.height / 3, { button: 'right' });
+    await page.waitForTimeout(600);
+  }],
   ['tooltip', '.tip.show', { type: 'chart' }, async (page) => {
     await page.locator('.rangebar .tb.scale-al, .rangebar .tb').first().hover({ timeout: 4000 });
     await page.waitForTimeout(1500);

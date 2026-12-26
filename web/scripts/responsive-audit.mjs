@@ -406,6 +406,21 @@ const SCENES = [
     await page.locator('.sdr .tp-btn', { hasText: /order/i }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }],
+  ['symbol-search', '.dialog.ss', async (page) => {
+    await page.keyboard.press('Control+k');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(900);
+  }],
+  ['indicators', '.dialog.picker', async (page) => {
+    await page.keyboard.press('/');
+    await page.waitForTimeout(900);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-menu', '.menu.at-point', async (page) => {
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
+    await page.waitForTimeout(500);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
   // The Screener's Export menu, under its button, on the screen whatever its width.
   ['screener-export-menu', '.sc-exp-menu', click('.tabs .panelbody .sc-exp'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],

@@ -2432,17 +2432,17 @@ async function settingsWindows(browser) {
     check(`${at}: RSI's name without its length`, (await row('RSI').locator('.name').innerText()).trim() === 'RSI');
     const menu = async (label) => {
       await page.mouse.click(chart.x + 60, chart.y + chart.height * 0.5, { button: 'right' });
-      await page.locator('.chartcol .menu button', { hasText: label }).click({ timeout: 4000 });
+      await page.locator('.menu button', { hasText: label }).click({ timeout: 4000 });
       await page.waitForTimeout(1200);
     };
-    await menu('Hide indicator values');
+    await menu('Indicator values');
     check(`${at}: the chart's menu hides every indicator's values`, (await page.locator('.chartcol .legend .layer .val').count()) === 0 && (await page.locator('.chartcol .legend .ohlc').innerText()).length > 5);
     await page.reload();
     // (At 700 px the page comes back as a phone's, without the tabs.)
     await page.waitForSelector('.chartcol .legend .layer', { timeout: 15_000 });
     await page.waitForTimeout(3000);
     check(`${at}: still hidden after a reload`, (await row('EMA Ribbon').count()) === 1 && (await page.locator('.chartcol .legend .layer .val').count()) === 0);
-    await menu('Show indicator values');
+    await menu('Indicator values');
     check(`${at}: shown again, but for the one turned off by itself`, (await vals('RSI')) > 0 && (await vals('EMA Ribbon')) === 0);
     check(`${at}: no page errors`, errors.length === 0, errors.join(' | '));
     await context.close();
@@ -5917,7 +5917,7 @@ async function tradeMarks(browser) {
     await page.mouse.click(box.x + 200, box.y + box.height * 0.3, { button: 'right' });
     await page.locator('.menu button', { hasText: item }).click({ timeout: 4000 });
   };
-  await menu('Show my trades');
+  await menu('My trades');
   const again = await ink();
   check('trade marks: Show my trades in the right-click menu brings them back', again[0] > 300 && again[1] > 300, again.join(' / '));
   await page.waitForTimeout(800);
@@ -6284,11 +6284,11 @@ async function myPosition(browser) {
   // The right-click menu's.
   const b = first.box;
   await page.mouse.click(b.x + 200, b.y + b.height * 0.75, { button: 'right' });
-  await page.locator('.menu button', { hasText: 'Hide my position' }).click();
+  await page.locator('.menu button', { hasText: 'My position' }).click();
   await page.waitForTimeout(500);
   check('my position: hidden from the right-click menu, strip and lines', (await strip.count()) === 0 && (await lineRows(page, AVG)).rows.length === 0);
   await page.mouse.click(b.x + 200, b.y + b.height * 0.75, { button: 'right' });
-  await page.locator('.menu button', { hasText: 'Show my position' }).click();
+  await page.locator('.menu button', { hasText: 'My position' }).click();
   await strip.waitFor({ timeout: 4000 });
 
   // A split's ex-date, 1:5: stop and alert carried by the server, the chart still at yesterday's price.
@@ -6742,10 +6742,12 @@ async function chartSettings(browser) {
   });
   await page.locator('.mypos').waitFor({ timeout: 10_000 });
   await page.waitForTimeout(1500);
-  const dialog = page.locator('.dialog.cs-dialog');
+  // Shut, its picture fades a moment (lib/leave), its keys and clicks the page's already: not a dialog any more.
+  const dialog = page.locator('.dialog.cs-dialog:not([data-leaving] *)');
   const settings = async () => {
     await page.locator('.chartcol .cs-gear').click();
     await dialog.waitFor({ timeout: 6000 });
+    await page.waitForTimeout(250);
   };
   const close = async () => {
     await dialog.locator('button', { hasText: /^Close$/ }).click();
