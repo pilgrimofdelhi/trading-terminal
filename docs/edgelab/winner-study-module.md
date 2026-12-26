@@ -1,0 +1,41 @@
+# Winner Study
+
+More → Winner Study. Any NSE or BSE stock's trends over its 30-week average, on the app's own chart, over all the years kept.
+
+## What the words mean
+
+The same as in the [Winners study](winners-study.md), from the same code (`crates/edgelab/src/plans/winners`); a test holds the two to the same cases.
+
+- **Start**: a weekly close over the average of 30 weekly closes, after one under it. **End**: the next weekly close under it. A week counts once it is over; the present one is not drawn as an end.
+- **Setup**: the first day in the trend that the Trend template, Flat base or VCP list had the stock, at most 30% under its 52-week high, with ₹10 crore a day traded.
+- **Top**: the highest close from the start to the end. Known only afterwards; one still going has none.
+- **Pocket pivot**: the Screener's rule. The chart's own indicator does not ask for the 50-day average, so it can mark more.
+
+Two limits are the owner's (Chart settings → Trends), so the page applies them, not the server:
+
+- **A trend is a rise of** 20% from the start's close to the top. One that ended with less is a **false start**. One still over the average with less is **too early to tell**, never a false start.
+- **A rest is** 7 weeks or more from one weekly closing high to the next. The fall after the top of a trend that ended is no rest.
+
+Sales and profit are drawn from the day they were known. Quarters where they are kept; before them, full years, marked "yr". A bar stops at 150%; its figure is written as it is.
+
+## On any chart
+
+Chart settings → Show → Trends (off until switched on). Every part has its own switch, colour, width and line, kept as the chart's other settings are: with the chart, over the theme. In a bar replay the server is asked for the stock as it stood on the last bar (`until=`).
+
+## Train my eye
+
+The set is 50 winners and failures of the newest Winners study in an order of chance, as they come: the share of winners is the study's, and the page says it. The server gives each under a false name, moved back 20 to 40 years by whole weeks, the setup's close as 100 and its volume as a million. No bar, result, breadth or figure after the day is sent until he answers. The stock's sector is not sent either. What cannot be hidden: the shape of the chart itself, to one who remembers it.
+
+## On the server
+
+`bins/server/src/winner_study.rs`, `/api/winner-study/*`: the owner's alone, never in a shared cache.
+
+- `stock?market=[&until=]`, `market`, `cases`, `notes` (GET, PUT), `train`, `train/more`, `train/answer`, `train/new`.
+- The RS ratings and the breadth need every company. They are worked out once a day's prices, in the background, and kept in `{data}/winner-study/market.json`; until then the day before's are used, and the very first time the page waits.
+- Tags and notes: `{data}/winner-study/notes.json`. The set and score of Train my eye: `training.json`. Both are in the data folder, and so in its backup.
+
+## For the page's checks
+
+`web/scripts/mock-winner-study.json` is the server's own answer on an invented market:
+
+    WSTUDY_JSON=$PWD/web/scripts/mock-winner-study.json cargo test -p tradoor-server write_the_page_s_answers -- --ignored

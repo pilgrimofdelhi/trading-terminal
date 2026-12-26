@@ -52,7 +52,7 @@ const KEPT: usize = 400;
 const SET: usize = 50;
 /// Weeks a chart of it can be let run on.
 const MOST_WEEKS: u32 = 26;
-/// How a disguised chart's name begins (`EYE_9f2c11aa_NSEI`): the bars of one are asked for by it.
+/// How a disguised chart's name begins (`EYE_9F2C11AA_NSEI`): the bars of one are asked for by it.
 pub const EYE: &str = "EYE_";
 
 /// What is his of a stock, or of one of its trends.
@@ -332,7 +332,7 @@ impl WinnerStudy {
     fn card(self: &Arc<Self>) -> Result<Option<Arc<Card>>, Option<ApiError>> {
         let Some(t) = self.set(false).map_err(Some)? else { return Ok(None) };
         let n = t.done.len();
-        let symbol = format!("{EYE}{:08x}_NSEI", draw(t.seed ^ 0x5eed, n * 64 + t.weeks as usize) as u32);
+        let symbol = format!("{EYE}{:08X}_NSEI", draw(t.seed ^ 0x5eed, n * 64 + t.weeks as usize) as u32);
         if let Some(c) = self.card.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|c| c.symbol == symbol && n < t.set.len()) {
             return Ok(Some(c.clone()));
         }
@@ -347,7 +347,7 @@ impl WinnerStudy {
                 // Whole weeks back, 20 to 40 years, so that weekdays stay; the setup's close as 100, its volume as a million.
                 let shift = 7 * (1_040 + (draw(t.seed ^ 0xda7e, n) % 1_040) as Day);
                 let (at, volume) = bars.iter().rev().find(|b| Some(b.day) <= parse_day(setup)).map_or((1.0, 1.0), |b| (b.close, b.volume.max(1.0)));
-                let masked: Vec<DayBar> = bars.iter().map(|b| { let p = |v: f64| v / at * 100.0; DayBar { day: b.day - shift, open: p(b.open), high: p(b.high), low: p(b.low), close: p(b.close), volume: (b.volume / volume * 1e6).round() } }).collect();
+                let masked: Vec<DayBar> = bars.iter().map(|b| { let p = |v: f64| (v / at * 10_000.0).round() / 100.0; DayBar { day: b.day - shift, open: p(b.open), high: p(b.high), low: p(b.low), close: p(b.close), volume: (b.volume / volume * 1e6).round() } }).collect();
                 let weeks = disguised_weeks(days.weeks(Some(until)), shift);
                 Card { symbol: symbol.clone(), bars: masked, body: json!({ "over": false, "symbol": symbol, "n": n + 1, "weeks": t.weeks, "more": t.weeks < MOST_WEEKS, "setup": day_str(parse_day(setup).unwrap_or(0) - shift), "history": disguised(h, shift, 100.0 / at, 1e6 / volume), "market": weeks, "score": Self::score(&t) }) }
             }
