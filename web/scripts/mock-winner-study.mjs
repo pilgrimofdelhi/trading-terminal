@@ -27,11 +27,26 @@ export function wsBars(symbol, interval, end, limit) {
   return rows.filter((r) => end === null || r[0] <= end).slice(-limit);
 }
 
+/** A stock as it stood on a day, near enough: nothing in it is after that day. */
+function asOf(h, until) {
+  const weeks = h.weeks.filter((w) => w.day <= until);
+  const trends = h.trends.filter((t) => t.start <= until).map((t) => {
+    if (t.end !== null && t.end <= until) return t;
+    const mine = weeks.filter((w) => w.day >= t.start);
+    const top = mine.reduce((a, b) => (b.price[3] > a.price[3] ? b : a), mine[0]);
+    const span = (a, b) => (Date.parse(b) - Date.parse(a)) / 604_800_000;
+    return { ...t, end: null, ended: 'open', back: null, case: null, setup: t.setup?.day <= until ? t.setup : null, top: top.day, rise: (top.price[3] / mine[0].price[3] - 1) * 100, weeksToTop: span(t.start, top.day), weeks: span(t.start, mine.at(-1).day) };
+  });
+  const known = (l) => l.filter((g) => g.day <= until);
+  return { ...h, to: until, weeks, trends, pivots: h.pivots.filter((d) => d <= until), quarters: known(h.quarters), years: known(h.years), now: null };
+}
+
 export function wsAnswer(path, q) {
   switch (path) {
     case '/api/winner-study/stock': {
       const h = (MOCK_WSTUDY.stocks[(q.get('market') ?? '').replace('index:', '')] ?? MOCK_WSTUDY.stocks[WS_STOCK]).history;
-      return h;
+      const until = q.get('until');
+      return until ? asOf(h, until) : h;
     }
     case '/api/winner-study/market':
       return MOCK_WSTUDY.market;

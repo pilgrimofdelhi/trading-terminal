@@ -137,6 +137,11 @@ Deno.test('bars that begin after a trend did, or end before it, draw what is in 
   const main = parts(drawTrends(input({}, late))[0]!, late.length);
   assertEquals(main.filter((p) => p.row[0] === 'label').map((p) => p.row[6]), ['END 1', 'START', 'TOP']);
   assert(main.every((p) => !['line', 'box', 'ribbon', 'label'].includes(p.row[0]!) || p.values[0]! >= 0));
+  // Bars that stop in the first trend: what came after stands nowhere, not on the last of them.
+  const early = daily.slice(0, 60);
+  const cut = parts(drawTrends(input({}, early))[0]!, early.length);
+  assertEquals(cut.filter((p) => p.row[0] === 'label').map((p) => p.row[6]), ['×', 'START 1']);
+  assert(cut.every((p) => p.row[0] !== 'line' || p.values[0]! < 60));
   assertEquals(drawTrends(input({}, new Float64Array(0))), []);
 });
 

@@ -140,9 +140,9 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
   const ground = hexRgb(theme('background').slice(0, 7));
   const legible = (c: string) => rgba(readable(c.slice(0, 7), [ground], luminance(ground) > 0.18 ? [0, 0, 0] : [255, 255, 255]));
   const read: Reading = readTrends(o.history, limitOf(look), restOf(look));
-  const at = (day: string) => barOf(time, day);
-  // Of what is before the chart's first bar nothing is drawn, and what began there begins at its edge.
-  const seen = (i: number) => i >= 0;
+  const at = (day: string) => (Date.parse(`${day}T00:00:00Z`) >= time[n - 1]! + barMs ? n : barOf(time, day));
+  // Of what is before the chart's first bar, or after its last, nothing is drawn; what began before begins at its edge.
+  const seen = (i: number) => i >= 0 && i < n;
   const out: StrategyDrawing[] = [];
 
   /** Each trend's start and end from `head` pixels under a pane's top to its foot. */
@@ -183,8 +183,8 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
     const c = rgba(q.colour);
     for (const t of read.trends) {
       for (const r of t.rests) {
-        const [a, b] = [at(r.from), at(r.to)];
-        if (!seen(b)) continue;
+        const [a, b] = [at(r.from), Math.min(n - 1, at(r.to))];
+        if (!seen(b) || a >= n) continue;
         const x = Math.max(0, a);
         main.box(rgba(q.colour.slice(0, 7), 0.08), 0, x, r.high, b, r.low);
         for (const [x1, y1, x2, y2] of [[x, r.high, b, r.high], [x, r.low, b, r.low], [x, r.high, x, r.low], [b, r.high, b, r.low]] as const) main.line(c, q.width, q.line, x1, y1, x2, y2);
