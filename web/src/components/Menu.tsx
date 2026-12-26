@@ -5,6 +5,7 @@
  * arrows, Home, End and Enter work it, Escape and a press outside close it, and
  * any other key closes it and is the page's again. Its look is `.menu` in styles.css.
  */
+import { stepRows } from '../lib/pop-menu';
 import { createContext, createSignal, For, onCleanup, onMount, Show, useContext, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { useDismiss } from '../lib/dismiss';
@@ -33,18 +34,15 @@ export function Menu(props: { x: number; y: number; label: string; class?: strin
     onCleanup(() => grown.disconnect());
     box.focus({ preventScroll: true });
   });
-  const rows = () => [...box.querySelectorAll<HTMLElement>('[role^=menuitem]:not(:disabled)')];
   const onKeyDown = (e: KeyboardEvent) => {
-    const all = rows();
-    const i = all.indexOf(document.activeElement as HTMLElement);
-    const to = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: -1 }[e.key];
-    if (to !== undefined) all.at(to >= all.length ? 0 : to)?.focus();
+    if (stepRows(e, box, '[role^=menuitem]:not(:disabled)')) return;
     // Enter and Space are the row's own click.
-    else if (e.key === 'Enter' || e.key === ' ') return e.stopPropagation();
-    else if (e.key !== 'Tab') {
+    if (e.key === 'Enter' || e.key === ' ') return e.stopPropagation();
+    if (e.key !== 'Tab') {
       if (!/^(Shift|Control|Alt|Meta)$/.test(e.key)) props.onClose();
       return;
-    } else props.onClose();
+    }
+    props.onClose();
     e.preventDefault();
     e.stopPropagation();
   };
@@ -88,6 +86,10 @@ export interface MenuRow {
   one?: boolean;
   /** Unfolds rows under it, and whether they show: a click leaves the menu open. */
   open?: boolean;
+  /** A click leaves the menu open: a list of things to turn on and off. */
+  stay?: boolean;
+  /** Any mark of its own, where an icon would be. */
+  mark?: JSX.Element;
   /** One of those rows. */
   sub?: boolean;
   danger?: boolean;
@@ -105,15 +107,16 @@ export function MenuItem(props: MenuRow) {
       aria-expanded={props.open}
       tabIndex={-1}
       disabled={props.disabled}
+      class="mrow"
       classList={{ sub: props.sub, del: props.danger }}
       data-tip={props.tip}
       onClick={() => {
-        const stay = props.open !== undefined;
+        const stay = props.stay || props.open !== undefined;
         props.pick();
         if (!stay) close();
       }}
     >
-      <span class={`mi ${props.tone ?? ''}`}>{props.icon && <Icon name={props.icon} size={16} />}</span>
+      <span class={`mi ${props.tone ?? ''}`}>{props.mark ?? (props.icon && <Icon name={props.icon} size={16} />)}</span>
       <span class="ml">{props.label}</span>
       <Show when={props.note}>
         <span class="dim">{props.note}</span>

@@ -4,6 +4,7 @@
  * it is a link into Stonky itself, so `?script=…` and the like take effect;
  * elsewhere, apart. Closed with the button, the ✕, Escape or a click beside it.
  */
+import { leaving } from '../lib/leave';
 import { Show } from 'solid-js';
 import { announcement, closeAnnouncement } from '../lib/announcement';
 import { Icon } from '../lib/icons';
@@ -21,7 +22,7 @@ export default function AnnouncementBanner() {
   return (
     <Show when={announcement()} keyed>
       {(a) => (
-        <div class="backdrop announce-backdrop" onPointerDown={closeAnnouncement}>
+        <div class="backdrop announce-backdrop" ref={(el) => leaving(el)} onPointerDown={closeAnnouncement}>
           <div
             class="announce-banner"
             classList={{ warn: a.tone === 'warn' }}
@@ -34,7 +35,7 @@ export default function AnnouncementBanner() {
             onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), closeAnnouncement())}
           >
             <button class="x" aria-label={tl('Close the announcement')} onClick={closeAnnouncement}>
-              <Icon name="close" size={11} stroke={2.4} />
+              <Icon name="close" size={16} />
             </button>
             <Show when={a.image}>{(src) => <img src={src()} alt="" />}</Show>
             <div class="announce-text">

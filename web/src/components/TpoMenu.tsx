@@ -3,6 +3,8 @@
  * the period, a preset, the block colouring and the levels most often turned on and
  * off, with the rest in TPO settings. Loaded the first time it is opened.
  */
+import { MenuItem } from './Menu';
+import { popMenu } from '../lib/pop-menu';
 import { For } from 'solid-js';
 import { setOverlay } from '../app/ui';
 import { tl } from '../lib/i18n';
@@ -24,7 +26,7 @@ export default function TpoMenu(props: {
   const tpoSet = (key: string, value: string) => patchPanel(props.panel.id, { tpoSettings: withTpoValue(props.panel.tpoSettings, key, value) });
   const tpoOn = (key: string) => tpoValue(props.panel.tpoSettings, key) === '1';
   return (
-    <div class="menu" style={{ left: `${Math.max(0, Math.min(props.left - 170, props.width - 250))}px`, top: '25px', width: '240px' }} onPointerDown={(e) => e.stopPropagation()}>
+    <div class="menu tpo-menu" ref={popMenu} role="menu" aria-label={tl('TPO')} style={{ left: `${Math.max(0, Math.min(props.left - 170, props.width - 270))}px`, top: '27px', width: '262px' }} onPointerDown={(e) => e.stopPropagation()}>
       {/* How long a profile runs: the one picked is remembered for the next TPO chart. */}
       <div class="menu-head">{tl('Period')}</div>
       <div class="group tpo-periods">
@@ -62,9 +64,7 @@ export default function TpoMenu(props: {
         ]}
       >
         {(mode) => (
-          <button classList={{ cur: tpoValue(props.panel.tpoSettings, 'blockMode') === mode.value }} onClick={() => tpoSet('blockMode', mode.value)}>
-            {tl(mode.label)}
-          </button>
+          <MenuItem one stay label={tl(mode.label)} on={tpoValue(props.panel.tpoSettings, 'blockMode') === mode.value} pick={() => tpoSet('blockMode', mode.value)} />
         )}
       </For>
       {/* Levels first, each with its own options indented under it and off while it is; then how the profile is drawn. */}
@@ -99,22 +99,19 @@ export default function TpoMenu(props: {
               <div class="menu-head">{tl(item.head)}</div>
             </>
           ) : (
-            <button classList={{ sub: !!item.of }} disabled={!!item.of && !tpoOn(item.of)} data-tip={item.tip} onClick={() => tpoSet(item.key, tpoOn(item.key) ? '0' : '1')}>
-              {tl(item.label)}
-              <span class={tpoOn(item.key) ? 'bull' : 'dim'}>{tl(tpoOn(item.key) ? 'on' : 'off')}</span>
-            </button>
+            <MenuItem stay sub={!!item.of} disabled={!!item.of && !tpoOn(item.of)} label={tl(item.label)} tip={item.tip} on={tpoOn(item.key)} pick={() => tpoSet(item.key, tpoOn(item.key) ? '0' : '1')} />
           )
         }
       </For>
       <hr />
-      <button
-        onClick={() => {
+      <MenuItem
+        icon="settings"
+        label={tl('TPO settings…')}
+        pick={() => {
           props.onClose();
           setOverlay({ kind: 'tpoSettings', panelId: props.panel.id });
         }}
-      >
-        {tl('TPO settings…')}
-      </button>
+      />
     </div>
   );
 }

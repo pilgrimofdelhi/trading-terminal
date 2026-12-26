@@ -4,6 +4,7 @@
  * the exchange and the day — 1200 × 630, the size a post shows whole. Copied
  * to the clipboard or saved as a PNG, made in this browser.
  */
+import { Dialog } from '../components/Dialog';
 import { createEffect, createSignal, onMount } from 'solid-js';
 import { toast } from '../lib/toasts';
 import { price } from './format';
@@ -130,16 +131,7 @@ export function PnlCard(props: { account: AccountRef; position: Position; mark: 
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
   return (
-    <div class="backdrop" onPointerDown={() => props.onClose()}>
-      <div class="dialog om-card" onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === 'Escape' && props.onClose()} tabIndex={-1}>
-        <header>
-          <span class="title caps">{tl('Share the position')}</span>
-          <span class="spacer" />
-          <span class="dim">{tl('Your address is never on it')}</span>
-          <button class="x" onClick={() => props.onClose()}>
-            esc ✕
-          </button>
-        </header>
+    <Dialog class="om-card" title={tl('Share the position')} head={<span class="dim">{tl('Your address is never on it')}</span>} onClose={() => props.onClose()}>
         <canvas ref={canvas} width={W} height={H} />
         <footer>
           <span class="om-card-opts">
@@ -159,7 +151,6 @@ export function PnlCard(props: { account: AccountRef; position: Position; mark: 
             </button>
           </span>
         </footer>
-      </div>
-    </div>
+    </Dialog>
   );
 }

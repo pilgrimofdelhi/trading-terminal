@@ -45,11 +45,11 @@ function Screen(props: { first: Answer }) {
   };
   return (
     <div class="backdrop local-signin">
-      <form class="dialog narrow" onSubmit={(e) => void submit(e)}>
+      <form class="dialog narrow" role="dialog" aria-modal="true" aria-label={tl('This Stonky server')} onSubmit={(e) => void submit(e)}>
         <header>
-          <span class="title caps">{tl('This Stonky server')}</span>
+          <span class="title">{tl('This Stonky server')}</span>
         </header>
-        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px', padding: '14px' }}>
+        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px', padding: '20px' }}>
           <Show
             when={props.first.password}
             fallback={<p class="note">{tl('It lets in the machine it runs on only. To open it from this device, set TRADOOR_LOCAL_PASSWORD on the server, restart it, and load this page again.')}</p>}

@@ -1,3 +1,4 @@
+import { popMenu } from '../lib/pop-menu';
 import { createSignal, For, Show } from 'solid-js';
 import { Icon } from '../lib/icons';
 import { allTimeframes, TIMEFRAMES, tfGroup, tfLabel, tfName } from '../lib/timeframes';
@@ -53,7 +54,7 @@ export function TimeframeMenu(props: { current: string; up: boolean; pinned?: bo
     props.onPick(tf);
   };
   return (
-    <div class="menu tf-menu" classList={{ up: props.up }} ref={props.fit} style={props.pinned ? { position: 'fixed', left: `${props.left}px`, bottom: '62px' } : props.up ? { left: `${props.left}px`, bottom: '40px' } : { left: `${props.left}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
+    <div class="menu tf-menu" classList={{ up: props.up }} ref={(el) => (popMenu(el), props.fit?.(el))} style={props.pinned ? { position: 'fixed', left: `${props.left}px`, bottom: '62px' } : props.up ? { left: `${props.left}px`, bottom: '40px' } : { left: `${props.left}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
       <Show when={folded()}>
         <div class="group tf-favs">
           <For each={favs()}>

@@ -4,6 +4,7 @@
  * in each of its drawings' style (`group`); hiding is `hidden`, which keeps a
  * drawing off the chart but in this list.
  */
+import { leaving } from '../lib/leave';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ChartController } from '../app/ui';
 import { KIND_NAMES } from '../lib/drawing-options';
@@ -77,12 +78,12 @@ export function LayersPanel(props: { target: () => ChartController | undefined; 
   );
 
   return (
-    <div class="layers" onPointerDown={(e) => e.stopPropagation()}>
+    <div class="layers" ref={(el) => leaving(el)} role="dialog" aria-label={tl('Object tree')} onPointerDown={(e) => e.stopPropagation()}>
       <header>
         <span class="ltitle">{tl('Object tree')}</span>
         <span class="lcount">{list().length}</span>
         <button class="lx" aria-label={tl('Close')} onClick={() => props.onClose()}>
-          <Icon name="close" size={14} />
+          <Icon name="close" size={16} />
         </button>
       </header>
       <div class="ltools">

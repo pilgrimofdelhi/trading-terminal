@@ -5,6 +5,8 @@
  * dialogs: some windows answer them with "no" before the reader sees them.
  * Loaded after the page.
  */
+import { leaving } from '../lib/leave';
+import { Menu, MenuItem } from './Menu';
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { tl, tlf } from '../lib/i18n';
@@ -33,11 +35,11 @@ function closeDesktop(id: string): void {
 
 export function Desktops() {
   const [editing, setEditing] = createSignal<string | null>(null);
-  const [menu, setMenu] = createSignal<{ id: string; x: number; sure: boolean } | null>(null);
+  const [menu, setMenu] = createSignal<{ id: string; x: number } | null>(null);
+  const [sure, setSure] = createSignal(false);
   let field: HTMLInputElement | undefined;
-  // A press anywhere else shuts the menu, and keeps a name being typed.
+  // A press anywhere else keeps a name being typed.
   const shut = (e: PointerEvent) => {
-    if (!(e.target as Element).closest?.('.desktop-menu')) setMenu(null);
     const id = editing();
     if (id && field && e.target !== field) commit(id, field.value);
   };
@@ -67,7 +69,8 @@ export function Desktops() {
                   onDblClick={() => setEditing(d.id)}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    setMenu({ id: d.id, x: e.currentTarget.getBoundingClientRect().left, sure: false });
+                    setSure(false);
+                    setMenu({ id: d.id, x: e.currentTarget.getBoundingClientRect().left });
                   }}
                 >
                   {label()}
@@ -102,29 +105,22 @@ export function Desktops() {
       </Show>
       <Show when={menu()}>
         {(m) => (
-          <div class="desktop-menu" role="menu" style={{ left: `${m().x}px` }}>
-            <button
-              role="menuitem"
-              onClick={() => {
-                setEditing(m().id);
-                setMenu(null);
-              }}
-            >
-              {tl('Rename')}
-            </button>
-            <button
-              role="menuitem"
-              class="danger"
+          <Menu x={m().x} y={34} label={tl('Desktops')} onClose={() => setMenu(null)}>
+            <MenuItem icon="pencil" label={tl('Rename')} pick={() => setEditing(m().id)} />
+            {/* Asked again in its own row: the layout goes with it. */}
+            <MenuItem
+              icon="trash"
+              danger
+              stay
+              label={sure() ? tl('Close it: its layout goes too') : tl('Close desktop')}
               disabled={doc.desktops.length <= 1}
-              onClick={() => {
-                if (!m().sure) return void setMenu({ ...m(), sure: true });
+              pick={() => {
+                if (!sure()) return void setSure(true);
                 closeDesktop(m().id);
                 setMenu(null);
               }}
-            >
-              {m().sure ? tl('Close it: its layout goes too') : tl('Close desktop')}
-            </button>
-          </div>
+            />
+          </Menu>
         )}
       </Show>
     </span>
@@ -166,7 +162,7 @@ export function PhoneDesktops() {
       <Show when={open()}>
         <Portal>
           <div class="mscrim" onClick={shut} />
-          <section class="mdesks" role="dialog" aria-label={tl('Desktops')}>
+          <section class="mdesks" ref={(el) => leaving(el)} role="dialog" aria-label={tl('Desktops')}>
             <div class="cap">{tl('Desktops')}</div>
             <For each={doc.desktops}>
               {(d, i) => (

@@ -4,6 +4,8 @@
  * chart, kept with the workspace (lib/info-fields). Each change shows at once;
  * Ok, or a press anywhere outside, keeps them; Cancel puts back what was there when it opened. Loaded on first use.
  */
+import { leaving } from '../lib/leave';
+import { FloatHead } from './FloatPanel';
 import { For, onMount, Show, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { defaultInfoPrefs, INFO_PLACES, isShown, type InfoPlace, type InfoPrefs } from '../lib/info-fields';
@@ -15,7 +17,7 @@ import { Icon } from '../lib/icons';
 
 const ABOUT = Object.fromEntries(FIELDS.map(([k, name, tip]) => [k, [name, tip] as const]));
 
-const WIDTH = 330;
+const WIDTH = 396;
 
 export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose(): void }) {
   const prefs = (): InfoPrefs => doc.infoBox ?? defaultInfoPrefs();
@@ -45,7 +47,7 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
   return (
     <Portal>
       <div
-        ref={box}
+        ref={(el) => leaving((box = el))}
         class="dsettings study-settings info-settings"
         role="dialog"
         aria-label={tl('Info box settings')}
@@ -54,13 +56,7 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
         onPointerDown={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
       >
-        <header onPointerDown={win.drag}>
-          <span class="title">{tl('Info box')}</span>
-          <span class="spacer" />
-          <button class="x" data-tip="Cancel (esc)" aria-label={tl('Cancel')} onClick={cancel}>
-            ✕
-          </button>
-        </header>
+        <FloatHead title={tl('Info box')} drag={win.drag} onCancel={cancel} />
         <div class="dbody">
           <label class="dplot info-at" data-tip="Where on the price pane it stands, on every chart">
             <span class="dplot-name">{tl('Position')}</span>

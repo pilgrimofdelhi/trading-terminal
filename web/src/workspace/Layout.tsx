@@ -3,6 +3,7 @@
  * by dragging a tab onto another group's centre or edge — or onto a tab
  * strip, between its tabs, which reorders them.
  */
+import { popMenu } from '../lib/pop-menu';
 import { createEffect, createSignal, ErrorBoundary, For, Match, onCleanup, Show, Switch, type JSX } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { lazy } from '../lib/lazy';
@@ -313,7 +314,7 @@ function TabsView(props: { node: TabsNode }) {
             <Icon name="splitDown" size={12} />
           </button>
           <Show when={adding()}>
-            <div class="menu" ref={menu} style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
+            <div class="menu" ref={(el) => popMenu((menu = el))} role="group" aria-label={tl('Add a panel')} style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
               <For each={PANEL_TYPES}>
                 {(type) => (
                   <button onClick={() => addHere(type, 'center')}>

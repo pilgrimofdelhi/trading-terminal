@@ -5,6 +5,8 @@
  * and the owner's own tags and notes. The list is the newest Winners study's;
  * without one, any stock is searched for. "Train my eye" is ./WinnerEye.
  */
+import { MenuGroup, MenuItem } from '../components/Menu';
+import { popMenu } from '../lib/pop-menu';
 import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show, untrack } from 'solid-js';
 import { unwrap } from 'solid-js/store';
 import type { ChartPanel } from './ChartPanel';
@@ -181,18 +183,15 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
           {tl('Show')} <span aria-hidden="true">▾</span>
         </button>
         <Show when={showing()}>
-          <div class="menu ws-show" role="group" aria-label={tl('On the chart')} onPointerDown={(e) => e.stopPropagation()}>
-            <For each={SHOWN}>
-              {([k, name]) => (
-                <label>
-                  <input type="checkbox" checked={on_(k)} onChange={() => set(k, on_(k) ? '0' : '1')} />
-                  {tl(name)}
-                </label>
-              )}
-            </For>
+          <div class="menu ws-show" ref={popMenu} role="menu" aria-label={tl('On the chart')} onPointerDown={(e) => e.stopPropagation()}>
+            <MenuGroup>
+              <For each={SHOWN}>{([k, name]) => <MenuItem stay label={tl(name)} on={on_(k)} pick={() => set(k, on_(k) ? '0' : '1')} />}</For>
+            </MenuGroup>
             <Show when={mode() !== 'eye'}>
-              <button aria-pressed={replaying()} onClick={() => (setShowing(false), chartControllers.get(chartId)?.tools?.replay())}>{tl(replaying() ? 'End the replay' : 'Replay this chart bar by bar')}</button>
-              <button onClick={() => (setShowing(false), openChartSettings({ panelId: chartId, tab: 'trends' }))}>{tl('All settings: lines, colours, limits')}</button>
+              <MenuGroup>
+                <MenuItem icon="replay" label={tl(replaying() ? 'End the replay' : 'Replay this chart bar by bar')} pick={() => (setShowing(false), chartControllers.get(chartId)?.tools?.replay())} />
+                <MenuItem icon="settings" label={tl('All settings: lines, colours, limits')} pick={() => (setShowing(false), openChartSettings({ panelId: chartId, tab: 'trends' }))} />
+              </MenuGroup>
             </Show>
           </div>
         </Show>

@@ -3,6 +3,7 @@
  * the DOM around them — toolbar, drawing rail, legend, menus — and forwards
  * pointer input.
  */
+import { popMenu } from '../lib/pop-menu';
 import { batch, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
 import { chartSettings, isTypingTarget, MAC, openChartSettings, picturing, pricePick, setPicturing, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
@@ -2405,7 +2406,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
 
       <Show when={footprintMenu()} keyed>
         {(left) => (
-          <div class="menu fp-menu" ref={fitMenu} style={{ left: `${left}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="menu fp-menu" ref={(el) => (popMenu(el), fitMenu(el))} style={{ left: `${left}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
             <div class="group">{footprintOptions()}</div>
           </div>
         )}
@@ -2413,7 +2414,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
 
       <Show when={typeMenu()} keyed>
         {(left) => (
-          <div class="menu type-menu" role="menu" style={{ left: `${Math.max(0, Math.min(left, box.clientWidth - 200))}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="menu type-menu" ref={popMenu} role="menu" style={{ left: `${Math.max(0, Math.min(left, box.clientWidth - 200))}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
             <For each={chartTypes()}>
               {(t) => (
                 <span class="type-row">

@@ -2,6 +2,10 @@
  * One drawing's settings, in tabs: style, coordinates, visibility. Every change
  * shows on the chart at once; Ok, or a press anywhere outside, saves it; Cancel puts the drawing back.
  */
+import { MenuItem } from './Menu';
+import { popMenu } from '../lib/pop-menu';
+import { leaving } from '../lib/leave';
+import { FloatActs, FloatHead } from './FloatPanel';
 import { StyleMenu } from './StyleMenu';
 import { beside, floatWindow } from '../lib/float-window';
 import { Portal } from 'solid-js/web';
@@ -172,7 +176,7 @@ export function DrawingSettings(props: {
   };
 
   let panel!: HTMLDivElement;
-  const width = isPosition(kind) ? 500 : 340;
+  const width = isPosition(kind) ? 500 : 380;
   // A press outside keeps what was changed, as Ok does; with nothing changed there is nothing to save.
   const asOpened = JSON.stringify([style(), label()]);
   const changed = () => JSON.stringify([style(), label()]) !== asOpened || JSON.stringify(points()) !== JSON.stringify(original.points);
@@ -198,23 +202,20 @@ export function DrawingSettings(props: {
     });
   });
 
+  const name = () => tl(KIND_NAMES[String(props.drawing.style.tool)] ?? KIND_NAMES[kind] ?? kind);
   return (
     <Portal>
     <div
-      ref={panel}
+      ref={(el) => leaving((panel = el))}
+      role="dialog"
+      aria-label={name()}
       classList={{ dsettings: true, wide: isPosition(kind) }}
       tabIndex={-1}
       style={win.style()}
       onContextMenu={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      <header onPointerDown={win.drag}>
-        <span class="title">{tl(KIND_NAMES[String(props.drawing.style.tool)] ?? KIND_NAMES[kind] ?? kind)}</span>
-        <span class="spacer" />
-        <button class="x" data-tip="Cancel (esc)" onClick={cancel}>
-          ✕
-        </button>
-      </header>
+      <FloatHead title={name()} drag={win.drag} onCancel={cancel} />
       <Tabs items={tabs.map((t) => ({ id: t, label: t[0]!.toUpperCase() + t.slice(1) }))} value={tab()} onChange={setTab} />
 
       <div class="dbody">
@@ -464,45 +465,39 @@ export function DrawingSettings(props: {
             {tl('Template ▾')}
           </button>
           <Show when={templateMenu()}>
-            <div class="menu up" onPointerDown={(e) => e.stopPropagation()}>
-              <button
-                onClick={() => {
+            <div class="menu up" ref={popMenu} role="menu" aria-label={tl('Template')} onPointerDown={(e) => e.stopPropagation()}>
+              <MenuItem
+                icon="pin"
+                label={tl('Save as default')}
+                pick={() => {
                   const { pane: _, ...kept } = style();
                   saveDefaultStyle(kind, kept);
                   setTemplateMenu(null);
                 }}
-              >
-                {tl('Save as default')}
-              </button>
-              <button
-                onClick={() => {
+              />
+              <MenuItem
+                icon="check"
+                label={tl('Apply default')}
+                pick={() => {
                   setStyle({ ...defaultStyle(kind), hideOn: style().hideOn ?? '', ...own() });
                   setTemplateMenu(null);
                 }}
-              >
-                {tl('Apply default')}
-              </button>
-              <button
-                onClick={() => {
+              />
+              <MenuItem
+                icon="reset"
+                label={tl('Reset to factory')}
+                pick={() => {
                   resetDefaultStyle(kind);
                   setStyle({ ...factoryStyle(kind), ...withRuns(own(), undefined) });
                   setTemplateMenu(null);
                 }}
-              >
-                {tl('Reset to factory')}
-              </button>
+              />
               <hr />
               <StyleMenu kind={kind} style={style()} onApply={(s) => setStyle({ ...style(), ...s })} onDone={() => setTemplateMenu(null)} />
             </div>
           </Show>
         </div>
-        <span class="spacer" />
-        <button class="dbtn" onClick={cancel}>
-          {tl('Cancel')}
-        </button>
-        <button class="dbtn primary" onClick={ok}>
-          {tl('Ok')}
-        </button>
+        <FloatActs onCancel={cancel} onOk={ok} />
       </footer>
     </div>
     </Portal>
@@ -836,7 +831,7 @@ function Picker(props: { tip: string; narrow?: boolean; options: { value: string
         {current().body}
       </button>
       <Show when={open()}>
-        <div class="pickmenu">
+        <div class="pickmenu" ref={popMenu}>
           <For each={props.options}>
             {(o) => (
               <button
@@ -874,7 +869,7 @@ function ExtendChecks(props: { flag(key: string, fallback?: boolean): boolean; s
           <span class="caret">{open() ? '▴' : '▾'}</span>
         </button>
         <Show when={open()}>
-          <div class="pickmenu">
+          <div class="pickmenu" ref={popMenu}>
             <label class="dcheck">
               <input type="checkbox" checked={left()} onChange={(e) => props.set('extendLeft', e.currentTarget.checked)} />
               {tl('Extend lines left')}

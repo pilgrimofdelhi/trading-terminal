@@ -4,6 +4,7 @@
  * and what adding would do. The stop is a plan and, if asked for, a price alert:
  * no order is sent from here. Loaded with the first chart of a stock held.
  */
+import { leaving } from '../lib/leave';
 import { createEffect, createMemo, createResource, createSignal, For, on, onMount, Show } from 'solid-js';
 import { useDismiss } from '../lib/dismiss';
 import { tl, tlf } from '../lib/i18n';
@@ -173,7 +174,7 @@ function Pop(props: { label: string; onClose(): void; children: import('solid-js
   });
   return (
     <div
-      ref={box}
+      ref={(el) => leaving((box = el), 90)}
       class="mypos-box"
       role="dialog"
       aria-label={props.label}

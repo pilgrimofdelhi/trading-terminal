@@ -9,6 +9,7 @@
  * read as the list is scrolled up; while open and on screen it asks for what
  * is new every few seconds, and nothing while it is shut.
  */
+import { leaving } from '../lib/leave';
 import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { api, catalog, errorText, type MessengerMessage, type Product } from '../lib/api';
@@ -258,7 +259,7 @@ export function Messenger(props: { onClose(): void }) {
   const held = () => accountsOnly() && !as();
 
   return (
-    <section class="msgr" role="dialog" aria-label={tl('Stonky messenger')} onPointerDown={(e) => e.stopPropagation()}>
+    <section class="msgr" ref={(el) => leaving(el)} role="dialog" aria-label={tl('Stonky messenger')} onPointerDown={(e) => e.stopPropagation()}>
       <header>
         <Icon name="chat" size={14} />
         <span class="title">{tl('Stonky messenger')}</span>
@@ -267,7 +268,7 @@ export function Messenger(props: { onClose(): void }) {
           {online() || '·'} {tl('online')}
         </span>
         <button class="x" aria-label={tl('Close Stonky messenger')} data-tip="Close · Esc" onClick={() => props.onClose()}>
-          ✕
+          <Icon name="close" size={16} />
         </button>
       </header>
       {/* Said always: the bait a link cannot carry is talk, and talk is answered here. */}

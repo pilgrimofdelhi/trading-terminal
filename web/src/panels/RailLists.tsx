@@ -1,4 +1,5 @@
 /** The lists the drawing rail's buttons open (panels/DrawingRail): a group's tools, what to lock or hide, what to delete. Loaded as the first opens. */
+import { popMenu } from '../lib/pop-menu';
 import { For, type JSX, Show } from 'solid-js';
 import { armedTool, chartView, setArmedTool, setChartView, toolKey, type ChartController, type ChartView } from '../app/ui';
 import { tl, tlf } from '../lib/i18n';
@@ -18,7 +19,7 @@ export interface RailListProps {
 
 export default function RailList(props: RailListProps) {
   const Box = (p: { children: JSX.Element }) => (
-    <div class="menu rflyout" style={{ left: `${props.at.x}px`, top: `${props.at.y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+    <div class="menu rflyout" ref={popMenu} role="group" style={{ left: `${props.at.x}px`, top: `${props.at.y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
       {p.children}
     </div>
   );

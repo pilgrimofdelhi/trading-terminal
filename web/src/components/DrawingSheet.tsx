@@ -5,6 +5,7 @@
  * keep it in the chart's bottom bar, and the magnet, the lock and the eye,
  * undo and the drawings' delete along its foot.
  */
+import { leaving } from '../lib/leave';
 import { createSignal, For, Show } from 'solid-js';
 import { armedTool, chartView, cycleMagnet, magnet, setArmedTool, setChartView, setLayersOpen, type ChartController, type ChartView } from '../app/ui';
 import { tl, tlf } from '../lib/i18n';
@@ -50,7 +51,7 @@ export function DrawingSheet(props: { target: () => ChartController | undefined;
   return (
     <>
       <div class="mscrim" onClick={() => props.onClose()} />
-      <div class="dsheet" role="dialog" aria-label={tl('Drawings')}>
+      <div class="dsheet" ref={(el) => leaving(el)} role="dialog" aria-label={tl('Drawings')}>
         <header>
           <span class="ds-grab" aria-hidden="true" />
           <span class="ds-title">{tl('Drawings')}</span>
