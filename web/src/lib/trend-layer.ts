@@ -20,6 +20,8 @@ export interface LayerInput {
   low: Float64Array;
   close: Float64Array;
   volume: Float64Array;
+  /** The chart's Pocket Pivot Volume marks the Bull Snorts already. */
+  snortsDrawn?: boolean;
   look: Look;
   /** A colour of the chart's by name. */
   theme(name: string): string;
@@ -60,8 +62,13 @@ class Part {
   plot(kind: 'line' | 'histogram' | 'level', colour: number, width: number, style: number, title: string, series: ArrayLike<number>): void {
     this.add(['plot', kind, colour, Math.round(width * 10), style, 0, 0, title], series);
   }
-  dots(colour: number, on: ArrayLike<number>): void {
-    this.add(['mark', 0, colour, ''], on);
+  /** A shape under a bar's low (●, ■), clear of the others there; its words when the pointer is on it. */
+  under(colour: number, shape: string, words: string, i: number): void {
+    this.add(['label', colour, 0, 5, 1, 0, `${shape}\u001f${words}`], [i, 0]);
+  }
+  /** The chart's own volume bars, a colour each; 0 leaves one as it is. */
+  volumes(colours: ArrayLike<number>): void {
+    this.add(['volumes'], colours);
   }
   bg(colours: ArrayLike<number>): void {
     this.add(['bg'], colours);
@@ -136,6 +143,39 @@ export function pocketPivots(close: Float64Array, volume: Float64Array): Float64
     for (let k = i - 10; k < i; k += 1) if (close[k]! < close[k - 1]!) most = Math.max(most, volume[k]!);
     return volume[i]! > most ? 1 : 0;
   });
+}
+
+/** The average volume of the 50 bars to each, itself among them; NaN before there are. */
+function usual(volume: Float64Array): Float64Array {
+  let sum = 0;
+  return volume.map((v, i) => {
+    sum += v - (i >= 50 ? volume[i - 50]! : 0);
+    return i >= 49 ? sum / 50 : NaN;
+  });
+}
+
+/** The bars on more than their average volume that are no pocket pivot by name: 1 closed up, −1 down, 0 neither. As the same indicator. */
+export function loudBars(close: Float64Array, volume: Float64Array): Float64Array {
+  const avg = usual(volume);
+  return close.map((c, i) => (i > 0 && volume[i]! > avg[i]! ? Math.sign(c - close[i - 1]!) : 0));
+}
+
+/** How many times the average volume a Bull Snort had, by bar, or 0: three times or more, closed in the top 35% of its range and up (crates/screens `bull_snort`). */
+export function bullSnorts(high: Float64Array, low: Float64Array, close: Float64Array, volume: Float64Array): Float64Array {
+  const avg = usual(volume);
+  return close.map((c, i) => {
+    const range = high[i]! - low[i]!;
+    return avg[i]! > 0 && volume[i]! >= 3 * avg[i]! && range > 0 && c >= low[i]! + 0.65 * range && c > close[i - 1]! ? volume[i]! / avg[i]! : 0;
+  });
+}
+
+const PPV = 'fx-tradoor.ppv';
+/** The place of "Bull Snort" among that indicator's settings (crates/frost-script/sources/ppv.frost). */
+export const SNORT_INPUT = 12;
+/** Whether a chart's Pocket Pivot Volume, on and shown, marks the Bull Snorts itself. */
+export function marksSnorts(studies: string, hidden: string): boolean {
+  const off = hidden.split(',');
+  return studies.split(',').some((id) => (id === PPV || id.startsWith(`${PPV}:`)) && !off.includes(id) && !(Number(id.split(':')[1 + SNORT_INPUT]) < 0));
 }
 
 export function drawTrends(o: LayerInput): StrategyDrawing[] {
@@ -226,8 +266,20 @@ if (words) {
     const q = pen('trAvg');
     main.plot('line', rgba(q.colour), q.width, q.line, tl('30-week average'), joined(time, o.history.weeks.map((w) => [w.day, w.average] as const)));
   }
+  const pivots = pocketPivots(o.close, o.volume);
+  // Nearest the candle, as the indicator's own; none twice where that is on the chart with them.
+  if (on('trSnort') && !o.snortsDrawn) {
+    const c = ink('trSnort');
+    bullSnorts(o.high, o.low, o.close, o.volume).forEach((times, i) => times && main.under(c, '■', `${tl('Bull Snort')} · ${times.toFixed(1)}× ${tl('average volume')}`, i));
+  }
   if (on('trPivot')) {
-    main.dots(ink('trPivot'), pocketPivots(o.close, o.volume));
+    pivots.forEach((yes, i) => yes && main.under(ink('trPivot'), '●', tl('Pocket pivot'), i));
+  }
+  if (on('trLoud')) {
+    const [up, down, pivot, rest] = [on('trLoudUp') ? ink('trLoudUp') : 0, on('trLoudDown') ? ink('trLoudDown') : 0, on('trPivot') ? ink('trPivot') : 0, rgba(theme('text'), 0.22)];
+    const loud = loudBars(o.close, o.volume);
+    // As the indicator's bars: a pocket pivot's own colour first.
+    main.volumes(loud.map((way, i) => (pivots[i] && pivot) || (way > 0 ? up : way < 0 ? down : 0) || rest));
   }
   for (const t of read.trends) {
     if (t.kind === 'false') continue;

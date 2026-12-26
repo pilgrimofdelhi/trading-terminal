@@ -45,7 +45,7 @@ const HEIGHT_KEY = 'winnerStudy.height';
 const CHART_LEAST = 200;
 const TABLE_LEAST = 64;
 /** The Show menu's switches: the same keys as Chart settings → Trends. */
-const SHOWN: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['trPivot', 'Pocket pivots'], ['trFalse', 'False starts'], ['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Sales and profit growth']];
+const SHOWN: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['trPivot', 'Pocket pivots'], ['trSnort', 'Bull Snorts'], ['trLoud', 'Above-average volume'], ['trFalse', 'False starts'], ['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Sales and profit growth']];
 
 export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; chart: typeof ChartPanel }) {
   const id = props.panel.id;
@@ -338,6 +338,8 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
               <Show when={on_('trFalse')}><span><b>×</b> {tlf('False start: rose under {0}%', limitOf(look()))}</span></Show>
               <Show when={on_('trRests')}><span><i class="dash" style={{ 'border-color': swatch('trRests') }} />{tlf('Rest: {0} weeks or more without a new high', restOf(look()))}</span></Show>
               <Show when={on_('trPivot')}><span><i class="dot" style={{ background: swatch('trPivot') }} />{tl('Pocket pivot')}</span></Show>
+              <Show when={on_('trSnort')}><span><i style={{ background: swatch('trSnort') }} />{tl('Bull Snort')}</span></Show>
+              <Show when={on_('trLoud')}><span data-tip={tl('Volume bars above the 50-bar average: up, down')}><Show when={on_('trLoudUp')}><i class="bar" style={{ background: swatch('trLoudUp') }} /></Show><Show when={on_('trLoudDown')}><i class="bar" style={{ background: swatch('trLoudDown') }} /></Show>{tl('High volume')}</span></Show>
             </p>
             <div class="ws-chart" ref={host}>
               <Show when={market()} fallback={<p class="el-empty">{tl('Search a stock to see its trends.')}</p>}>

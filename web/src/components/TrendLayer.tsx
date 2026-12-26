@@ -11,14 +11,14 @@ import { errorText } from '../lib/api';
 import { tl } from '../lib/i18n';
 import { stockExchange } from '../lib/markets';
 import { themeDefault } from '../lib/themes';
-import { drawTrends } from '../lib/trend-layer';
+import { drawTrends, marksSnorts } from '../lib/trend-layer';
 import { marketDays, setDrawnOn, stockHistory, waiting } from '../lib/winner-study-live';
 import { type History, lastFinished, type MarketDay } from '../lib/winner-study';
 import { UI_THEME } from '../lib/theme';
 import { trendOn } from '../lib/trend-options';
 import './trend-layer.css';
 
-export default function TrendLayer(props: { sid: string; market: string; bars: ChartBars | null; look: Record<string, string>; replay: number | null }) {
+export default function TrendLayer(props: { sid: string; market: string; bars: ChartBars | null; look: Record<string, string>; replay: number | null; studies: string; hidden: string }) {
   const [got, setGot] = createSignal<{ market: string; day: string | undefined; history: History; days: MarketDay[] } | null>(null);
   const [trouble, setTrouble] = createSignal('');
   const here = () => stockExchange(props.market) !== null || /^index:EYE_/.test(props.market);
@@ -76,7 +76,7 @@ export default function TrendLayer(props: { sid: string; market: string; bars: C
   const theme = (name: string) => props.look[name] || themeDefault(name) || UI_THEME.find((t) => t.name === name)?.value || (name.startsWith('ink') ? '' : '#808080');
   createEffect(() => {
     const [g, b] = [got(), bars()];
-    const list = g && b && g.market === b.market ? drawTrends({ history: g.history, market: g.days, time: b.time, high: b.high, low: b.low, close: b.close, volume: b.volume, look: props.look, theme, tl }) : [];
+    const list = g && b && g.market === b.market ? drawTrends({ history: g.history, market: g.days, time: b.time, high: b.high, low: b.low, close: b.close, volume: b.volume, snortsDrawn: marksSnorts(props.studies, props.hidden), look: props.look, theme, tl }) : [];
     send({ t: 'pageDrawing', id: props.sid, list });
     if (list.length && b) setDrawnOn({ sid: props.sid, market: b.market, timeframe: b.timeframe, from: b.time[0]!, to: b.time.at(-1)!, bars: b.time.length });
   });

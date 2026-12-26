@@ -554,6 +554,8 @@ pub struct FormulaArt {
     pub backgrounds: Vec<Vec<u32>>,
     /// A colour a bar; 0 leaves a candle as it is.
     pub bar_colors: Vec<u32>,
+    /// A colour a bar for the chart's own volume; 0, or a bar past them, leaves it as it is.
+    pub volume_colors: Vec<u32>,
     pub lines: Vec<ArtLine>,
     pub labels: Vec<ArtLabel>,
     pub boxes: Vec<ArtBox>,

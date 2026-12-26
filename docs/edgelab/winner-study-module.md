@@ -12,6 +12,9 @@ The same as in the [Winners study](winners-study.md), from the same code (`crate
 - **Top**: the highest close from the start to the end. Known only afterwards; one still going has none.
 - **Pocket pivot**: on the chart, its own bars by the rule and in the colour of the Pocket Pivot Volume indicator: a bar that closed up on more volume than any down bar of the ten before, so a weekly chart marks weeks. In the table, the days, by the same rule. A setup's figure (Facts) is the Winners study's, by the Screener's rule, which also asks for a close over the 50-day average: it can be lower.
 
+- **Bull Snort**: the indicator's: three times the 50-bar average volume or more, closed up and in the top 35% of the bar's range. Where that indicator is on the chart and marks them itself, they are not marked twice.
+- **Above-average volume**: the chart's own volume bars in the indicator's colours: pocket pivots, then up and down bars on more than the 50-bar average, the rest grey. A spike far over the others in view is cut, as in the indicator.
+
 Two limits are the owner's (Chart settings → Trends), so the page applies them, not the server:
 
 - **A trend is a rise of** 20% from the start's close to the top. One that ended with less is a **false start**. One still over the average with less is **too early to tell**, never a false start.

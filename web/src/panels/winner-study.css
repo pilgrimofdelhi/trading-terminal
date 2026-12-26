@@ -38,6 +38,7 @@
 .ws-key i { flex: none; width: 10px; height: 10px; border-radius: 2px; }
 .ws-key i.line { height: 2px; width: 14px; }
 .ws-key i.dot { width: 8px; height: 8px; border-radius: 50%; }
+.ws-key i.bar { width: 5px; height: 11px; border-radius: 0; }
 .ws-key i.dash { border: 1px dashed; background: none; }
 .ws-chart { position: relative; flex: 1; min-height: 320px; display: flex; border-top: 1px solid var(--border); }
 .ws-chart > .el-empty { margin: auto; }

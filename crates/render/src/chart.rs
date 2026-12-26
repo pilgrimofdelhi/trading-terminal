@@ -1535,6 +1535,10 @@ impl Chart {
                     let Some(c) = take(n) else { return };
                     art.bar_colors = colours(c);
                 }
+                ["volumes"] => {
+                    let Some(c) = take(n) else { return };
+                    art.volume_colors = colours(c);
+                }
                 ["line", color, width, style, extend] => {
                     let Some(&[x1, y1, x2, y2]) = take(4) else { return };
                     art.lines.push(ArtLine { x1, y1, x2, y2, color: int(color), width: int(width) as f32 / 10.0, style: small(style), extend: small(extend) });
@@ -3565,6 +3569,11 @@ impl Chart {
         }
     }
 
+    /// The colour the page gives the chart's own volume at bar `i`, where it does.
+    fn volume_rgba(&self, i: usize) -> Option<Color> {
+        self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.volume_colors.get(i).copied()).filter(|c| *c != 0).last().map(|c| self.ink(c))
+    }
+
     /// A script's colour for candle `i`, where one colours them.
     fn bar_rgba(&self, i: usize) -> Option<Color> {
         self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.bar_colors.get(i).copied()).filter(|c| *c != 0).last().map(|c| self.ink(c))
@@ -3955,7 +3964,10 @@ impl Chart {
         // A script's volume band (Pocket Pivot Volume) stands where these bars would: they give way to it.
         let banded = self.visible_studies().any(|(_, s)| s.art.as_ref().is_some_and(|a| a.band));
         if !tpo && !foot && !self.hidden.contains("volume") && !banded {
-            let max_vol = (i0..=i1).filter_map(|i| self.bar(i)).map(|b| b.volume).fold(0.0, f64::max);
+            let seen: Vec<f64> = (i0..=i1).filter_map(|i| self.bar(i)).map(|b| b.volume).collect();
+            // Coloured by the page, every bar is there to be read: one of 30 × the usual is cut, as a script's `clipspikes`.
+            let coloured = self.formulas.iter().any(|s| !self.hidden.contains(&s.id) && s.art.as_ref().is_some_and(|a| !a.volume_colors.is_empty()));
+            let max_vol = if coloured { spike_cut(&seen).unwrap_or(0.0) } else { seen.iter().copied().fold(0.0, f64::max) };
             if max_vol > 0.0 {
                 let share = self.volume_share();
                 // Standing on the overlays, where a script lies along the foot.
@@ -3972,11 +3984,14 @@ impl Chart {
                     let values: Vec<Option<f64>> = (0..=i1).map(|i| self.bar(i).map(|b| b.volume)).collect();
                     let ink = |i: usize, _: f64| {
                         let b = self.bar(i)?;
+                        if let Some(c) = self.volume_rgba(i) {
+                            return Some(c);
+                        }
                         let c = if b.close >= b.open { up } else { down };
                         Some(if ty.is_bars() { c } else { c.with_alpha(255) })
                     };
                     let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| top + h * (1.0 - (v / max_vol) as f32), |_: usize| false);
-                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, column, by_volume: by_volume.as_deref(), apart: self.spaced(), ground: t.background, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
+                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, column, by_volume: by_volume.as_deref(), apart: self.spaced(), ground: t.background, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: coloured.then_some((0.0, max_vol)) };
                     crate::plots::paint(f, ty, &values, i0, i1, &plotting);
                 }
             }
@@ -8112,6 +8127,23 @@ mod tests {
         c.set_formula("fx-tradoor.cvdaggregated", "CVD Aggregated", "pane\t1\nplot\tline\t-\t15\t0\t0\t0\tBinance\nplot\tline\t-\t15\t0\t0\t0\tTotal\n", &values, false);
         c.render(1_800_000_000_000);
         assert!(c.panes.iter().all(|p| !p.over) && c.panes.len() == stacked + 1);
+    }
+
+    #[test]
+    fn the_page_colours_the_charts_own_volume_bar_by_bar() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let of = |c: &mut Chart, k: [u8; 4]| c.render(1_800_000_000_000).colors.chunks(4).filter(|v| *v == k).count();
+        let (up, down) = (c.theme.study_up.with_alpha(c.theme.volume_alpha), c.theme.study_down.with_alpha(c.theme.volume_alpha));
+        let own = |c: &mut Chart| of(c, [up.r, up.g, up.b, up.a]) + of(c, [down.r, down.g, down.b, down.a]);
+        let before = own(&mut c);
+        // The last bar but one; 0 leaves the others as they are.
+        let values: Vec<f64> = (0..n).map(|i| if i == n - 2 { f64::from(0x1234_56ff_u32) } else { 0.0 }).collect();
+        c.set_formula("ws", "Trends", "pane\t0\nvolumes\n", &values, false);
+        let one = of(&mut c, [0x12, 0x34, 0x56, 0xff]);
+        assert!(one > 0 && own(&mut c) == before - one, "{one} of {before}");
+        c.set_hidden("ws");
+        assert_eq!(own(&mut c), before, "hidden, the volume is its own again");
     }
 
     #[test]

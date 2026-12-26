@@ -988,48 +988,73 @@ const hearEngine = (ctx) =>
     };
   });
 
-/** The Winner Study's pocket pivots are the Pocket Pivot Volume indicator's: a dot over each of its blue bars and no other, by the day and by the week. */
+/** The Winner Study's pocket pivots, Bull Snorts and loud volume are the Pocket Pivot Volume indicator's: the same bars and no other, by the day and by the week. */
 async function winnerPivots(browser) {
   const start = MOCK_WSTUDY.stocks[WS_STOCK].history.trends.filter((t) => t.rise >= 20)[1].start;
-  for (const timeframe of ['1d', '1w']) {
-    // His dots magenta, and of the rest of the layer nothing: any magenta over the volume is a dot.
-    const off = Object.fromEntries(['trStart', 'trEnd', 'trFalse', 'trAvg', 'trSetup', 'trTop', 'trRests', 'trRibbon', 'trOver', 'trUnder', 'trBreadth', 'trMovers', 'trGrowth'].map((k) => [k, '0']));
-    const ws = { mode: 'trend', market: `index:${WS_STOCK}`, pick: start, list: false, facts: false, table: false, chart: { timeframe, studies: 'fx-tradoor.ppv', chartTheme: { ...off, trPivotC: '#ff00ff', inkSignal: '#00ffff' } } };
+  // Of the rest of the layer nothing; each thing looked for in a colour nothing else has.
+  const off = Object.fromEntries(['trStart', 'trEnd', 'trFalse', 'trAvg', 'trSetup', 'trTop', 'trRests', 'trRibbon', 'trOver', 'trUnder', 'trBreadth', 'trMovers', 'trGrowth'].map((k) => [k, '0']));
+  const ink = { trPivotC: '#ff00ff', inkSignal: '#00ffff', inkSpark: '#ffff00', inkBull2: '#00ff00', inkBear2: '#ff0000' };
+  const look = async (timeframe, studies, theme, name) => {
+    const ws = { mode: 'trend', market: `index:${WS_STOCK}`, pick: start, list: false, facts: false, table: false, chart: { timeframe, studies, chartTheme: { ...off, ...ink, ...theme } } };
     const { context, page, errors } = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}`, ws }, async () => null, {}, winnerStudyRoutes({}).route);
-    await page.waitForSelector('.ws-chart .pane-legend', { timeout: 15_000 });
+    await page.waitForSelector('.ws-chart .legend', { timeout: 15_000 });
     await page.waitForTimeout(3500);
     await page.mouse.move(5, 5);
     await page.waitForTimeout(300);
     const box = await page.locator('.ws-chart .canvasbox').boundingBox();
     const png = (await page.screenshot({ clip: box })).toString('base64');
-    const { dots, bars } = await page.evaluate(async (src) => {
+    const seen = await page.evaluate(async (src) => {
       const img = new Image();
       img.src = `data:image/png;base64,${src}`;
       await img.decode();
       const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
       c.drawImage(img, 0, 0);
       const { data, width, height } = c.getImageData(0, 0, img.width, img.height);
-      // The middle of each run of columns with that colour in it, left of the price scale.
-      const runs = (is) => {
+      // The runs of columns with that colour in them, left of the price scale and of the indicator's table.
+      // `tall`: so many pixels one over the other, as a bar has and a figure's letters have not.
+      const runs = (is, tall = 1) => {
         const out = [];
         let from = -1;
-        for (let x = 0; x < width - 70; x += 1) {
-          let any = false;
-          for (let y = 0; y < height && !any; y += 1) any = is(data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3));
+        for (let x = 0; x < width - 220; x += 1) {
+          let [any, k] = [false, 0];
+          for (let y = 0; y < height && !any; y += 1) any = (k = is(...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)) ? k + 1 : 0) >= tall;
           if (any && from < 0) from = x;
           if (!any && from >= 0) out.push([from, x - 1]), (from = -1);
         }
         if (from >= 0) out.push([from, width]);
         return out;
       };
-      return { dots: runs(([r, g, b]) => r > 200 && g < 60 && b > 200), bars: runs(([r, g, b]) => r < 60 && g > 200 && b > 200) };
+      const [hi, lo] = [(v) => v > 200, (v) => v < 60];
+      return { dots: runs((r, g, b) => hi(r) && lo(g) && hi(b)), pivots: runs((r, g, b) => lo(r) && hi(g) && hi(b)), snorts: runs((r, g, b) => hi(r) && hi(g) && lo(b)), up: runs((r, g, b) => lo(r) && hi(g) && lo(b), 12), down: runs((r, g, b) => hi(r) && lo(g) && lo(b), 12) };
     }, png);
-    const within = (a, b) => a.every(([x, y]) => b.some(([p, q]) => p <= y + 1 && q >= x - 1));
-    check(`winner pivots: a dot over each of the indicator’s, ${timeframe}`, bars.length > 2 && within(dots, bars) && within(bars, dots), `${dots.length} dots ${bars.length} bars · ${JSON.stringify(dots)} · ${JSON.stringify(bars)}`);
-    if (args.includes('--wstudy-shot')) await page.screenshot({ path: `${args[args.indexOf('--wstudy-shot') + 1]}/pivots-${timeframe}.png` });
-    check(`winner pivots: no page errors, ${timeframe}`, errors.length === 0, errors.join(' | '));
+    if (args.includes('--wstudy-shot')) await page.screenshot({ path: `${args[args.indexOf('--wstudy-shot') + 1]}/${name}-${timeframe}.png` });
+    check(`winner pivots: no page errors, ${name}, ${timeframe}`, errors.length === 0, errors.join(' | '));
     await context.close();
+    return seen;
+  };
+  // The invented stock has no Bull Snort: two days are given one, the last of their weeks, the second loud enough for its week; a third is loud alone.
+  const bars = MOCK_WSTUDY.stocks[WS_STOCK].bars;
+  const was = structuredClone(bars);
+  const from = bars.findIndex((b) => b[0] >= Date.parse(`${start}T00:00:00Z`));
+  for (const [k, times] of [[5, 6], [12, 6], [25, 40]]) {
+    let i = from + k * 5;
+    while (new Date(bars[i][0]).getUTCDay() !== 5) i += 1;
+    const top = Math.round(Math.max(...bars.slice(i - 5, i + 1).map((b) => b[2])) * 101) / 100;
+    [bars[i][2], bars[i][4], bars[i][5]] = [top, top, bars[i][5] * times];
   }
+  const within = (a, b) => a.every(([x, y]) => b.some(([p, q]) => p <= y + 1 && q >= x - 1));
+  const same = (a, b) => within(a, b) && within(b, a);
+  for (const timeframe of ['1d', '1w']) {
+    const [theirs, ours] = await Promise.all([
+      look(timeframe, 'fx-tradoor.ppv', { trSnort: '0', trLoud: '0' }, 'indicator'),
+      look(timeframe, '', { trPivotC: '#00ffff' }, 'layer'),
+    ]);
+    const both = (k) => `${ours[k].length} of ${theirs[k].length} · ${JSON.stringify(ours[k])} · ${JSON.stringify(theirs[k])}`;
+    check(`winner pivots: a dot over each of the indicator’s, ${timeframe}`, theirs.pivots.length > 2 && same(theirs.dots, theirs.pivots) && same(ours.pivots, theirs.pivots), both('pivots'));
+    check(`winner pivots: its Bull Snorts, ${timeframe}`, same(ours.snorts, theirs.snorts) && theirs.snorts.length === (timeframe === '1w' ? 1 : 2), both('snorts'));
+    check(`winner pivots: its loud volume, up and down, ${timeframe}`, theirs.up.length + theirs.down.length > 2 && same(ours.up, theirs.up) && same(ours.down, theirs.down), `${both('up')} | ${both('down')}`);
+  }
+  bars.splice(0, bars.length, ...was);
 }
 
 /** The Winner Study: the list, a stock searched by hand, the table's zoom, what is switched off, notes, and what goes out (--wstudy-shot DIR). */
@@ -1118,7 +1143,7 @@ async function winnerStudy(browser) {
   check('winner study: one Show button in place of a row of them', (await page.locator('.ws-head .ws-chip').allInnerTexts()).map((t) => t.replace('▾', '').trim()).join() === 'Show,List,Facts,Table');
   await page.locator('.ws-pop > button').click();
   await picture(page, 'show-menu');
-  check('winner study: its menu has a tick a part', (await page.locator('.ws-show [role=menuitemcheckbox][aria-checked=true]').count()) === 5 && (await page.locator('.ws-show [role=menuitemcheckbox]').count()) === 6);
+  check('winner study: its menu has a tick a part', (await page.locator('.ws-show [role=menuitemcheckbox][aria-checked=true]').count()) === 7 && (await page.locator('.ws-show [role=menuitemcheckbox]').count()) === 8);
   await page.locator('.ws-show button', { hasText: 'growth' }).click();
   await page.waitForTimeout(500);
   check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
