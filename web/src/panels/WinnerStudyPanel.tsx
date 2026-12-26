@@ -12,7 +12,7 @@ import { unwrap } from 'solid-js/store';
 import type { ChartPanel } from './ChartPanel';
 import { Segmented } from '../components/controls';
 import { chartSlot, send } from '../engine/client';
-import { chartControllers, controllersChanged, openChartSettings, setOverlay, studyKeys } from '../app/ui';
+import { chartControllers, controllersChanged, openChartSettings, setOverlay, setStudyKeys } from '../app/ui';
 import { useDismiss } from '../lib/dismiss';
 import { pointerDrag } from '../lib/drag';
 import { clearPref, readPref, writePref } from '../lib/prefs';
@@ -91,8 +91,8 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   createEffect(() => {
     if (mode() === 'eye') return;
     const keys = { panel: id, chart: chartId };
-    studyKeys.push(keys);
-    onCleanup(() => studyKeys.splice(studyKeys.indexOf(keys), 1));
+    setStudyKeys((l) => [...l, keys]);
+    onCleanup(() => setStudyKeys((l) => l.filter((k) => k !== keys)));
   });
   // Its chart, kept beside the layout as the training view's is; what is set on it is kept with this panel.
   if (!detached[chartId]) holdDetached({ ...(newPanel('chart') as ChartPanelState), ...first.chart, id: chartId, link: null, market: first.market } as ChartPanelState);

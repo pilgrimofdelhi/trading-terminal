@@ -360,7 +360,7 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   // A Winner Study in use, or open over the workspace, has a chart of its own.
-  const study = studyKeys.findLast((k) => detached[k.panel] || focusedPanel()?.id === k.panel);
+  const study = studyKeys().findLast((k) => detached[k.panel] || focusedPanel()?.id === k.panel);
   const panel = training ? detached[TRAINING_CHART] : ((study && detached[study.chart]) ?? focusedPanel() ?? targetChart());
   if (!panel) return;
   if (panel.type === 'chart' && (e.key === 'Escape' || e.key === 'Enter' || e.key === 'Delete' || e.key === 'Backspace')) {
@@ -961,8 +961,8 @@ export function App() {
       <Show when={barOff('foot')}>
         <ShowBar bar="foot" />
       </Show>
-      {/* With a chart to draw on, and no section open over it. A phone has its starred tools in the chart's bottom bar instead. */}
-      <Show when={!mobile() && favsOnChart() && drawFavs().length > 0 && (trainingOpen() || (chartShown() && !sectionOpen()))}>
+      {/* With a chart to draw on, the Winner Study's own too, and no other section open over it. A phone has its starred tools in the chart's bottom bar instead. */}
+      <Show when={!mobile() && favsOnChart() && drawFavs().length > 0 && (trainingOpen() || studyKeys().some((k) => detached[k.panel]) || (!sectionOpen() && (chartShown() || studyKeys().length > 0)))}>
         <FavBar />
       </Show>
       <Overlays />

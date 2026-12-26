@@ -1341,6 +1341,21 @@ async function winnerStudy(browser) {
   await typed.page.locator('button[aria-label="More sections"]').click();
   await typed.page.locator('.tsb-menu button', { hasText: 'Winner Study' }).click();
   await typed.page.waitForSelector('.sdr .ws-chart .pane-legend', { timeout: 15_000 });
+  // The favourite tools are there for its chart, and draw on it; none in "Train my eye".
+  check('winner study: the favourites bar is over it', (await typed.page.locator('.favbar').count()) === 1);
+  await typed.page.locator('.favbar button').nth(1).click();
+  const plot = await typed.page.locator('.sdr .ws-chart .canvasbox').boundingBox();
+  await typed.page.mouse.click(plot.x + plot.width * 0.4, plot.y + 160);
+  await typed.page.waitForTimeout(700);
+  const drew = typed.sent['/api/drawings'] ?? [];
+  check('winner study: and draws there', drew.length === 1 && drew[0].kind === 'horizontal' && (await typed.page.locator('.favbar button.on').count()) === 0, JSON.stringify(drew).slice(0, 200));
+  await typed.page.keyboard.press('Delete');
+  if (dir) await typed.page.screenshot({ path: `${dir}/favourites.png` });
+  await typed.page.locator('.sdr .ws-head button', { hasText: 'Train my eye' }).click();
+  await typed.page.waitForTimeout(500);
+  check('winner study: no favourites bar in Train my eye', (await typed.page.locator('.favbar').count()) === 0);
+  await typed.page.locator('.sdr .ws-head button', { hasText: 'Whole history' }).click();
+  await typed.page.waitForSelector('.sdr .ws-chart .pane-legend', { timeout: 15_000 });
   await typed.page.keyboard.type('MACPOWER');
   await typed.page.waitForTimeout(900);
   await typed.page.keyboard.press('Enter');
