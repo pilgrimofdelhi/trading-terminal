@@ -594,6 +594,9 @@ fn a_stock_s_history_has_the_study_s_own_cases_and_reads_nothing_ahead() {
             early += (t.setup.is_none() && d(&t.start) < k.m.nifty[200].day) as usize;
         }
         cases.extend(h.trends.into_iter().filter_map(|t| t.case));
+        // Results stand on the day they count from, not on an estimated one before it.
+        let counted: Vec<String> = reports(&k.quarters[&s.symbol], &k.came, Some(60)).iter().map(|r| day_str(r.known)).collect();
+        assert!(!h.quarters.is_empty() && h.quarters.iter().any(|g| g.source == "estimated") && h.quarters.iter().all(|g| counted.contains(&g.day)));
         // As of a day: what a market that ended on it says, its results and figures as well.
         let (then, there) = (of(s, Some(upto)), stock::history(&short, &short_days, &s.symbol, Some(s), 60, None).unwrap());
         assert_eq!(then, there);

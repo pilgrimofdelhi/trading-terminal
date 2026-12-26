@@ -128,5 +128,5 @@ const parseEye = (r: unknown): Eye | null => {
 export const eyeCard = (): Promise<Eye> => ask('/train', parseEye);
 export const eyeMore = (): Promise<Eye> => ask('/train/more', parseEye, { method: 'POST' });
 export const eyeNew = (): Promise<Eye> => ask('/train/new', parseEye, { method: 'POST' });
-export const eyeAnswer = (said: 'buy' | 'skip' | null, reasons: string[]): Promise<EyeAnswer> => ask('/train/answer', (r) => ((r as EyeAnswer | null)?.case ? (r as EyeAnswer) : null), { method: 'POST', body: { said, reasons } });
+export const eyeAnswer = (symbol: string, said: 'buy' | 'skip' | null, reasons: string[]): Promise<EyeAnswer> => ask('/train/answer', (r) => ((r as EyeAnswer | null)?.case ? (r as EyeAnswer) : null), { method: 'POST', body: { symbol, said, reasons } });
 export { errorText };

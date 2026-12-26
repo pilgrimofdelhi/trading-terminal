@@ -449,7 +449,7 @@ const SCENES = [
     await page.waitForTimeout(500);
   }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }) }],
   ['winnerstudy-export', '.wsx', click('.ws-head .el-btn'), { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
-  ['winnerstudy-settings', '.cs-dialog', click('.ws-chip.more'), { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
+  ['winnerstudy-settings', '.cs-dialog', async (page) => { await click('.ws-pop > button')(page); await click('.ws-show button')(page); }, { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
   ['edgelab-winners-story', '.wn-strips', async (page) => {
     await page.locator('.wn-cases .pick').first().click({ timeout: 6000 });
     await page.waitForSelector('.wn-strips', { timeout: 6000 });

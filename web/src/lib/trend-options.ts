@@ -65,7 +65,7 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
       { key: 'trMovers', name: '4% movers', tip: 'Stocks up 4% or more on the day over the line, down 4% under it. On a weekly chart, the week’s average', on: false },
       { key: 'trUp4', name: 'Up 4%', tip: 'Its colour', on: true, ink: 'study0' },
       { key: 'trDown4', name: 'Down 4%', tip: 'Its colour', on: true, ink: 'ema200' },
-      { key: 'trGrowth', name: 'Sales and profit growth', tip: 'On the year before, percent, from the day the results came out. By the quarter; by the full year before quarters are kept', on: true },
+      { key: 'trGrowth', name: 'Sales and profit growth', tip: 'On the year before, percent, from the day they count: the day after the results came out, or, where that day is only a guess, the last day the law allows. By the quarter; by the full year before quarters are kept', on: true },
       { key: 'trSales', name: 'Sales', tip: 'Its colour', on: true, ink: 'study0' },
       { key: 'trProfit', name: 'Profit', tip: 'Its colour', on: true, ink: 'ema200' },
     ],

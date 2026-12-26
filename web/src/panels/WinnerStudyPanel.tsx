@@ -10,7 +10,8 @@ import { unwrap } from 'solid-js/store';
 import type { ChartPanel } from './ChartPanel';
 import { Segmented } from '../components/controls';
 import { chartSlot, send } from '../engine/client';
-import { openChartSettings, setOverlay } from '../app/ui';
+import { chartControllers, controllersChanged, openChartSettings, setOverlay } from '../app/ui';
+import { useDismiss } from '../lib/dismiss';
 import { lazy } from '../lib/lazy';
 import { tl, tlf } from '../lib/i18n';
 import { symbolOf } from '../lib/markets';
@@ -18,12 +19,12 @@ import { dayWords } from '../lib/studies';
 import { themeDefault } from '../lib/themes';
 import { limitOf, restOf, TREND_ITEMS, trendColour, trendOn } from '../lib/trend-options';
 import { chartOf, type ListedStock, type Mode, NO_FILTER, readStudy, readTrends, stocksOf, type Trend } from '../lib/winner-study';
-import { caseList, drawnOn, errorText, type Notes, Refused, stockHistory, waiting } from '../lib/winner-study-live';
+import { caseList, drawnOn, errorText, Refused, stockHistory, waiting } from '../lib/winner-study-live';
 import { KINDS, num, signed0 } from '../lib/winners';
 import type { ChartPanelState, WinnerStudyPanelState } from '../workspace/model';
 import { newPanel } from '../workspace/model';
 import { detached, doc, dropDetached, holdDetached, marketOf, patchPanel, setPanelMarket, setPanelTimeframe } from '../workspace/store';
-import { behaviourFacts, Facts, MyNotes, TrendCard, TrendTable } from './winner-study-parts';
+import { behaviourFacts, Facts, MyNotes, type ReadNotes, TrendCard, TrendTable } from './winner-study-parts';
 import './edgelab.css';
 import './winner-study.css';
 
@@ -35,8 +36,8 @@ const WEEK = 7 * DAY;
 const at = (d: string) => Date.parse(`${d}T00:00:00Z`);
 /** Rows of the list drawn at first, and by each "more". */
 const PAGE = 100;
-/** Quick switches over the chart: the same keys as Chart settings → Trends. */
-const CHIPS: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['trPivot', 'Pocket pivots'], ['trFalse', 'False starts'], ['trBreadth', 'Breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Growth']];
+/** The Show menu's switches: the same keys as Chart settings → Trends. */
+const SHOWN: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['trPivot', 'Pocket pivots'], ['trFalse', 'False starts'], ['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Sales and profit growth']];
 
 export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; chart: typeof ChartPanel }) {
   const id = props.panel.id;
@@ -47,7 +48,9 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   const [filter, setFilter] = createSignal(first.filter);
   const [parts, setParts] = createSignal({ list: first.list, facts: first.facts, table: first.table });
   const [exporting, setExporting] = createSignal(false);
-  const [notes, setNotes] = createSignal<Notes | null>(null);
+  const [notes, setNotes] = createSignal<ReadNotes | null>(null);
+  const [showing, setShowing] = createSignal(false);
+  useDismiss(showing, () => setShowing(false));
 
   const [cases] = createResource(caseList);
   const list = () => (cases.error ? null : (cases() ?? null));
@@ -70,6 +73,9 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
     const got = history.error ? undefined : history();
     return got && got.market === market() ? got.history : null;
   };
+  /** Its chart is in a bar replay: what this page knows of later is put away. */
+  const replaying = createMemo(() => (controllersChanged(), chartControllers.get(chartId)?.replaying?.() ?? false));
+  createEffect(() => replaying() && setExporting(false));
   const look = createMemo((): Record<string, string> => ({ ...doc.theme, ...chart()?.chartTheme }));
   const on_ = (k: string) => trendOn(look(), k);
   const set = (k: string, v: string) => patchPanel(chartId, { chartTheme: { ...chart().chartTheme, [k]: v } });
@@ -170,20 +176,27 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
         onChange={(tf) => setPanelTimeframe(chartId, tf)}
       />
       <span class="grow" />
-      <div class="ws-chips" role="group" aria-label={tl('On the chart')}>
-        <For each={CHIPS}>
-          {([k, name]) => (
-            <button class="ws-chip" classList={{ on: on_(k) }} aria-pressed={on_(k)} onClick={() => set(k, on_(k) ? '0' : '1')}>
-              {tl(name)}
-            </button>
-          )}
-        </For>
-        <Show when={mode() !== 'eye'}>
-          <button class="ws-chip more" data-tip={tl('Every line, colour, width and limit')} onClick={() => openChartSettings({ panelId: chartId, tab: 'trends' })}>
-            {tl('All settings')}
-          </button>
+      <span class="ws-pop">
+        <button class="ws-chip" aria-haspopup="true" aria-expanded={showing()} data-tip={tl('What is drawn on the chart and under it')} onPointerDown={(e) => showing() && e.stopPropagation()} onClick={() => setShowing(!showing())}>
+          {tl('Show')} <span aria-hidden="true">▾</span>
+        </button>
+        <Show when={showing()}>
+          <div class="menu ws-show" role="group" aria-label={tl('On the chart')} onPointerDown={(e) => e.stopPropagation()}>
+            <For each={SHOWN}>
+              {([k, name]) => (
+                <label>
+                  <input type="checkbox" checked={on_(k)} onChange={() => set(k, on_(k) ? '0' : '1')} />
+                  {tl(name)}
+                </label>
+              )}
+            </For>
+            <Show when={mode() !== 'eye'}>
+              <button aria-pressed={replaying()} onClick={() => (setShowing(false), chartControllers.get(chartId)?.tools?.replay())}>{tl(replaying() ? 'End the replay' : 'Replay this chart bar by bar')}</button>
+              <button onClick={() => (setShowing(false), openChartSettings({ panelId: chartId, tab: 'trends' }))}>{tl('All settings: lines, colours, limits')}</button>
+            </Show>
+          </div>
         </Show>
-      </div>
+      </span>
       <Show when={mode() !== 'eye'}>
       <div class="ws-chips" role="group" aria-label={tl('Beside the chart')}>
         <For each={[['list', 'List'], ['facts', 'Facts'], ['table', 'Table']] as const}>
@@ -194,7 +207,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
           )}
         </For>
       </div>
-      <button class="el-btn" disabled={!h()} onClick={() => setExporting(true)}>
+      <button class="el-btn" disabled={!h() || replaying()} data-tip={replaying() ? tl('Not in a replay: it would tell what came after') : undefined} onClick={() => setExporting(true)}>
         {tl('Export')}
       </button>
       </Show>
@@ -248,14 +261,14 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
             {tl('Next')} →
           </button>
         </div>
-        <small class="el-dim">{tlf('{0} stocks, by their best trend', num(rows().length))}</small>
+        <small class="el-dim">{tlf('{0} stocks. Rise: from the setup, their best', num(rows().length))}</small>
         <ul id={`${id}-list`}>
           <For each={rows().slice(0, most())}>
             {(r) => (
               <li>
-                <button classList={{ cur: `index:${r.market}` === market() }} aria-current={`index:${r.market}` === market() || undefined} data-tip={tlf('{0}, set up {1}', r.best.sector ?? r.symbol, dayWords(r.best.setup))} onClick={() => open(r)}>
+                <button classList={{ cur: `index:${r.market}` === market() }} aria-current={`index:${r.market}` === market() || undefined} data-tip={tlf('{0}, set up {1}. Its rise is from the open after the setup; the table’s is from the start line', r.best.sector ?? r.symbol, dayWords(r.best.setup))} onClick={() => open(r)}>
                   <b>{r.symbol}</b>
-                  <span class="ws-rise">{signed0(r.best.rise)}</span>
+                  <span class="ws-rise">{replaying() && `index:${r.market}` === market() ? '' : signed0(r.best.rise)}</span>
                   <small>{tlf(r.trends === 1 ? '{0} trend' : '{0} trends', r.trends)}</small>
                 </button>
               </li>
@@ -306,7 +319,10 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
                 <Host panel={chart()} study />
               </Show>
             </div>
-            <Show when={parts().table && read()}>
+            <Show when={replaying()}>
+              <p class="el-note" role="status">{tl('A replay is on: the facts and the table are put away, for they know what came after.')}</p>
+            </Show>
+            <Show when={parts().table && !replaying() && read()}>
               {(r) => (
                 <section class="ws-table" aria-label={tl('Every trend of this stock')}>
                   <h4>
@@ -319,7 +335,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
           </main>
           <Show when={parts().facts}>
             <aside class="ws-side" aria-label={tl('Facts')}>
-              <Show when={h() && read()}>
+              <Show when={h() && read() && !replaying()}>
                 <section class="el-box ws-card">
                   <h4>{tl('How this stock behaves')}</h4>
                   <Facts rows={behaviourFacts(h()!, read()!)} />
@@ -328,14 +344,16 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
                   </Show>
                 </section>
                 <Show when={trend()}>{(t) => <TrendCard h={h()!} t={t()} />}</Show>
-                <MyNotes market={market()} trend={trend()} onRead={setNotes} />
+              </Show>
+              <Show when={market()}>
+                <MyNotes market={market()} trend={replaying() ? null : trend()} onRead={setNotes} />
               </Show>
             </aside>
           </Show>
         </div>
       </Show>
       <Show when={exporting() && h() && read()}>
-        <WinnerExport chartId={chartId} market={market()} history={h()!} read={read()!} trend={trend()} look={look()} set={set} notes={notes()} onClose={() => setExporting(false)} />
+        <WinnerExport chartId={chartId} market={market()} history={h()!} read={read()!} trend={trend()} look={look()} set={set} notes={notes()?.market === market() ? notes()!.notes : null} onClose={() => setExporting(false)} />
       </Show>
     </div>
   );

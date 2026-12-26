@@ -328,18 +328,35 @@ impl WinnerStudy {
         json!({ "done": t.done.iter().filter(|a| a.said.is_some()).count(), "buys": of("buy", false), "buysWon": of("buy", true), "skips": of("skip", false), "skipsWon": of("skip", true), "shown": t.done.iter().filter(|a| a.said.is_none()).count(), "of": t.set.len(), "mix": t.mix.round() })
     }
 
+    /// The false name of the chart in front of him: another for each, and each week it is let run on.
+    fn eye_name(t: &Training) -> String {
+        format!("{EYE}{:08X}_NSEI", draw(t.seed ^ 0x5eed, t.done.len() * 64 + t.weeks as usize) as u32)
+    }
+
     /// The chart in front of him, in disguise. `Ok(None)`: no study to draw from; `Err(None)`: the market's days not in yet.
     fn card(self: &Arc<Self>) -> Result<Option<Arc<Card>>, Option<ApiError>> {
-        let Some(t) = self.set(false).map_err(Some)? else { return Ok(None) };
+        let _held = self.training.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut t) = self.set(false).map_err(Some)? else { return Ok(None) };
         let n = t.done.len();
-        let symbol = format!("{EYE}{:08X}_NSEI", draw(t.seed ^ 0x5eed, n * 64 + t.weeks as usize) as u32);
-        if let Some(c) = self.card.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|c| c.symbol == symbol && n < t.set.len()) {
+        if let Some(c) = self.card.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|c| c.symbol == Self::eye_name(&t) && n < t.set.len()) {
             return Ok(Some(c.clone()));
         }
+        // One whose prices are no longer kept (it left, or has another ticker) is passed over: the next takes its place.
+        let src = (self.source)();
+        let listed = src.stocks();
+        let gone = |market: &str| !listed.is_empty() && !listed.iter().any(|s| s.symbol == market) && src.daily(market).is_empty();
+        let before = t.set.len();
+        while t.set.get(n).is_some_and(|(market, _)| gone(market)) {
+            t.set.remove(n);
+            t.weeks = 0;
+        }
+        if t.set.len() < before {
+            self.save(&t).map_err(Some)?;
+        }
+        let symbol = Self::eye_name(&t);
         let card = match t.set.get(n) {
             None => Card { symbol: String::new(), bars: Vec::new(), body: json!({ "over": true, "score": Self::score(&t) }) },
             Some((market, setup)) => {
-                let src = (self.source)();
                 let (Some(days), _) = self.market_days(src.as_ref()) else { return Err(None) };
                 let until = parse_day(setup).ok_or(Some(ApiError::not_found("this chart cannot be read")))? + 7 * Day::from(t.weeks);
                 let h = self.history(src.as_ref(), &days, market, Some(until)).ok_or_else(|| Some(ApiError::not_found("this chart's prices are no longer kept")))?;
@@ -393,10 +410,14 @@ impl WinnerStudy {
     }
 
     /// His answer kept, and what it was.
-    fn answer(self: &Arc<Self>, said: Option<String>, reasons: Vec<String>) -> Result<Value, ApiError> {
+    /// `symbol`: the false name of the chart he saw, so that one left open in another tab is not taken for this one.
+    fn answer(self: &Arc<Self>, symbol: &str, said: Option<String>, reasons: Vec<String>) -> Result<Value, ApiError> {
         let _held = self.training.lock().unwrap_or_else(|e| e.into_inner());
         let mut t = self.set(false)?.ok_or_else(|| ApiError::not_found("no set to train on"))?;
         let (market, setup) = t.set.get(t.done.len()).cloned().ok_or_else(|| ApiError::not_found("this set is over: begin a new one"))?;
+        if symbol != Self::eye_name(&t) {
+            return Err(ApiError(StatusCode::CONFLICT, "another chart is up by now, from another tab perhaps: nothing was counted".into()));
+        }
         // The study's own answer; from its file where a newer study has come since.
         let row = |rows: &[CaseRow]| rows.iter().find(|c| c.market.as_ref() == Some(&market) && c.setup == setup).cloned();
         let case = self.cases().and_then(|c| row(&c.rows)).or_else(|| row(&self.lab.winners_of(&t.run)?.cases)).ok_or_else(|| ApiError::not_found("the study this chart is from is gone: begin a new set"))?;
@@ -567,6 +588,7 @@ async fn train_more(State(api): State<WinnerStudyApi>, headers: HeaderMap) -> Ap
 
 #[derive(Deserialize)]
 struct Said {
+    symbol: String,
     said: Option<String>,
     #[serde(default)]
     reasons: Vec<String>,
@@ -578,7 +600,7 @@ async fn train_answer(State(api): State<WinnerStudyApi>, headers: HeaderMap, Jso
         return Err(ApiError::bad_request("buy, skip, or nothing"));
     }
     let study = api.study.clone();
-    Ok(private(StatusCode::OK, 0, blocking(move || study.answer(s.said, s.reasons)).await??.to_string()))
+    Ok(private(StatusCode::OK, 0, blocking(move || study.answer(&s.symbol, s.said, s.reasons)).await??.to_string()))
 }
 
 async fn train_new(State(api): State<WinnerStudyApi>, headers: HeaderMap) -> ApiResult<Response> {

@@ -920,8 +920,10 @@ async function winnersStudy(browser) {
 
 /** The Winner Study's own requests answered, its changes kept: `run` false, no study has been run; `slow`: the market's figures not in for the first asks. */
 function winnerStudyRoutes({ run = true, slow = 0 } = {}) {
-  const seen = { puts: [], posts: [], gets: [] };
-  let [note, step, waits] = [{ tags: [], note: '', trends: {} }, 0, slow];
+  // `hold`: how long an answer takes, by what its address has in it; `fail`: those that fail; `day`: a replay's.
+  const seen = { puts: [], posts: [], gets: [], hold: {}, fail: {}, day: 0, trouble: null };
+  const kept = {};
+  let [step, waits] = [0, slow];
   const route = (ctx) =>
     ctx.route('**/api/winner-study/**', async (r) => {
       const req = r.request();
@@ -929,6 +931,10 @@ function winnerStudyRoutes({ run = true, slow = 0 } = {}) {
       const path = url.pathname.replace('/api/winner-study', '');
       const send = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
       if (req.method() === 'GET') seen.gets.push(path + url.search);
+      for (const [k, ms] of Object.entries(seen.hold)) if ((path + url.search).includes(k)) await sleep(ms);
+      if (url.searchParams.has('until') && seen.day) await sleep(seen.day);
+      for (const [k, on] of Object.entries(seen.fail)) if (on && (path + url.search).includes(k)) return send({ error: 'could not be read' }, 500);
+      const note = (kept[url.searchParams.get('market') ?? req.postDataJSON?.()?.market] ??= { tags: [], note: '', trends: {} });
       if (path === '/notes' && req.method() === 'PUT') {
         const b = req.postDataJSON();
         seen.puts.push(b);
@@ -940,7 +946,9 @@ function winnerStudyRoutes({ run = true, slow = 0 } = {}) {
       if (path === '/stock' && waits > 0) return ((waits -= 1), send({ building: true }, 202));
       if (path.startsWith('/train')) {
         if (!run) return send({ none: true });
+        if (seen.trouble && path !== '/train/new') return send({ error: seen.trouble }, 404);
         if (req.method() === 'POST') seen.posts.push([path, req.postDataJSON()]);
+        if (path === '/train/new') [seen.trouble, step] = [null, 0];
         if (path === '/train/more') step = 1;
         if (path === '/train/answer') return ((step = 2), send(MOCK_WSTUDY.answer));
         return send(MOCK_WSTUDY.train[step].card);
@@ -952,6 +960,21 @@ function winnerStudyRoutes({ run = true, slow = 0 } = {}) {
 const wsPanel = (page) => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('tradoor:workspace')).panels)[0].ws ?? null);
 /** Two pictures of the chart are the same: `true`. */
 const chartPixels = (page) => page.locator('.ws-chart .canvasbox').screenshot();
+
+/** What the page tells the engine, kept in `engineHeard`: a drawing's ids, a page drawing's parts, the reader's own trades, a picture asked for. */
+const hearEngine = (ctx) =>
+  ctx.addInitScript(() => {
+    window.engineHeard = [];
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      const [t, id] = [m?.t, m?.id];
+      if (t === 'pageDrawing') window.engineHeard.push({ t, id, n: m.list.length });
+      if (t === 'drawings') window.engineHeard.push({ t, id, ids: m.list.map((d) => d.id) });
+      if (t === 'trades') window.engineHeard.push({ t, id, n: m.fills.length });
+      if (t === 'call' && m.name === 'capture') window.engineHeard.push({ t: 'capture', id: m.args.id });
+      return post.call(this, m, ...rest);
+    };
+  });
 
 /** The Winner Study: the list, a stock searched by hand, the table's zoom, what is switched off, notes, and what goes out (--wstudy-shot DIR). */
 async function winnerStudy(browser) {
@@ -994,12 +1017,16 @@ async function winnerStudy(browser) {
   check('winner study: with the figures of its setup’s day', (await page.locator('.ws-side .ws-card').nth(1).innerText()).includes('On the day of the setup'));
   await picture(page, 'one-trend');
   // Switches: off, the strip leaves the chart, and stays off after a reload.
-  await page.locator('.ws-chips .ws-chip', { hasText: 'Growth' }).click();
+  check('winner study: one Show button in place of a row of them', (await page.locator('.ws-head .ws-chip').allInnerTexts()).map((t) => t.replace('▾', '').trim()).join() === 'Show,List,Facts,Table');
+  await page.locator('.ws-pop > button').click();
+  await picture(page, 'show-menu');
+  check('winner study: its menu has a tick a part', (await page.locator('.ws-show input:checked').count()) === 5 && (await page.locator('.ws-show input').count()) === 6);
+  await page.locator('.ws-show label', { hasText: 'growth' }).click();
   await page.waitForTimeout(500);
   check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
-  await page.locator('.ws-chips .ws-chip', { hasText: 'All settings' }).click();
+  await page.locator('.ws-show button', { hasText: 'All settings' }).click();
   await page.waitForSelector('.cs-dialog', { timeout: 6000 });
-  check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1);
+  check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1 && (await page.locator('.ws-show').count()) === 0);
   const row = await page.locator('.cs-dialog [data-row="Start line"]').evaluate((e) => [...e.querySelectorAll('.label, input, .swatchbtn, select')].map((x) => { const b = x.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }));
   check('winner study: a part’s name, switch, colour, width and line on one row', row.length === 5 && Math.max(...row) - Math.min(...row) <= 3, row.join(' '));
   await picture(page, 'settings');
@@ -1023,6 +1050,41 @@ async function winnerStudy(browser) {
   await page.waitForSelector('.ws-trends tbody tr', { timeout: 15_000 });
   await page.waitForTimeout(1200);
   check('winner study: and there after a reload', (await page.locator('.ws-chart .pane-legend').count()) === 1 && (await page.locator(`.ws-trends tr.on[data-start="${best.start}"]`).count()) === 1);
+  // Notes slow to come, or not to be read: nothing of one stock goes to another, and what is there is not written over.
+  const notes = page.locator('.ws-mine');
+  const puts = seen.puts.length;
+  seen.hold['/notes'] = 1500;
+  await page.locator('.ws-list li button', { hasText: WS_OTHER.replace('_NS', '') }).first().click();
+  await page.waitForTimeout(400);
+  check('winner study: while another stock’s notes come, none can be written and none are shown', (await notes.locator('fieldset:disabled').count()) === 1 && (await notes.locator('.ws-chip.on').count()) === 0 && (await notes.locator('textarea').inputValue()) === '');
+  await notes.locator('.ws-chip').first().click({ force: true, timeout: 500 }).catch(() => undefined);
+  await page.waitForTimeout(2200);
+  check('winner study: a click meanwhile saves nothing', seen.puts.length === puts, JSON.stringify(seen.puts.slice(puts)));
+  seen.hold = {};
+  await notes.locator('.ws-chip', { hasText: 'late buy' }).click();
+  await page.waitForTimeout(300);
+  check('winner study: then its own are written, and no other’s', JSON.stringify(seen.puts.slice(puts)) === JSON.stringify([{ market: `index:${WS_OTHER}`, trend: null, tags: ['late buy'], note: '' }]), JSON.stringify(seen.puts.slice(puts)));
+  seen.fail['/notes'] = true;
+  await page.locator('.ws-list li button').nth(3).click();
+  await page.waitForTimeout(900);
+  check('winner study: notes that cannot be read cannot be written over, with another try', (await notes.locator('fieldset:disabled').count()) === 1 && /could not be read/.test(await notes.innerText()) && (await notes.locator('.el-btn', { hasText: 'Try again' }).count()) === 1);
+  seen.fail = {};
+  await notes.locator('.el-btn', { hasText: 'Try again' }).click();
+  await page.waitForTimeout(500);
+  check('winner study: and can once they are', (await notes.locator('fieldset:disabled').count()) === 0 && seen.puts.length === puts + 1);
+  // In a replay the facts and the table would tell what came after.
+  await page.locator('.ws-pop > button').click();
+  await page.locator('.ws-show button', { hasText: 'Replay' }).click();
+  await page.waitForTimeout(300);
+  const area2 = await page.locator('.ws-chart .canvasbox').boundingBox();
+  await page.mouse.click(area2.x + area2.width * 0.5, area2.y + 150);
+  await page.waitForTimeout(1200);
+  const inReplay = (await page.locator('.ws-chart .replay-bar').count()) === 1;
+  check('winner study: in a replay the facts and the table are put away, and it says why', inReplay && (await page.locator('.ws-trends').count()) === 0 && (await page.locator('.ws-side .ws-facts').count()) === 0 && /A replay is on/.test(await page.locator('.ws-main').innerText()) && (await page.locator('.ws-head .el-btn', { hasText: 'Export' }).isDisabled()));
+  await picture(page, 'replay');
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.ws-trends tbody tr', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
   // The next stock of the list, and one searched for by hand.
   await page.locator('.ws-steps button').nth(1).click();
   await page.waitForTimeout(800);
@@ -1058,7 +1120,7 @@ async function winnerStudy(browser) {
   const md = (await download('Markdown')).body.toString();
   await page.locator('.wsx label', { hasText: 'My tags and notes too' }).click();
   const mine = (await download('Markdown')).body.toString();
-  check('winner study: the data has every trend, his notes only when ticked', md.includes('```csv trends') && md.includes('```csv setups') && !md.includes('My notes') && mine.includes('## My notes') && mine.includes('leader') && !/undefined|NaN/.test(md));
+  check('winner study: the data has every trend, his notes only when ticked', md.includes('```csv trends') && md.includes('```csv setups') && !md.includes('My notes') && mine.includes('## My notes') && mine.includes('late buy') && !/undefined|NaN/.test(md));
   const csv = (await download('CSV')).body.toString().trim().split('\n');
   check('winner study: and as a CSV', csv.length === MOCK_WSTUDY.stocks[WS_OTHER].history.trends.length + 1, `${csv.length}`);
   await picture(page, 'export');
@@ -1085,6 +1147,36 @@ async function winnerStudy(browser) {
   check('winner study: from the menu, no page errors', m.errors.length === 0, m.errors.join(' | '));
   await m.context.close();
 
+  // Beside an ordinary chart of a stock he holds on paper and has traded: none of it on the study's chart, or in its picture.
+  const own = winnerStudyRoutes();
+  const o = await open(browser, { type: 'chart', link: null, market: MOCK_STOCK }, async () => null, {}, async (ctx) => {
+    await own.route(ctx);
+    await hearEngine(ctx);
+    const trades = MOCK_TRADEBOOK.trades.slice(0, 6).map((t) => ['MACPOWER', ...t.slice(1)]);
+    await ctx.route('**/api/tradebook', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ trades, total: trades.length, first: trades[0][2], last: trades.at(-1)[2], years: [], trouble: null }) }));
+    await ctx.addInitScript((market) => {
+      const doc = JSON.parse(localStorage.getItem('tradoor:workspace') ?? 'null');
+      if (!doc || doc.panels.study) return;
+      doc.panels.study = { id: 'study', type: 'winnerstudy', link: null, market, timeframe: '1d', ws: { market, chart: { chartTheme: { trades: '1', mine: '1' } } } };
+      doc.root = { kind: 'split', id: 's', dir: 'row', sizes: [0.4, 0.6], children: [doc.root, { kind: 'tabs', id: 't2', panels: ['study'], active: 'study' }] };
+      localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
+    }, MOCK_STOCK);
+  });
+  await o.page.waitForSelector('.ws-chart .canvasbox[data-slot]', { timeout: 15_000 });
+  await o.page.waitForTimeout(3500);
+  await o.page.locator('.ws-head .el-btn', { hasText: 'Export' }).click();
+  await Promise.all([o.page.waitForEvent('download', { timeout: 25_000 }), o.page.locator('.wsx button', { hasText: 'Save picture' }).click()]);
+  const [heard, slot] = await o.page.evaluate(() => [window.engineHeard, document.querySelector('.ws-chart .canvasbox').dataset.slot]);
+  const ids = (study) => heard.filter((m) => m.t === 'drawings' && (m.id === slot) === study).flatMap((m) => m.ids);
+  const paper = (l) => l.filter((id) => id <= -2_000_000 && id > -6_000_000);
+  check('winner study: his paper position and orders are on the ordinary chart, and never on the study’s', paper(ids(false)).length > 0 && paper(ids(true)).length === 0, `${paper(ids(false)).length} ${paper(ids(true)).length}`);
+  const shot = heard.findIndex((m) => m.t === 'capture' && m.id === slot);
+  const marks = heard.slice(0, shot).filter((m) => m.t === 'trades' && m.id === slot).map((m) => m.n);
+  const held = heard.slice(0, shot).filter((m) => m.t === 'drawings' && m.id === slot).at(-1).ids.filter((id) => id <= -6_000_000);
+  check('winner study: his own trades, switched on there, are on the screen and not in the picture', shot > 0 && Math.max(...marks) > 0 && marks.at(-1) === 0 && held.length === 0 && heard.slice(shot).filter((m) => m.t === 'trades' && m.id === slot).at(-1)?.n > 0, marks.join());
+  check('winner study: beside another chart, no page errors', o.errors.length === 0, o.errors.join(' | '));
+  await o.context.close();
+
   // No study run yet: the list says how to get one, and the stock is studied all the same.
   const none = winnerStudyRoutes({ run: false });
   const b = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, none.route);
@@ -1098,7 +1190,7 @@ async function winnerStudy(browser) {
 
   // An ordinary chart has none of it until it is switched on in its settings.
   const plain = winnerStudyRoutes();
-  const c = await open(browser, { type: 'chart', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, plain.route);
+  const c = await open(browser, { type: 'chart', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, async (ctx) => { await plain.route(ctx); await hearEngine(ctx); });
   await c.page.waitForTimeout(1000);
   check('winner study: an ordinary chart asks for nothing', plain.seen.gets.length === 0 && !/Trends/.test(await c.page.locator('.legend').first().innerText()));
   await c.page.locator('.chartcol .cs-gear').click();
@@ -1110,10 +1202,22 @@ async function winnerStudy(browser) {
   await picture(c.page, 'ordinary-chart');
   // A replay knows only what was known on its bar: the server is asked for that day.
   const box = await c.page.locator('.canvasbox').first().boundingBox();
+  const drawn = () => c.page.evaluate(() => window.engineHeard.filter((m) => m.t === 'pageDrawing').at(-1)?.n);
+  plain.seen.day = 900;
   await c.page.locator('button', { hasText: 'Replay' }).first().click();
   await c.page.waitForTimeout(400);
+  const allKnown = await drawn();
   await c.page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.3);
-  await c.page.waitForTimeout(1200);
+  await c.page.waitForTimeout(400);
+  check('winner study: what was drawn with all known is gone before the replay’s own comes', allKnown > 0 && (await drawn()) === 0, `${allKnown}`);
+  await c.page.waitForTimeout(1500);
+  check('winner study: then the replay’s own', (await drawn()) > 0);
+  const since = plain.seen.gets.filter((g) => g.includes('until=')).length;
+  await c.page.locator('.replay-bar button[aria-label="Play"]').first().click();
+  await c.page.waitForTimeout(4500);
+  const played = plain.seen.gets.filter((g) => g.includes('until=')).slice(since);
+  check('winner study: playing, answers keep coming in, one at a time', played.length >= 2 && played.length <= 7 && (await drawn()) > 0 && played.every((g, i) => !i || g > played[i - 1]), `${played.length}`);
+  plain.seen.day = 0;
   const asked = plain.seen.gets.filter((g) => g.startsWith('/stock')).at(-1);
   check('winner study: in a replay only what was known by then is asked for', /until=\d{4}-\d{2}-\d{2}/.test(asked ?? ''), asked);
   check('winner study: on an ordinary chart, no page errors', c.errors.length === 0, c.errors.join(' | '));
@@ -1146,12 +1250,12 @@ async function trainMyEye(browser) {
   if (dir) await page.screenshot({ path: `${dir}/train-my-eye.png` });
   await page.locator('.ws-ask button', { hasText: '+1 week' }).click();
   await page.waitForTimeout(1800);
-  check('train my eye: a week more, and no further', bars().some((b) => b[0] > last) && bars().every((b) => b[0] <= two.bars.at(-1)[0]) && !(await said()) && /1 weeks after|week after/.test(await page.locator('.ws-side').innerText()));
+  check('train my eye: a week more, and no further', bars().some((b) => b[0] > last) && bars().every((b) => b[0] <= two.bars.at(-1)[0]) && !(await said()) && /What you know a week after/.test(await page.locator('.ws-side').innerText()));
   await page.locator('.ws-tags .ws-chip', { hasText: 'tight base' }).click();
   await page.locator('.ws-ask button', { hasText: 'Buy' }).click();
   await page.waitForSelector('.ws-was', { timeout: 6000 });
   await page.waitForTimeout(1800);
-  check('train my eye: one answer sent, with its reason', JSON.stringify(seen.posts.filter(([p]) => p === '/train/answer')) === JSON.stringify([['/train/answer', { said: 'buy', reasons: ['tight base'] }]]), JSON.stringify(seen.posts));
+  check('train my eye: one answer sent, with its reason', JSON.stringify(seen.posts.filter(([p]) => p === '/train/answer')) === JSON.stringify([['/train/answer', { symbol: two.card.symbol, said: 'buy', reasons: ['tight base'] }]]), JSON.stringify(seen.posts));
   const was = await page.locator('.ws-was').innerText();
   check('train my eye: then the name, the date and what happened', was.includes(name) && /You read it (right|wrong)/.test(was) && (await said()), was);
   if (dir) await page.screenshot({ path: `${dir}/train-answer.png` });
@@ -1159,6 +1263,13 @@ async function trainMyEye(browser) {
   await page.waitForSelector('.ws-ask', { timeout: 6000 });
   await page.waitForTimeout(1200);
   check('train my eye: the next one is hidden again', !(await said()));
+  // The study it is from deleted, say: a new set can always be begun.
+  seen.trouble = 'the study this chart is from is gone: begin a new set';
+  await page.locator('.ws-ask button', { hasText: 'Skip' }).click();
+  await page.waitForSelector('.ws-eye .el-trouble', { timeout: 6000 });
+  await page.locator('.ws-eye .el-trouble button', { hasText: 'Begin a new set' }).click();
+  await page.waitForTimeout(1200);
+  check('train my eye: out of any trouble by a new set', seen.posts.some(([p]) => p === '/train/new') && (await page.locator('.ws-eye .el-trouble').count()) === 0 && (await page.locator('.ws-ask').count()) === 1);
   check('train my eye: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }

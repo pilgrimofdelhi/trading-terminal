@@ -102,6 +102,9 @@ export interface Reading {
 
 const DAY = 86_400_000;
 const days = (d: string) => Date.parse(`${d}T00:00:00Z`) / DAY;
+/** The last day that is over where a replay stands: before the Indian date its next bar opens on. A day or week it is in the middle of,
+ *  and a bar that is the first of a new day, know the day before and no more. `at`: that bar's open, ms. */
+export const lastFinished = (at: number): string => new Date(Math.floor((at + 19_800_000) / DAY) * DAY - DAY).toISOString().slice(0, 10);
 export const weeksBetween = (a: string, b: string): number => Math.round((days(b) - days(a)) / 7);
 
 /** The rests on the way from a trend's start to its top, by weekly closes; of one still going, the one it is in too. */

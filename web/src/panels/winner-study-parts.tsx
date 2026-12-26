@@ -1,5 +1,5 @@
 /** Pieces of the Winner Study beside its chart: how the stock behaves, one trend's setup day, every trend in a table, and the owner's own tags and notes. */
-import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, For, on, onCleanup, Show, untrack } from 'solid-js';
 import { tl, tlf } from '../lib/i18n';
 import { dayWords } from '../lib/studies';
 import { behaviour, type History, type Reading, type Rest, type Trend, trendName } from '../lib/winner-study';
@@ -183,55 +183,78 @@ export function Tags(props: { on: readonly string[]; offer: readonly string[]; l
   );
 }
 
-/** His tags and notes of the stock, or of the trend picked: kept on his server as they are written. */
-export function MyNotes(props: { market: string; trend: Trend | null; onRead?(n: Notes | null): void }) {
+/** What was read of his notes, and of which stock. */
+export interface ReadNotes {
+  market: string;
+  notes: Notes;
+}
+/** His tags and notes of the stock, or of the trend picked: kept on his server as they are written. Nothing can be written before
+ *  what is there has been read: it would go over it. */
+export function MyNotes(props: { market: string; trend: Trend | null; onRead?(n: ReadNotes | null): void }) {
   const [of, setOf] = createSignal<'stock' | 'trend'>('stock');
-  const [notes, { mutate }] = createResource(() => props.market, notesOf);
+  const [read, { mutate, refetch }] = createResource(() => props.market, async (market): Promise<ReadNotes> => ({ market, notes: await notesOf(market) }));
   const [trouble, setTrouble] = createSignal('');
   const [saved, setSaved] = createSignal(false);
-  const got = () => (notes.error ? null : (notes() ?? null));
+  /** This stock's, never the last one's while its own are on their way. */
+  const got = () => {
+    const r = read.error ? undefined : read.latest;
+    return r?.market === props.market ? r.notes : null;
+  };
   const at = () => (of() === 'trend' && props.trend ? props.trend.start : null);
   const mine = () => {
     const n = got()?.note;
     const t = at();
     return (t ? n?.trends?.[t] : n) ?? { tags: [], note: '' };
   };
-  createEffect(() => props.onRead?.(got()));
-  createEffect(on(() => [props.market, at()], () => setSaved(false), { defer: true }));
+  createEffect(() => {
+    const notes = got();
+    props.onRead?.(notes && { market: props.market, notes });
+  });
   let turn = 0;
   const keep = async (market: string, trend: string | null, tags: string[], note: string) => {
     const my = (turn += 1);
     try {
-      const n = await saveNote(market, trend, tags, note);
+      const notes = await saveNote(market, trend, tags, note);
       if (market !== props.market || my !== turn) return;
-      mutate(n);
+      mutate({ market, notes });
       (setTrouble(''), setSaved(true));
     } catch (e) {
-      setTrouble(errorText(e));
+      if (market === props.market) setTrouble(errorText(e));
     }
   };
-  // Written half a second after the last letter, and at once on leaving it.
+  // Written half a second after the last letter, and at once on leaving it: always to the stock and trend it was typed on.
   let waiting: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
     clearTimeout(timer);
-    waiting?.();
+    const go = waiting;
     waiting = null;
+    go?.();
   };
   onCleanup(flush);
-  createEffect(on(() => [props.market, at()], flush, { defer: true }));
   const typed = (text: string) => {
+    if (!got()) return;
     const [market, trend, tags] = [props.market, at(), mine().tags];
     waiting = () => void keep(market, trend, tags, text);
     clearTimeout(timer);
     timer = setTimeout(flush, 600);
   };
+  const tag = (tags: string[]) => {
+    if (!got()) return;
+    clearTimeout(timer);
+    waiting = null;
+    void keep(props.market, at(), tags, area.value);
+  };
   let area!: HTMLTextAreaElement;
-  createEffect(() => {
-    const text = mine().note;
-    if (document.activeElement !== area) area.value = text;
-  });
-  createEffect(on(() => [props.market, at()], () => (area.value = mine().note), { defer: true }));
+  // What he is typing is not written over by an answer; another stock's or trend's words are its own.
+  createEffect(
+    on([() => props.market, at, () => got() !== null], () => {
+      flush();
+      setTrouble('');
+      setSaved(false);
+      area.value = untrack(mine).note;
+    }),
+  );
   return (
     <section class="el-box ws-card ws-mine">
       <h4>{tl('My tags and notes')}</h4>
@@ -243,12 +266,26 @@ export function MyNotes(props: { market: string; trend: Trend | null; onRead?(n:
           {props.trend ? tl(trendName(props.trend)) : tl('A trend')}
         </button>
       </div>
-      <Tags label={tl('My tags')} on={mine().tags} offer={got()?.tags ?? []} onChange={(tags) => (flush(), void keep(props.market, at(), tags, area.value))} />
-      <textarea ref={area} class="el-in" rows={4} maxLength={4000} aria-label={tl('My notes')} placeholder={tl('What did this one teach?')} onInput={(e) => typed(e.currentTarget.value)} onBlur={flush} />
-      <Show when={trouble() || notes.error} fallback={<small class="el-dim">{tl(saved() ? 'Saved on your server' : 'Yours alone: kept on your server, never in a picture')}</small>}>
+      <fieldset class="ws-write" disabled={!got()}>
+        <Tags label={tl('My tags')} on={mine().tags} offer={got()?.tags ?? []} onChange={tag} />
+        <textarea ref={area} class="el-in" rows={4} maxLength={4000} aria-label={tl('My notes')} placeholder={tl(got() ? 'What did this one teach?' : '')} onInput={(e) => typed(e.currentTarget.value)} onBlur={flush} />
+      </fieldset>
+      <Show
+        when={read.error}
+        fallback={
+          <Show when={trouble()} fallback={<small class="el-dim">{tl(!got() ? 'Reading your notes…' : saved() ? 'Saved on your server' : 'Yours alone: kept on your server, never in a picture')}</small>}>
+            <small class="el-warn" role="alert">
+              {tl('Not saved:')} {trouble()}
+            </small>
+          </Show>
+        }
+      >
         <small class="el-warn" role="alert">
-          {tl('Not saved:')} {trouble() || errorText(notes.error)}
+          {tl('Your notes could not be read, so none can be written now:')} {errorText(read.error)}
         </small>
+        <button class="el-btn" onClick={() => void refetch()}>
+          {tl('Try again')}
+        </button>
       </Show>
     </section>
   );

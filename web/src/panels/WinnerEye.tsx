@@ -62,8 +62,9 @@ export default function WinnerEye(props: { panelId: string; chart: typeof ChartP
     }
   };
   const next = () => run(async () => { const c = await eyeCard(); (setTold(null), setReasons([])); take(c); });
+  const anew = () => run(async () => { const c = await eyeNew(); (setTold(null), setReasons([])); take(c); });
   void next();
-  const say = (said: 'buy' | 'skip' | null) => run(async () => { const a = await eyeAnswer(said, reasons()); setTold(a); setPanelMarket(chartId, a.market); });
+  const say = (said: 'buy' | 'skip' | null) => run(async () => { const a = await eyeAnswer(live()!.symbol, said, reasons()); setTold(a); setPanelMarket(chartId, a.market); });
 
   // The last two and a half years with room after them, empty; then the whole of what happened.
   createEffect(() => {
@@ -129,6 +130,9 @@ export default function WinnerEye(props: { panelId: string; chart: typeof ChartP
             {trouble()}{' '}
             <button class="el-btn" onClick={() => void next()}>
               {tl('Try again')}
+            </button>{' '}
+            <button class="el-btn" onClick={() => void anew()}>
+              {tl('Begin a new set')}
             </button>
           </p>
         </Show>
@@ -141,7 +145,7 @@ export default function WinnerEye(props: { panelId: string; chart: typeof ChartP
         <Show when={card() && 'over' in card()! && (card() as { over: boolean }).over && !told()}>
           <div class="el-empty">
             <p>{tl('You have done every chart of this set.')}</p>
-            <button class="el-btn primary" disabled={busy()} onClick={() => void run(async () => take(await eyeNew()))}>
+            <button class="el-btn primary" disabled={busy()} onClick={() => void anew()}>
               {tl('Begin a new set')}
             </button>
           </div>
@@ -180,7 +184,7 @@ export default function WinnerEye(props: { panelId: string; chart: typeof ChartP
               fallback={
                 <>
                   <section class="el-box ws-card">
-                    <h4>{c().weeks ? tlf('What you know {0} weeks after the setup', c().weeks) : tl('What you know on this day')}</h4>
+                    <h4>{c().weeks === 1 ? tl('What you know a week after the setup') : c().weeks ? tlf('What you know {0} weeks after the setup', c().weeks) : tl('What you know on this day')}</h4>
                     <Facts rows={facts()} />
                   </section>
                   <section class="el-box ws-card">

@@ -155,8 +155,8 @@ pub fn history(src: &dyn DataSource, days: &Days, symbol: &str, info: Option<&St
             })
             .collect::<Vec<_>>();
         let on = find::trends(wk, s.average).last().filter(|t| t.end.is_none()).map(|t| wk[t.start]);
-        // Results count here from the day they were known, as in the figures.
-        let known = |of: &[traits::Report]| growths(&of.iter().filter(|r| until.is_none_or(|u| r.known <= u)).cloned().collect::<Vec<_>>(), first, end_of);
+        // Results stand on the day they count from, as in a setup's figures: later than an estimated day of theirs.
+        let known = |of: &[traits::Report]| growths(&of.iter().filter(|r| until.is_none_or(|u| r.known <= u)).map(|r| traits::Report { shown: r.known, ..r.clone() }).collect::<Vec<_>>(), first, end_of);
         History {
             symbol: symbol.trim_end_matches("_NS").trim_end_matches("_BO").to_string(),
             sector: info.and_then(|i| i.sector.clone()),

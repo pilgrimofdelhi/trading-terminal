@@ -5,7 +5,7 @@ import { barOf, drawTrends, growthsOf, rgba, ribbonWords } from './trend-layer.t
 import { limitOf, penOf, restOf, TREND_ITEMS, TREND_KEYS } from './trend-options.ts';
 import { studyCsv, studyFileName, studyText } from './winner-study-export.ts';
 import { TRAIT_IDS, type TraitId } from './winners.ts';
-import { behaviour, chartOf, type History, type ListedCase, marketRows, middle, NO_FILTER, readStudy, readTrends, type StockWeek, stocksOf, trendName, type TrendRow, weeksBetween } from './winner-study.ts';
+import { behaviour, chartOf, lastFinished, type History, type ListedCase, marketRows, middle, NO_FILTER, readStudy, readTrends, type StockWeek, stocksOf, trendName, type TrendRow, weeksBetween } from './winner-study.ts';
 
 const DAY = 86_400_000;
 const FIRST = Date.parse('2021-01-08T00:00:00Z');
@@ -225,4 +225,16 @@ Deno.test('a disguised chart tells neither its name nor what came of it', () => 
     assertEquals(t.card.history.weeks.at(-1)!.day <= t.card.history.to, true);
     assertEquals(new Date(t.bars.at(-1)![0]!).toISOString().slice(0, 10), t.card.history.to);
   }
+});
+
+Deno.test('a replay knows the last day that is over where it stands, whatever the bars', () => {
+  const at = (t: string) => lastFinished(Date.parse(t));
+  // Daily bars, open at midnight UTC: the last one shown is the day itself; over a weekend, the days between.
+  assertEquals([at('2024-06-01T00:00:00Z'), at('2024-06-03T00:00:00Z')], ['2024-05-31', '2024-06-02']);
+  // 11:00 in India on 31 May; at that day's close; the next morning's first bar, at 09:15.
+  assertEquals([at('2024-05-31T05:30:00Z'), at('2024-05-31T10:00:00Z'), at('2024-06-03T03:45:00Z')], ['2024-05-30', '2024-05-30', '2024-06-02']);
+  // Weekly bars, open on Mondays; and a cursor on a Thursday, in the middle of one.
+  assertEquals([at('2024-06-03T00:00:00Z'), at('2024-05-30T00:00:00Z')], ['2024-06-02', '2024-05-29']);
+  // Late evening in London is the next day in India.
+  assertEquals(at('2024-05-31T19:00:00Z'), '2024-05-31');
 });

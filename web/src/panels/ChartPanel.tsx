@@ -149,6 +149,8 @@ const RsLegendPick = lazy(() => import('../components/RsLegendPick').then((m) =>
 const FootprintOptions = lazy(() => import('../components/FootprintOptions'));
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
+/** The bars over a pattern and over the journal's trades shown on a chart. */
+const ShownBars = lazy(() => import('../components/ShownBars'));
 /** A stock's trends over its 30-week average, loaded once a chart shows them. */
 const TrendLayer = lazy(() => import('../components/TrendLayer'));
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
@@ -277,7 +279,7 @@ for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown']) addEventL
  * Of a phone's two charts (`paired`): `lower`, the second, under the first,
  * which alone carries the menu; `barless`, the one not in use, the single
  * bottom bar being the other's. The one in use has its ticker in the accent.
- * `study`: the Winner Study's chart, which no order is placed from, on paper either.
+ * `study`: the Winner Study's chart: no order is placed from it or drawn on it, on paper either, and nothing of the reader's is in its pictures.
  */
 export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; training?: TrainingChart; lower?: boolean; barless?: boolean; paired?: boolean }) {
   const id = props.panel.id;
@@ -488,7 +490,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
   });
   createEffect(() => {
     const m = ownTrades();
-    if (m) send({ t: 'trades', id: sid, ...m.tradesOf(tradesHere() ? market() : '', look(), replayAt()) });
+    if (m) send({ t: 'trades', id: sid, ...m.tradesOf(tradesHere() && !(props.study && picturing()) ? market() : '', look(), replayAt()) });
   });
   // What the reader really holds of it (Chart settings → My trades): its average, the stop they plan. Never in a replay, which must not know.
   const [mine, setMine] = createSignal<typeof import('../lib/my-position-live') | null>(null);
@@ -500,7 +502,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
     else void import('../lib/my-position-live').then((got) => setMine(() => got), () => undefined);
   });
   const mineLines = createMemo(() => (mineHere() && mine()?.mineLines(market(), look(), price()?.price ?? null)) || [], [], { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const mineShown = () => (mine()?.mineDrawn(), chartView().hidePositions || (picturing() && look().minePics !== '1') ? [] : mineLines());
+  const mineShown = () => (mine()?.mineDrawn(), chartView().hidePositions || (picturing() && (props.study || look().minePics !== '1')) ? [] : mineLines());
   /** One of the chart's switches turned over, kept as the workspace has it where that is the same. */
   const flipLook = (key: string, usual: string) => {
     const { [key]: _, ...rest } = props.panel.chartTheme ?? {};
@@ -1046,6 +1048,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
         testerOn: () => !!tester()?.open,
         tester: () => toggleTester(),
       },
+      replaying,
       resetView: () => send({ t: 'resetView', id: sid }),
       showRange: (days) => send({ t: 'range', id: sid, days }),
       undo,
@@ -1249,11 +1252,11 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
           .map((d) => ({ id: d.id, kind: d.kind, points: d.points, label: d.label, style: view.lockDrawings ? { ...d.style, locked: true } : d.style, timeframe: d.timeframe })),
         ...(p ? patternParts(p).map((d, i) => ({ id: -1_000_000 - i, ...d, style: { ...d.style, locked: true } })) : []),
         ...(quickMeasure() ? [{ id: -4_000_000, kind: 'measure', points: quickMeasure()!.points, label: null, style: { ...defaultStyle(RULER), ...(quickMeasure()!.pane ? { pane: quickMeasure()!.pane } : {}), locked: true } }] : []),
-        ...(view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
+        ...(props.study || view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
         // The order system's lines that a drag acts on stay unlocked (`live`); the rest the pointer passes through.
-        ...(props.training?.overlay() ?? (view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
+        ...(props.training?.overlay() ?? (props.study || view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
         // Paper orders, positions and the open ticket's lines (trade/paper-lines); a drag acts on those `live`.
-        ...(props.training || (view.hidePositions && !ticket()) ? [] : (paperShapes()[market()] ?? [])).map((d, i) => ({ id: -5_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
+        ...(props.training || props.study || (view.hidePositions && !ticket()) ? [] : (paperShapes()[market()] ?? [])).map((d, i) => ({ id: -5_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
         // What the reader really holds: a drag sets or moves the stop they plan (lib/my-position), never an order.
         ...mineShown().map((d, i) => ({ id: -6_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
       ],
@@ -2753,36 +2756,8 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
             </div>
           </Show>
-          <Show when={pattern()}>
-            {(p) => (
-              <div class="pattern-bar" onPointerDown={(e) => e.stopPropagation()}>
-                <span class={p().side === 'bear' ? 'bear' : 'bull'}>{p().side === 'bear' ? '▼' : '▲'} {tl('Three drives')}</span>
-                <span class="dim">
-                  {p().stage === 'line' ? tl('at the line · not confirmed yet') : tlf('score {0}{1}', p().score, p().divergence ? ' · RSI divergence' : '')}
-                  {p().limit ? tlf(' · limit {0}', formatPrice(p().limit!.price, digitsFor(p().market, p().limit!.price))) : ''}
-                </span>
-                <button class="tb" data-tip="Save the line and the circles as drawings on this chart" onClick={() => keepPattern(p())}>
-                  {tl('Keep drawings')}
-                </button>
-                <button class="iconbtn" aria-label={tl('Close the pattern')} data-tip="Close — nothing is saved" onClick={() => setShownPattern(null)}>
-                  <Icon name="close" size={11} />
-                </button>
-              </div>
-            )}
-          </Show>
-          <Show when={traded()}>
-            {(s) => (
-              <div class="pattern-bar" onPointerDown={(e) => e.stopPropagation()}>
-                <span>{tl(s().title)}</span>
-                <span class={s().tone}>{s().summary}</span>
-                <button class="tb" data-tip="Save them as drawings on this chart: pictures of these trades, not new ones" onClick={() => keepTrades(s())}>
-                  {tl('Save drawings')}
-                </button>
-                <button class="iconbtn" aria-label={tl('Close the trades')} data-tip="Close — nothing is saved" onClick={() => setShownTrades(null)}>
-                  <Icon name="close" size={11} />
-                </button>
-              </div>
-            )}
+          <Show when={pattern() || traded()}>
+            <ShownBars pattern={pattern()} trades={traded()} keepPattern={keepPattern} keepTrades={keepTrades} />
           </Show>
           {/* One drawing's: with several picked, they are moved, copied and deleted together, by hand and keys. */}
           <Show when={editing() === null && !typing() && also().length === 0 && selectedDrawing()}>

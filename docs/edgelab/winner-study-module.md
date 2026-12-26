@@ -8,6 +8,7 @@ The same as in the [Winners study](winners-study.md), from the same code (`crate
 
 - **Start**: a weekly close over the average of 30 weekly closes, after one under it. **End**: the next weekly close under it. A week counts once it is over; the present one is not drawn as an end.
 - **Setup**: the first day in the trend that the Trend template, Flat base or VCP list had the stock, at most 30% under its 52-week high, with ₹10 crore a day traded.
+- **Rise**: in the table and the ribbon, from the start's close to the top. In the list, and in what Train my eye tells, from the open after the setup, as the Winners study counts it: the two are not the same figure.
 - **Top**: the highest close from the start to the end. Known only afterwards; one still going has none.
 - **Pocket pivot**: the Screener's rule. The chart's own indicator does not ask for the 50-day average, so it can mark more.
 
@@ -16,17 +17,17 @@ Two limits are the owner's (Chart settings → Trends), so the page applies them
 - **A trend is a rise of** 20% from the start's close to the top. One that ended with less is a **false start**. One still over the average with less is **too early to tell**, never a false start.
 - **A rest is** 7 weeks or more from one weekly closing high to the next. The fall after the top of a trend that ended is no rest.
 
-Sales and profit are drawn from the day they were known. Quarters where they are kept; before them, full years, marked "yr". A bar stands on nought and stops at 150%; its figure is written as it is.
+Sales and profit are drawn from the day they count, as in the figures of a setup: the day after the results came out; where that day is only estimated, the last day the law allows; where none is known, 60 days after a quarter and 120 after a year. As the companies restate them today: just after a demerger or a restatement a growth may set unlike figures against each other. Quarters where they are kept; before them, full years, marked "yr". A bar stands on nought and stops at 150%; its figure is written as it is.
 
 Breadth and 4% movers are drawn by the day, the very figures a setup's day is read with, so a card and its strip agree; on a weekly chart the breadth is the week's last day's, and the movers its average. Words that do not fit their stretch are left out: the table has every rest, and a closer look every figure.
 
 ## On any chart
 
-Chart settings → Show → Trends (off until switched on). Every part has its own switch, colour, width and line, kept as the chart's other settings are: with the chart, over the theme. In a bar replay the server is asked for the stock as it stood on the last bar (`until=`).
+Chart settings → Show → Trends (off until switched on). Every part has its own switch, colour, width and line, kept as the chart's other settings are: with the chart, over the theme. In a bar replay the server is asked for the stock as it stood on the last day that was over (`until=`): in the middle of a day or a week, the day before. In the module the facts and the table are put away meanwhile, for they know what came after.
 
 ## Train my eye
 
-The set is 50 winners and failures of the newest Winners study in an order of chance, as they come: the share of winners is the study's, and the page says it. The server gives each under a false name, moved back 20 to 40 years by whole weeks, the setup's close as 100 and its volume as a million. No bar, result, breadth or figure after the day is sent until he answers. The stock's sector is not sent either. What cannot be hidden: the shape of the chart itself, to one who remembers it.
+The set is 50 winners and failures of the newest Winners study in an order of chance, as they come: the share of winners is the study's, and the page says it. The server gives each under a false name, moved back 20 to 40 years by whole weeks, the setup's close as 100 and its volume as a million. No bar, result, breadth or figure after the day is sent until he answers. The stock's sector is not sent either. One whose prices are no longer kept is passed over. An answer goes with the false name of the chart it is to, so that a second tab cannot answer another. What cannot be hidden: the shape of the chart itself, to one who remembers it.
 
 ## On the server
 

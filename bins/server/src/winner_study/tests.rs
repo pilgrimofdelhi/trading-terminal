@@ -120,7 +120,8 @@ fn a_chart_to_train_on_says_nothing_of_what_it_is_or_what_came() {
             assert_eq!(study_on(&dir, &lab).card().ok().flatten().unwrap().symbol, later.symbol);
         }
         let said = if n % 3 == 0 { Some("skip") } else if n == 1 { None } else { Some("buy") };
-        let a = s.answer(said.map(str::to_string), vec!["tight base".into(), "Tight Base".into()]).unwrap();
+        assert_eq!(s.answer(&c.symbol.replace("EYE_", "EYE_0"), None, vec![]).unwrap_err().0, StatusCode::CONFLICT, "another tab's");
+        let a = s.answer(&card().symbol, said.map(str::to_string), vec!["tight base".into(), "Tight Base".into()]).unwrap();
         assert_eq!((a["market"].as_str().map(str::to_string), a["case"]["outcome"].as_str(), a["answer"]["reasons"].clone()), (Some(format!("index:{market}")), Some(case.outcome.as_str()), json!(["tight base"])));
         if let Some(k) = said {
             won[(k == "skip") as usize] += (case.outcome == "winner") as usize;
@@ -136,6 +137,12 @@ fn a_chart_to_train_on_says_nothing_of_what_it_is_or_what_came() {
         s.more().unwrap();
     }
     assert_eq!(s.more().unwrap_err().0, StatusCode::CONFLICT);
+    // One whose prices are gone is passed over, and the set goes on with the next.
+    let mut t: Training = s.read("training.json").unwrap();
+    let (at, next) = (t.done.len(), t.set[t.done.len()].clone());
+    t.set.insert(at, ("LEFT_NS".into(), "2020-01-01".into()));
+    s.save(&t).unwrap();
+    assert_eq!((card().body["n"].as_u64(), s.read::<Training>("training.json").unwrap().set[at].clone()), (Some(at as u64 + 1), next));
     // A new set begins from nothing.
     s.set(true).unwrap();
     assert_eq!((card().body["n"].as_u64(), card().body["score"]["done"].as_u64()), (Some(1), Some(0)));
@@ -178,14 +185,14 @@ async fn all_of_it_is_the_owner_s_alone_and_kept_by_no_shared_cache() {
     let http = reqwest::Client::new();
     let ask = |method: &str, who: &'static str, path: &str, body: &'static str| http.request(method.parse().unwrap(), format!("http://{addr}/api/winner-study{path}")).header("x-who", who).header("content-type", "application/json").body(body).send();
     let written = r#"{"market": "index:CO1_NS", "tags": ["a"]}"#;
-    for (method, path, body) in [("GET", "/stock?market=index:CO1_NS", ""), ("GET", "/market", ""), ("GET", "/cases", ""), ("GET", "/notes?market=index:CO1_NS", ""), ("PUT", "/notes", written), ("GET", "/train", ""), ("POST", "/train/more", ""), ("POST", "/train/answer", r#"{"said": "buy"}"#), ("POST", "/train/new", "")] {
+    for (method, path, body) in [("GET", "/stock?market=index:CO1_NS", ""), ("GET", "/market", ""), ("GET", "/cases", ""), ("GET", "/notes?market=index:CO1_NS", ""), ("PUT", "/notes", written), ("GET", "/train", ""), ("POST", "/train/more", ""), ("POST", "/train/answer", r#"{"symbol": "x", "said": "buy"}"#), ("POST", "/train/new", "")] {
         assert_eq!([ask(method, "", path, body).await.unwrap().status(), ask(method, "other", path, body).await.unwrap().status()], [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN], "{method} {path}");
     }
     assert!(!dir.join("winner-study").exists(), "nothing written, nothing begun for another account");
     assert_eq!(ask("GET", "owner", "/stock?market=index:CO1_NS", "").await.unwrap().status(), StatusCode::ACCEPTED);
     let s2 = s.clone();
     tokio::task::spawn_blocking(move || ready(&s2)).await.unwrap();
-    for (method, path, body, status) in [("GET", "/stock?market=index:CO1_NS", "", 200), ("GET", "/market", "", 200), ("GET", "/cases", "", 200), ("PUT", "/notes", written, 200), ("GET", "/notes?market=index:CO1_NS", "", 200), ("GET", "/train", "", 200), ("GET", "/stock?market=index:CO1_NS&until=x", "", 400), ("GET", "/stock?market=binance-perp:BTCUSDT", "", 400), ("GET", "/stock?market=index:../../x", "", 400), ("GET", "/stock?market=index:EYE_00000000_NSEI", "", 400), ("PUT", "/notes", r#"{"market": "index:CO1_NS", "trend": "x"}"#, 400), ("POST", "/train/answer", r#"{"said": "sell"}"#, 400)] {
+    for (method, path, body, status) in [("GET", "/stock?market=index:CO1_NS", "", 200), ("GET", "/market", "", 200), ("GET", "/cases", "", 200), ("PUT", "/notes", written, 200), ("GET", "/notes?market=index:CO1_NS", "", 200), ("GET", "/train", "", 200), ("GET", "/stock?market=index:CO1_NS&until=x", "", 400), ("GET", "/stock?market=binance-perp:BTCUSDT", "", 400), ("GET", "/stock?market=index:../../x", "", 400), ("GET", "/stock?market=index:EYE_00000000_NSEI", "", 400), ("PUT", "/notes", r#"{"market": "index:CO1_NS", "trend": "x"}"#, 400), ("POST", "/train/answer", r#"{"symbol": "x", "said": "sell"}"#, 400)] {
         let r = ask(method, "owner", path, body).await.unwrap();
         assert_eq!(r.status().as_u16(), status, "{method} {path}");
         assert!(status != 200 || r.headers()["cache-control"].to_str().unwrap().starts_with("private"), "{path}");
@@ -247,7 +254,7 @@ fn write_the_page_s_answers() {
     s.more().unwrap();
     let more = card();
     let more_bars = eye(&more);
-    let answer = s.answer(Some("buy".into()), vec!["tight base".into()]).unwrap();
+    let answer = s.answer(&more.symbol, Some("buy".into()), vec!["tight base".into()]).unwrap();
     let answered = symbol_of(answer["market"].as_str().unwrap()).unwrap().to_string();
     let next = card();
     let stocks: serde_json::Map<String, Value> = picked.iter().chain([&answered]).map(|m| (m.clone(), json!({ "history": stock_of(&s, m), "bars": bars(m) }))).collect();
