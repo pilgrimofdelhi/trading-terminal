@@ -67,7 +67,7 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
   });
   // A button just greyed out or gone gives the focus up to the page: the keys are still this window's, not the chart's beneath.
   const stray = (e: KeyboardEvent) => {
-    if (e.target !== document.body || document.querySelector('.cpop')) return;
+    if (e.target !== document.body || document.querySelector('.cpop:not([data-leaving])')) return;
     e.stopPropagation();
     if (e.key === 'Escape') props.onClose();
   };

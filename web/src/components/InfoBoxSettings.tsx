@@ -17,7 +17,7 @@ import { Icon } from '../lib/icons';
 
 const ABOUT = Object.fromEntries(FIELDS.map(([k, name, tip]) => [k, [name, tip] as const]));
 
-const WIDTH = 396;
+const WIDTH = 420;
 
 export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose(): void }) {
   const prefs = (): InfoPrefs => doc.infoBox ?? defaultInfoPrefs();

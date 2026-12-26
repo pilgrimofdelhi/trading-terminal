@@ -28,3 +28,4 @@
 .hk-note h3 { margin: 0 0 6px; color: var(--muted); font-size: .65625rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .hk-note p { margin: 0 0 6px; color: var(--muted); font-size: .6875rem; line-height: 1.5; }
 .hk-note p:last-child { margin-bottom: 0; }
+.hk-note a { color: var(--text); }

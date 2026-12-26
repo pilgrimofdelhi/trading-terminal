@@ -1021,7 +1021,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
         }
         // Escape the engine had no use for (no drawing being placed, nothing selected) restores a
         // maximized pane, on the chart in focus, with no menu open and no tool in hand.
-        if (key === 'Escape' && maxed() && !tool() && focusedPanelId() === id && !document.querySelector('.menu')) {
+        if (key === 'Escape' && maxed() && !tool() && focusedPanelId() === id && !document.querySelector('.menu:not([data-leaving])')) {
           return call('key', { id: sid, key }).then((used) => used || (toggleMax(maxed()!), true));
         }
         return call('key', { id: sid, key });
