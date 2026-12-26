@@ -475,6 +475,12 @@ fn valid_id(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// Whether a name is one of [`new_id`]'s: `20261225-221500-e5f6a7`.
+fn made_here(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([8, 6, 6]) && parts[..2].iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())) && parts[2].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option<&RunResult>, error: Option<String>) -> RunMeta {
     RunMeta {
         id: id.into(),
@@ -554,8 +560,17 @@ impl EdgeLab {
 
     /// One case of a run, as it was written: its line of the file.
     pub fn story(&self, id: &str, n: usize) -> Option<String> {
-        let text = valid_id(id).then(|| std::fs::read_to_string(self.stories(id)).ok()).flatten()?;
-        text.lines().nth(n).map(str::to_string)
+        use std::io::{BufRead, BufReader};
+        let file = std::fs::File::open(valid_id(id).then(|| self.stories(id))?).ok()?;
+        // Past the lines before it, no more of the file held than a piece at a time.
+        let mut file = BufReader::with_capacity(1 << 16, file);
+        for _ in 0..n {
+            if file.skip_until(b'\n').ok()? == 0 {
+                return None;
+            }
+        }
+        let mut line = String::new();
+        (file.read_line(&mut line).ok()? > 0).then(|| line.trim_end().to_string())
     }
 
     fn remove_run(&self, id: &str) -> bool {
@@ -685,11 +700,12 @@ impl EdgeLab {
                 }
             };
             tracing::info!(id = run_id, status, secs = started.elapsed().as_secs(), "edgelab: run ended");
-            if let Some(w) = result.as_ref().and_then(|r| r.winners.as_ref()) {
-                me.save_stories(&run_id, &w.stories);
-            }
             let file = RunFile { meta: RunMeta { stamp, ..meta_of(&run_id, status, now, &cfg, result.as_ref(), error) }, config: cfg, result };
             me.save(&file);
+            // After the run: a stop between the two leaves a run without drawings, not drawings nobody can reach.
+            if let Some(w) = file.result.as_ref().and_then(|r| r.winners.as_ref()) {
+                me.save_stories(&file.meta.id, &w.stories);
+            }
             *me.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
         });
         if let Err(e) = spawned {
@@ -721,6 +737,13 @@ impl EdgeLab {
     fn prune(&self) {
         for m in self.metas().into_iter().filter(|m| m.status != "running").skip(KEEP) {
             self.remove_run(&m.id);
+        }
+        // Drawings whose run is gone, of the names written here alone.
+        let runs: std::collections::HashSet<String> = self.ids().into_iter().collect();
+        for f in std::fs::read_dir(self.dir.join("stories")).into_iter().flatten().filter_map(Result::ok) {
+            if f.file_name().to_str().and_then(|n| n.strip_suffix(".jsonl")).is_some_and(|id| made_here(id) && !runs.contains(id)) {
+                let _ = std::fs::remove_file(f.path());
+            }
         }
         // One about to be written takes a place.
         for m in self.metas().into_iter().filter(|m| m.mode == Mode::Winners && m.status == "done").skip(KEEP_STORIES - 1) {

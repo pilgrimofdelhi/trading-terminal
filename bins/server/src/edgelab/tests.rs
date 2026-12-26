@@ -549,6 +549,7 @@ fn the_winners_study_on_the_files_and_its_stories_the_owner_s_alone() {
             assert_eq!(get("owner", p.clone()).await.unwrap().status(), StatusCode::NOT_FOUND, "{p}");
         }
     });
+    assert!((lab.story(&id, 0).is_some(), lab.story(&id, cases.len() - 1).is_some(), lab.story(&id, cases.len())) == (true, true, None));
     // Only the newest studies' drawings are kept, their results all the same.
     let one = lab.load(&id).unwrap();
     for k in 0..KEEP_STORIES {
@@ -557,7 +558,11 @@ fn the_winners_study_on_the_files_and_its_stories_the_owner_s_alone() {
         lab.save(&f);
         lab.save_stories(&f.meta.id, &[]);
     }
+    // One whose run is gone goes; what the study did not write stays.
+    lab.save_stories("20991203-100000-cccccc", &[]);
+    std::fs::write(dir.join("edgelab/stories/my notes.jsonl"), "").unwrap();
     lab.prune();
+    assert!(std::fs::remove_file(dir.join("edgelab/stories/my notes.jsonl")).is_ok() && !dir.join("edgelab/stories/20991203-100000-cccccc.jsonl").exists());
     let drawn = std::fs::read_dir(dir.join("edgelab/stories")).unwrap().count();
     assert_eq!((drawn, lab.list().len(), kept.exists()), (KEEP_STORIES - 1, KEEP_STORIES + 1, true));
     // Gone with its run.
@@ -644,12 +649,18 @@ fn same_keys(ours: &Value, mock: &str) {
         keys(v, String::new(), &mut out);
         out
     });
-    // A small market may have no torn price among its trades: what one looks like is checked against its shape.
-    let torn = |k: &&String| k.contains(".torn[].");
-    assert_eq!(a.symmetric_difference(&b).filter(|k| !torn(k)).collect::<Vec<_>>(), Vec::<&String>::new());
-    let shape = serde_json::to_value(tradoor_edgelab::plans::mine::Torn::default()).unwrap();
-    let theirs: Vec<&str> = b.iter().filter(torn).filter_map(|k| k.split(".torn[].").nth(1)).collect();
-    assert!(theirs.is_empty() || theirs == shape.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), "{theirs:?}");
+    // A small market may have no torn price among its trades, a short one no checklist: what one looks like is checked
+    // against its shape.
+    use tradoor_edgelab::plans::{mine::Torn, winners::{Check, Part}};
+    let shapes = [("torn", serde_json::to_value(Torn::default())), ("checks", serde_json::to_value(Check::default())), ("byChecks", serde_json::to_value(Part::default()))].map(|(at, v)| (format!(".{at}[]."), v.unwrap()));
+    let rare = |k: &&String| shapes.iter().any(|(at, _)| k.contains(at.as_str()));
+    assert_eq!(a.symmetric_difference(&b).filter(|k| !rare(k)).collect::<Vec<_>>(), Vec::<&String>::new());
+    for (at, shape) in &shapes {
+        let mut want = std::collections::BTreeSet::new();
+        keys(shape, String::new(), &mut want);
+        let theirs: Vec<&str> = b.iter().filter_map(|k| k.split(at.as_str()).nth(1)).collect();
+        assert!(theirs.is_empty() || theirs.iter().copied().eq(want.iter().map(|k| k.trim_start_matches('.'))), "{at} {theirs:?} {want:?}");
+    }
 }
 
 #[test]

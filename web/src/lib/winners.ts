@@ -106,7 +106,9 @@ export interface WinnersResult {
   stages: StageRow[];
   signs: SignRow[];
   split: string;
+  /** Setups of the year before `split`, in neither part of the checklist; and of the last nine months, compared nowhere yet. */
   across: number;
+  young?: number;
   checks: Check[];
   byChecks: Part[];
   allChecks: Part;
@@ -145,16 +147,19 @@ const neg = (s: string) => s.replace('-', MINUS);
 export const num = (v: number) => v.toLocaleString('en-IN');
 export const pct0 = (v: number | null | undefined) => dash(v, (v) => neg(`${Math.abs(v) < 0.5 ? 0 : v.toFixed(0)}%`));
 export const signed0 = (v: number | null | undefined) => dash(v, (v) => `${v >= 0.5 ? '+' : ''}${pct0(v)}`);
+/** Growth on next to nothing runs to thousands: past +999% its size says no more. */
+export const growthTxt = (v: number | null | undefined) => (v !== null && v !== undefined && v > 999.5 ? 'over +999%' : signed0(v));
 const dec1 = (v: number) => neg(v.toFixed(1).replace(/^-0\.0$/, '0.0'));
 export const weeksTxt = (v: number | null | undefined) => dash(v, (v) => { const n = Math.round(v); return `${n} week${n === 1 ? '' : 's'}`; });
 export const part = (n: number, of: number): number | null => (of > 0 ? (n / of) * 100 : null);
 export const rate = (r: Rate) => part(r.won, r.n);
 export const both = (p: Part): Rate => ({ n: p.before.n + p.after.n, won: p.before.won + p.after.won });
 
-type Kind = 'pct' | 'signed' | 'points' | 'times' | 'count' | 'plain' | 'weeks' | 'crore' | 'share' | 'days';
+type Kind = 'pct' | 'signed' | 'growth' | 'points' | 'times' | 'count' | 'plain' | 'weeks' | 'crore' | 'share' | 'days';
 const SHOW: Record<Kind, (v: number) => string> = {
   pct: (v) => (Math.abs(v) < 10 ? `${dec1(v)}%` : pct0(v)),
   signed: signed0,
+  growth: (v) => growthTxt(v),
   points: (v) => `${v > 0.05 ? '+' : ''}${dec1(v)} points`,
   times: (v) => `${v.toFixed(2)}×`,
   count: dec1,
@@ -165,10 +170,13 @@ const SHOW: Record<Kind, (v: number) => string> = {
   days: (v) => `${pct0(v)} of days`,
 };
 
+/** The chart's indicator marks days under the average as well. */
+export const PIVOT_RULE = 'By the Screener’s rule: an up day closing over the 50-day average, on more volume than any down day of the ten days before. The chart’s own indicator does not ask for the average, so it can mark more';
+
 export type GroupId = 'growth' | 'years' | 'price' | 'volume' | 'market';
 export const GROUPS: { id: GroupId; name: string; note?: string }[] = [
-  { id: 'growth', name: 'Growth, by the quarter', note: 'Only for about the last two years: the pages kept hold thirteen quarters, and growth needs the same quarter a year before.' },
-  { id: 'years', name: 'Growth, by the full year', note: 'For the years before that. Never mixed with the quarters above.' },
+  { id: 'growth', name: 'Growth, by the quarter', note: 'Only for about the last two years, too short a time to judge by: the pages kept hold thirteen quarters. Companies that have left are missing, many of them failures, so growth compares survivors.' },
+  { id: 'years', name: 'Growth, by the full year', note: 'For the years before that, and never mixed with the quarters above. Survivors only here too.' },
   { id: 'price', name: 'Price' },
   { id: 'volume', name: 'Volume' },
   { id: 'market', name: 'Market' },
@@ -178,14 +186,14 @@ export const GROUPS: { id: GroupId; name: string; note?: string }[] = [
 export const TRAIT_IDS = ['profitTwo', 'salesTwo', 'profitNow', 'salesNow', 'profitFaster', 'margin', 'profitYear', 'salesYear', 'profitYearFaster', 'marginYear', 'rating', 'underHigh', 'baseWeeks', 'baseDepth', 'range', 'tight', 'overAverage', 'sinceStart', 'yearRise', 'sector', 'pivots', 'snorts', 'upDown', 'delivery', 'turnover', 'above20', 'above50', 'above200', 'upDays', 'newHighs', 'nifty200'] as const;
 export type TraitId = (typeof TRAIT_IDS)[number];
 export const TRAITS: Record<TraitId, { name: string; about: string; kind: Kind }> = {
-  profitTwo: { name: 'Profit growth, 2 quarters before the start', about: 'The last two quarters known at the start, together, against the same two a year before', kind: 'signed' },
-  salesTwo: { name: 'Sales growth, 2 quarters before the start', about: 'The same of sales', kind: 'signed' },
-  profitNow: { name: 'Profit growth, latest quarter', about: 'The last quarter known on the day of the setup, against the same quarter a year before', kind: 'signed' },
-  salesNow: { name: 'Sales growth, latest quarter', about: 'The same of sales', kind: 'signed' },
+  profitTwo: { name: 'Profit growth, 2 quarters before the start', about: 'The last two quarters known at the start, together, against the same two a year before', kind: 'growth' },
+  salesTwo: { name: 'Sales growth, 2 quarters before the start', about: 'The same of sales', kind: 'growth' },
+  profitNow: { name: 'Profit growth, latest quarter', about: 'The last quarter known on the day of the setup, against the same quarter a year before', kind: 'growth' },
+  salesNow: { name: 'Sales growth, latest quarter', about: 'The same of sales', kind: 'growth' },
   profitFaster: { name: 'Profit growth speeding up', about: 'The latest quarter grew faster than the one before it', kind: 'share' },
   margin: { name: 'Profit margin, change on the year', about: 'Profit out of 100 of sales, points more than in the same quarter a year before', kind: 'points' },
-  profitYear: { name: 'Profit growth, last full year', about: 'The last year known on the day of the setup, against the year before', kind: 'signed' },
-  salesYear: { name: 'Sales growth, last full year', about: 'The same of sales', kind: 'signed' },
+  profitYear: { name: 'Profit growth, last full year', about: 'The last year known on the day of the setup, against the year before', kind: 'growth' },
+  salesYear: { name: 'Sales growth, last full year', about: 'The same of sales', kind: 'growth' },
   profitYearFaster: { name: 'Yearly profit growth speeding up', about: 'The last full year grew faster than the year before it', kind: 'share' },
   marginYear: { name: 'Profit margin, change in the last full year', about: 'Points more than the year before', kind: 'points' },
   rating: { name: 'Strength against other stocks (RS)', about: 'The Screener’s RS rating, 1 to 99', kind: 'plain' },
@@ -198,7 +206,7 @@ export const TRAITS: Record<TraitId, { name: string; about: string; kind: Kind }
   sinceStart: { name: 'Weeks since the start', about: 'From the first weekly close over the 30-week average to the setup', kind: 'weeks' },
   yearRise: { name: 'Rise in the 12 months before', about: 'The close against that of a year before', kind: 'signed' },
   sector: { name: 'Its industry against NIFTY, 3 months', about: 'The average stock of its industry, else its sector, less NIFTY 50. By today’s lists of industries', kind: 'points' },
-  pivots: { name: 'Pocket pivots in the 10 weeks before', about: 'An up day over the 50-day average on more volume than any down day of the ten days before: the Screener’s rule', kind: 'count' },
+  pivots: { name: 'Pocket pivots in the 10 weeks before', about: PIVOT_RULE, kind: 'count' },
   snorts: { name: 'Bull Snorts in the 10 weeks before', about: 'Three times the average volume, closing high in the day and up: the Screener’s rule', kind: 'count' },
   upDown: { name: 'Volume on up days against down days', about: 'Over the ten weeks before', kind: 'times' },
   delivery: { name: 'Delivery', about: 'Of what traded, the part taken home: the average of four weeks. Kept for about the last year only', kind: 'pct' },
@@ -218,7 +226,7 @@ export const showOwn = (id: TraitId, v: number | null | undefined) => (TRAITS[id
 export function askWords(c: Pick<Check, 'id' | 'over' | 'cut'>): string {
   const t = TRAITS[c.id];
   if (t.kind === 'share') return c.over ? t.name : `Not: ${t.name}`;
-  const cut = t.kind === 'count' ? String(c.cut) : t.kind === 'pct' || t.kind === 'days' ? `${c.cut}%` : t.kind === 'signed' ? `${neg(String(c.cut))}%` : t.kind === 'points' ? `${neg(String(c.cut))} points` : SHOW[t.kind](c.cut);
+  const cut = t.kind === 'count' ? String(c.cut) : t.kind === 'pct' || t.kind === 'days' ? `${c.cut}%` : t.kind === 'signed' || t.kind === 'growth' ? `${neg(String(c.cut))}%` : t.kind === 'points' ? `${neg(String(c.cut))} points` : SHOW[t.kind](c.cut);
   return `${t.name}: ${c.over ? `${cut} or more` : `under ${cut}`}`;
 }
 
@@ -259,8 +267,8 @@ export const SIGNS: Record<string, { name: string; about: string; show: (v: numb
 // ---------------------------------------------------------------- words
 
 export const VERDICTS: Record<Verdict, { name: string; dots: string; about: string }> = {
-  strong: { name: 'Strong', dots: '●●●', about: 'Clear with all the traits counted together, wide, the same in both halves of the time, and among setups of the same weeks too' },
-  some: { name: 'Some', dots: '●●○', about: 'Clear only when looked at alone. One in twenty traits that mean nothing gets this far by chance' },
+  strong: { name: 'Strong', dots: '●●●', about: 'Clear with all the traits counted together, wide, the same in both halves of the time, and among setups of the same weeks too. One market of pure chance in 23 still gave one' },
+  some: { name: 'Some', dots: '●●○', about: 'Clear only when looked at alone. On prices of pure chance one or two of the traits got this far each time, most often RS, stocks above the 200-day average, new highs and base length' },
   none: { name: 'No real gap', dots: '○○○', about: 'Too small, or not the same in both halves of the time, or could well be chance' },
   few: { name: 'Too few', dots: '', about: 'Under 30 winners or 30 failures with this figure, or in under five separate stretches of time' },
   built: { name: 'Built in', dots: '', about: 'It shows on prices made by pure chance too, because of how a rise is measured. Not a finding' },
@@ -285,14 +293,17 @@ export function headline(r: WinnersResult): Finding {
   if (!strong.length) return { text: 'No trait clearly set the winners apart from setups that failed. {0} of {1} setups rose 50% or more, and at the setup they looked much like the rest.', values: [num(r.score.winners), num(r.cases.length)] };
   return { text: 'What clearly set winners apart at the setup, like for like: {0}.', values: [list(strong.map(sided))] };
 }
+/** Those of them that chance favours: how often each was found on 300 markets of chance is in docs/edgelab/winners-study.md. */
+const LEAN: readonly TraitId[] = ['rating', 'above200', 'newHighs', 'baseWeeks'];
+const leaning = (l: TraitRow[]) => (l.some((t) => LEAN.includes(t.id)) ? list(l.filter((t) => LEAN.includes(t.id)).map((t) => lower(TRAITS[t.id].name))) : '');
 export function lines(r: WinnersResult): Finding[] {
   const some = r.traits.filter((t) => t.apart.verdict === 'some');
   const held = r.checks.filter((c) => c.verdict === 'held').length;
   const out: Finding[] = [];
-  out.push(some.length ? { text: 'Some sign, not proof, like for like: {0}. Of {1} traits judged, about {2} would get this far by chance alone.', values: [list(some.map(sided)), r.tests, Math.max(1, Math.round(r.tests / 20))] } : { text: 'Of {0} traits judged, no other one stood out.', values: [r.tests] });
+  out.push(some.length ? { text: 'Some sign, not proof, like for like: {0}. Of {1} traits judged, one or two get this far on prices of pure chance{2}.', values: [list(some.map(sided)), r.tests, leaning(some) ? `, most often ${leaning(some)}` : ''] } : { text: 'Of {0} traits judged, no other one stood out.', values: [r.tests] });
   out.push(
     r.checks.length
-      ? { text: 'The checklist found in the years before {0} has {1} points; {2} of them held up after.', values: [r.split.slice(0, 4), r.checks.length, held] }
+      ? { text: 'Checklist points found in the years before {0}: {1}. Held up after: {2}. On prices of pure chance about three in ten do.', values: [r.split.slice(0, 4), r.checks.length, held] }
       : { text: 'The years before {0} gave no trait clear enough for a checklist.', values: [r.split.slice(0, 4)] },
   );
   out.push({ text: 'This is the fifth study of the same years, and the later years were read by the ones before: take it as a clue, not proof. It is no trading result: no costs, no stop, and nobody sells at the top.', values: [] });
@@ -306,14 +317,16 @@ export function notes(r: WinnersResult): string[] {
     `Every company on NSE and those that have left it since ${dayWords(r.from)}: ${num(r.stocks)} in all, ${num(r.gone)} of them gone. Weekly bars are made from the daily ones; a week counts once it is over.`,
     'Start: the first weekly close back over the average of 30 weeks, after one under it. Setup: the first day from then on that the Screener’s Trend template, Flat base or VCP lists the stock, at most 30% under its 52-week high, with ₹10 crore traded a day. End: the first weekly close under the average after that. Top: the highest close from the setup to the end. One setup a trend.',
     `Winner: 50% or more from the next open after the setup, at some close before the end. Failure: ended without reaching 15%. Those between are counted and not compared. A trend still going can be a winner and never a failure; ${num(r.score.open)} are still going without 50%, and count as setups that did not get there yet.`,
+    `Failures end sooner than winners reach 50%, so the ${num(r.young ?? 0)} setups of the last nine months are left out wherever winners are held against failures, in the shares by market and by setup, and in the checklist. They are in the list of stories, the scoreboard and the years.`,
     `Left out of ${num(l.trends)} trends: ${num(l.noSetup)} with no setup, ${num(l.far)} with one only far under the high, ${num(l.thin)} with one only while too little was traded, ${num(l.unbuyable)} that could not be bought before the end (locked at the upper limit or not traded), and ${num(l.torn)} across a price that tore apart overnight.`,
     'The further a stock is over the line that ends its trend, and the more it swings, the more easily it gets to +50% before the end, on prices of pure chance too. So winners and failures are compared like for like: pairs about as far over the average with about the same daily range. The middle values in the table are of all of them.',
-    `“Strong” is: clear with all ${r.tests} traits judged counted together; the winner higher (or lower) in 60 of 100 such pairs; the same way in both halves of the time; and, for a stock’s own trait, in 55 of 100 pairs set up in the same week too, so that it is not the market in disguise. “Some”: clear alone, 55 of 100 pairs, both halves. Setups come in crowds, so months are drawn again and again in blocks of ${r.block} with all their setups together.`,
+    `“Strong” is: clear with all ${r.tests} traits judged counted together; the winner higher (or lower) in 60 of 100 such pairs; the same way in both halves of the time; and, for a stock’s own trait, in 55 of 100 pairs set up in the same week too, so that it is not the market in disguise. “Some”: clear alone, 55 of 100 pairs, both halves. Setups come in crowds, so months are drawn again and again ${r.block} in a row with all their setups together.`,
     `Of the market itself there is little to learn from: these setups fall in ${r.markets} separate up and down markets. One turns when the share of stocks above their 50-day average, having been over 60%, falls under 40%, or the other way about.`,
     `Results come from screener.in’s pages, as they are restated today, for ${num(r.withResults[0])} of the companies here; about thirteen quarters each, so growth by the quarter is there for about the last two years only. Yearly figures stand in for the time before, in rows of their own. Companies that have left have none. No growth is worked out from a loss.`,
     'Results count from the day after they came out. Where that day is only estimated, from a jump in volume, they count from the last day the law allows; where none is known, 60 days after a quarter and 120 after a year.',
     'A stock’s industry is today’s, also for the past. Delivery is kept for about a year. No dividends.',
-    `The checklist: from trends over before ${dayWords(r.split)} alone, at most five traits, the surest first, none that says nearly the same as one before it; its round figures were chosen on those trends too. ${num(r.across)} trends begun before that day and over after it are in neither part.`,
+    `The checklist: chosen on setups made a year or more before ${dayWords(r.split)}, as they stood on that day: at most five traits, the surest first, none that says nearly the same as one before it, their round figures chosen on those setups too. So the figures from before flatter it: it was picked for them. The ${num(r.across)} setups of the year between are in neither part.`,
+    'All of this was tried on 300 made-up markets where nothing tells what comes next: in 13 a trait was called Strong, and three in ten checklist points held up.',
   ];
 }
 

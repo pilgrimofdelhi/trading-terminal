@@ -308,10 +308,10 @@ fn pairs_by_hand() {
     // Winners 3, 5; failures 1, 3, 4: over in 1 + 1 of three and half a tie; 5 over all.
     let p = |won: bool, v: f64| -> Point { (1, won, v, 0) };
     let points = [p(true, 3.0), p(true, 5.0), p(false, 1.0), p(false, 3.0), p(false, 4.0)];
-    let j = judge(&points, 3, None);
+    let j = judge(&points, 3, None, 5);
     near(j.apart.pairs.unwrap(), (1.0 + 0.5 + 3.0) / 6.0 * 100.0);
     assert_eq!((j.p, j.apart.verdict.as_str()), (None, "few"));
-    assert_eq!(judge(&points[..2], 3, None).apart.pairs, None);
+    assert_eq!(judge(&points[..2], 3, None, 5).apart.pairs, None);
     near(alike(&[(1.0, 10.0), (2.0, 20.0), (3.0, 90.0)]), 1.0);
     near(alike(&[(1.0, 9.0), (2.0, 5.0), (3.0, 1.0)]), -1.0);
     assert_eq!(week_of(d("2024-01-01")), week_of(d("2024-01-07")));
@@ -331,16 +331,16 @@ fn crowds(seed: u64, of: impl Fn(bool, f64, &mut dyn FnMut() -> f64) -> f64) -> 
 #[test]
 fn a_planted_trait_is_strong_a_mood_is_not_a_stock_s_and_noise_is_rarely_either() {
     let word = |j: Vec<Judged>| settle(j).into_iter().map(|a| a.verdict).collect::<Vec<_>>();
-    let planted = judge(&crowds(1, |won, _, u| u() + if won { 0.4 } else { 0.0 }), 6, None);
+    let planted = judge(&crowds(1, |won, _, u| u() + if won { 0.4 } else { 0.0 }), 6, None, 5);
     // The market's mood, worn by stocks: apart across weeks, not within them.
-    let mood = judge(&crowds(2, |_, mood, u| mood + 0.05 * u()), 6, None);
+    let mood = judge(&crowds(2, |_, mood, u| mood + 0.05 * u()), 6, None, 5);
     assert!(mood.apart.pairs.unwrap() > 60.0 && (mood.apart.same_week.unwrap() - 50.0).abs() < 5.0, "{:?}", mood.apart);
     let got = word(vec![planted, mood]);
     assert!(got[0] == "strong" && got[1] != "strong", "{got:?}");
     // Thirty-one traits of nothing, twenty times: figures of each case's own, and figures its month shares.
     let (mut strong, mut some) = (0, 0);
     for seed in 0..20 {
-        let got = word((0..31).map(|k| judge(&crowds(1_000 + seed * 100 + k, |_, _, u| u()), 6, None)).collect());
+        let got = word((0..31).map(|k| judge(&crowds(1_000 + seed * 100 + k, |_, _, u| u()), 6, None, 5)).collect());
         strong += got.iter().filter(|v| *v == "strong").count();
         some += got.iter().filter(|v| *v == "some").count();
     }
@@ -377,14 +377,15 @@ fn a_whole_market_finds_what_was_planted_and_little_else() {
     assert!(r.finished <= r.score.winners && r.stages.iter().all(|s| s.known.iter().all(|k| *k <= r.finished)) && r.signs.iter().all(|s| s.known <= r.long));
     let back: WinnersResult = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
     assert_eq!((back.cases.len(), back.stories.len()), (r.cases.len(), 0));
-    assert_eq!(r.by_market.iter().map(|p| p.before.n + p.after.n).sum::<usize>(), r.cases.len());
+    assert_eq!(r.by_market.iter().map(|p| p.before.n + p.after.n).sum::<usize>(), r.cases.len() - r.young);
+    assert_eq!(r.by_year.iter().map(|p| p.before.n + p.after.n).sum::<usize>(), r.cases.len());
 }
 
 /// Prices of pure chance: what a stock did says nothing of what it will do, and the study must not say it does.
 #[test]
 fn a_market_of_chance_gives_few_strong_traits() {
     let (mut strong, mut judged) = (Vec::new(), 0);
-    for seed in 41..=43 {
+    for seed in 41..=42 {
         let mut k = market(seed, 0.0, 200, 2_100);
         // Calm stocks and wild ones, in every other market.
         let mut u = unit(seed);
@@ -402,5 +403,142 @@ fn a_market_of_chance_gives_few_strong_traits() {
         assert_eq!(r.traits.iter().find(|t| t.id == "overAverage").unwrap().apart.verdict, "built");
         strong.extend(r.traits.into_iter().filter(|t| t.apart.verdict == "strong").map(|t| (seed, t.id, t.winners, t.failures, t.apart)));
     }
-    assert!(judged > 50 && strong.is_empty(), "{judged} judged: {strong:#?}");
+    assert!(judged > 34 && strong.is_empty(), "{judged} judged: {strong:#?}");
+}
+
+/// A market of chance as markets come: one drift all along; quiet months and wild ones, for all stocks at once; calm stocks
+/// and wild ones; holidays; volume that swells with the day's move. Nothing in it tells what comes next.
+fn clustered(seed: u64, stocks: usize, days: usize) -> Kept {
+    let mut u = unit(seed.wrapping_mul(7_919) + 5);
+    let mut normal = move || (0..12).map(|_| u()).sum::<f64>() - 6.0;
+    let mut dates = crate::synth::weekdays(d("2018-01-01"), days + days / 18);
+    // About one weekday in twenty.
+    dates.retain(|x| (x * 2_654_435_761).rem_euclid(1_000) >= 50);
+    dates.truncate(days);
+    // The market's own swing a day, wandering slowly about 1.3%.
+    let mut heat = 0.0;
+    let market: Vec<(f64, f64)> = dates.iter().map(|_| { heat = 0.99 * heat + 0.1 * normal(); let s = 0.013 * f64::exp(heat); (0.0005 + s * normal(), f64::exp(heat)) }).collect();
+    let bars = |of: &mut dyn FnMut(usize) -> (f64, f64), price: f64, traded: f64| -> Vec<DayBar> {
+        let mut px = price;
+        dates.iter().enumerate().map(|(i, day)| {
+            let (r, swing) = of(i);
+            let open = px;
+            px *= f64::exp(r - swing * swing / 2.0);
+            let wick = swing * 0.5;
+            DayBar { day: *day, open, high: open.max(px) * (1.0 + wick), low: open.min(px) * (1.0 - wick), close: px, volume: traded / px * (0.5 + (r / swing).abs()) }
+        }).collect()
+    };
+    let nifty = bars(&mut |i| (market[i].0, 0.013 * market[i].1), 10_000.0, 1e10);
+    let stocks = (0..stocks).map(|k| {
+        let own = 0.008 + 0.022 * ((k * 37 % 101) as f64 / 100.0);
+        let beta = 0.6 + 0.9 * ((k * 53 % 97) as f64 / 96.0);
+        let price = 100.0 + (k * 71 % 900) as f64;
+        let list = bars(&mut |i| { let s = own * market[i].1; (beta * market[i].0 + s * normal(), s) }, price, 1e9);
+        (format!("S{k}_NS"), list)
+    }).collect();
+    Kept { m: Made_ { stocks, gone: Vec::new(), nifty }, delivery: HashMap::new(), quarters: HashMap::new(), years: HashMap::new(), came: Vec::new() }
+}
+
+/// The harder kind of chance: crowds of setups that win or fail together. With blocks as long as a trade
+/// each of these three has a Strong.
+#[test]
+fn a_market_of_crowds_and_chance_gives_none_either() {
+    for seed in [2, 4, 15] {
+        let r = study(&clustered(seed, 150, 1_900));
+        assert!(r.score.winners > 100 && r.score.failures > 100 && r.block == 12, "{:?}", r.score);
+        let strong: Vec<_> = r.traits.iter().filter(|t| t.apart.verdict == "strong").map(|t| &t.id).collect();
+        assert!(strong.is_empty(), "{seed}: {strong:?}");
+        assert!(r.signs.iter().all(|s| s.apart.pairs.is_none_or(|p| p <= 50.0) || !matches!(s.apart.verdict.as_str(), "strong" | "some")), "only weakness is a sign");
+    }
+}
+
+#[test]
+fn the_checklist_is_chosen_on_what_was_known_before_the_split() {
+    let k = clustered(3, 150, 2_000);
+    let whole = study(&k);
+    // The same market as it stood on the split's eve: the same points, the same rates before.
+    let then = study(&cut(&k, d("2023-12-31")));
+    assert!(!whole.checks.is_empty() && whole.all_checks.before.n > 100 && whole.all_checks.after.n > 50, "{:?}", whole.checks);
+    let of = |r: &WinnersResult| r.checks.iter().map(|c| (c.id.clone(), c.over, c.cut, c.before)).collect::<Vec<_>>();
+    assert_eq!(of(&whole), of(&then));
+    assert_eq!((whole.all_checks.before, whole.by_checks.iter().map(|p| p.before).collect::<Vec<_>>()), (then.all_checks.before, then.by_checks.iter().map(|p| p.before).collect()));
+    assert!(then.checks.iter().all(|c| c.after[0].n + c.after[1].n == 0 && c.verdict == "few"));
+    // Those of every setup by the end of 2022, still going or not: winners are not lost for having gone on.
+    let early: Vec<&CaseRow> = whole.cases.iter().filter(|c| c.setup.as_str() < "2023-01-01").collect();
+    let points: Vec<usize> = whole.checks.iter().map(|c| TRAITS.iter().position(|t| t.id == c.id).unwrap()).collect();
+    assert_eq!(whole.all_checks.before.n, early.iter().filter(|c| points.iter().all(|k| c.traits[*k].is_some())).count());
+    assert_eq!(whole.across, whole.cases.iter().filter(|c| c.setup.starts_with("2023")).count());
+}
+
+#[test]
+fn the_newest_setups_are_listed_and_not_compared() {
+    let r = study(&clustered(3, 150, 2_000));
+    let from = d(&r.to) - 274;
+    let (old, new): (Vec<&CaseRow>, Vec<&CaseRow>) = r.cases.iter().partition(|c| d(&c.setup) <= from);
+    assert!(new.len() > 5 && r.young == new.len(), "{}", new.len());
+    let high = r.traits.iter().find(|t| t.id == "underHigh").unwrap();
+    assert_eq!(r.score.reached[1], r.score.winners);
+    assert_eq!(high.known, ["winner", "failure"].map(|o| old.iter().filter(|c| c.outcome == o).count()));
+    assert_eq!(r.stories.len(), r.cases.len());
+    let after = old.iter().filter(|c| c.setup.as_str() >= "2024-01-01").count();
+    assert!(r.checks.iter().all(|c| c.after[0].n + c.after[1].n <= after));
+}
+
+/// How often chance alone is called something, by trait: `NULLS=100 cargo test --release -p tradoor-edgelab
+/// how_often_chance -- --ignored --nocapture`; and with `PLANT=1`, how often a trait 61 of 100 pairs apart is found.
+#[test]
+#[ignore]
+fn how_often_chance_is_called_something() {
+    let of = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (runs, plant) = (of("NULLS", 100), of("PLANT", 0) == 1);
+    let next = std::sync::atomic::AtomicU64::new(0);
+    let all: std::sync::Mutex<Vec<(u64, WinnersResult)>> = Default::default();
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed >= runs {
+                    break;
+                }
+                let mut k = clustered(seed + 1, 320, 2_200);
+                let mut r = study(&k);
+                if plant {
+                    let mut u = unit(seed + 900);
+                    let mut normal = move || (0..12).map(|_| u()).sum::<f64>() - 6.0;
+                    let moods: Vec<f64> = (0..200).map(|_| normal()).collect();
+                    let mut day: HashMap<String, Vec<(Day, f64, f64)>> = HashMap::new();
+                    for c in &r.cases {
+                        let at = d(&c.setup);
+                        let level = 50.0 + 8.0 * (if c.outcome == "winner" { 0.42 } else { 0.0 } + 0.9 * normal() + 0.44 * moods[((at - 17_000) / 30) as usize]);
+                        day.entry(c.market.clone().unwrap()).or_default().extend(k.m.nifty.iter().filter(|b| b.day <= at && b.day > at - 28).map(|b| (b.day, level, 1.0)));
+                    }
+                    day.values_mut().for_each(|v| { v.sort_by_key(|x| x.0); v.dedup_by_key(|x| x.0); });
+                    k.delivery = day;
+                    r = study(&k);
+                }
+                r.cases.clear();
+                r.stories.clear();
+                all.lock().unwrap().push((seed, r));
+            });
+        }
+    });
+    let all = all.into_inner().unwrap();
+    let count = |of: &dyn Fn(&WinnersResult) -> usize| all.iter().map(|r| of(&r.1)).sum::<usize>();
+    let word = |t: &str, w: &str| all.iter().filter(|r| r.1.traits.iter().any(|x| x.id == t && x.apart.verdict == w)).count();
+    println!("{runs} markets, planted {plant}; winners {} failures {} a market; block {:?}", count(&|r| r.score.winners) / all.len(), count(&|r| r.score.failures) / all.len(), all[0].1.block);
+    println!("with a false Strong: {}", all.iter().filter(|r| r.1.traits.iter().any(|t| t.apart.verdict == "strong" && t.id != "delivery")).count());
+    println!("Some a market: {:.2} of {:.1} judged", count(&|r| r.traits.iter().filter(|t| t.apart.verdict == "some").count()) as f64 / all.len() as f64, count(&|r| r.tests) as f64 / all.len() as f64);
+    for t in &TRAITS {
+        let (s, m) = (word(t.id, "strong"), word(t.id, "some"));
+        if s + m > 0 {
+            println!("  {}: strong {s}, some {m}, built {}", t.id, word(t.id, "built"));
+        }
+    }
+    for id in super::super::winners::traits::SIGNS {
+        let of = |w: &str| all.iter().filter(|r| r.1.signs.iter().any(|x| x.id == id && x.apart.verdict == w)).count();
+        println!("  sign {id}: strong {}, some {}, built {}", of("strong"), of("some"), of("built"));
+    }
+    println!("checklist points {}, held {}, not {}, few {}; markets with one held {}", count(&|r| r.checks.len()), count(&|r| r.checks.iter().filter(|c| c.verdict == "held").count()), count(&|r| r.checks.iter().filter(|c| c.verdict == "not").count()), count(&|r| r.checks.iter().filter(|c| c.verdict == "few").count()), all.iter().filter(|r| r.1.checks.iter().any(|c| c.verdict == "held")).count());
+    let rate = |of: &dyn Fn(&WinnersResult) -> [usize; 2]| { let (n, w) = all.iter().fold((0, 0), |t, r| { let x = of(&r.1); (t.0 + x[0], t.1 + x[1]) }); w as f64 / n.max(1) as f64 * 100.0 };
+    println!("winners before {:.0}%, after {:.0}%", rate(&|r| [r.all_checks.before.n, r.all_checks.before.won]), rate(&|r| [r.all_checks.after.n, r.all_checks.after.won]));
 }

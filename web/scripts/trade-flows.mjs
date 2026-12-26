@@ -831,7 +831,7 @@ async function winnersStudy(browser) {
   const [all, s] = [w.cases.length, w.score];
   check('winners: the scoreboard', tiles.join('|') === [all.toLocaleString('en-IN'), ...s.reached.map((n) => pct((n / all) * 100)), `${Math.round(s.weeks)} weeks`, pct(-s.back)].join('|'), tiles.join(' '));
   const body = await page.locator('.wn').innerText();
-  check('winners: what it says is whole, and says how often these years were read', /fifth study of the same years/.test(body) && /restate/.test(body) && !/undefined|NaN|\{\d/.test(body));
+  check('winners: what it says is whole, and says how often these years were read', /fifth study of the same years/.test(body) && /restate/.test(body) && /compares survivors/.test(body) && /pure chance about three points in ten/.test(body) && !/undefined|NaN|\{\d/.test(body));
   const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
   const words = { strong: '●●●Strong', some: '●●○Some', none: '○○○No real gap', few: 'Too few', built: 'Built in' };
   let t = (await rows('.wn-traits')).filter((r) => r.length > 1);
@@ -881,6 +881,7 @@ async function winnersStudy(browser) {
   const marks = await page.locator('.wn-tag').allTextContents();
   check('winners: a candle a week, its marks', (await page.locator('.wn-svg').first().locator('g.up, g.down').count()) === story.days.length && marks.join() === ['START', 'SETUP', 'TOP', 'END'].filter((_, k) => story.marks[k] !== null).join(), marks.join(' '));
   check('winners: a dot over each week with a pocket pivot', (await page.locator('.wn-svg circle').count()) === story.pivots.filter(Boolean).length);
+  check('winners: whose rule a pocket pivot is', /by the Screener’s rule/.test(await page.locator('.wn-strips').innerText()));
   const box = await page.locator('.wn-svg').first().boundingBox();
   const at = 30;
   await page.mouse.move(box.x + 46 + ((box.width - 52) / story.days.length) * (at + 0.5), box.y + 150);

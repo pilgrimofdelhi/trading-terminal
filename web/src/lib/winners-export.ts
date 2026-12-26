@@ -71,10 +71,10 @@ export function winnersText(r: WinnersResult, made: string, version: string): st
   table('by_market', r.byMarket, parts('stocks_above_50_day', (p) => MARKETS[p.id] ?? p.id));
   table('by_year', r.byYear, parts('year', (p) => p.id));
   table('by_setup', r.bySetup, parts('setup', (p) => KINDS[p.id as keyof typeof KINDS]));
-  say('## Checklist', '', `Found in trends over before ${year}, then checked on setups from ${year} on.`, ...(r.checks.length ? [] : ['', 'None was clear enough.']));
+  say('## Checklist', '', `Found in setups made by the end of ${Number(year) - 2}, as they stood a year later, then checked on setups from ${year} on, but for the last nine months’. The figures from before flatter it: it was picked for them. On prices of pure chance about three points in ten held up too.`, ...(r.checks.length ? [] : ['', 'None was clear enough.']));
   table('checklist', r.checks, [
     ['point', 'what it asks', (c) => askWords(c)],
-    ['before_with_pct', `winners of setups with it, trends over before ${year}`, (c) => rate(c.before[0])],
+    ['before_with_pct', `setups by the end of ${Number(year) - 2} with it: winners by the start of ${year}`, (c) => rate(c.before[0])],
     ['before_with', 'of how many', (c) => c.before[0].n],
     ['before_without_pct', 'winners of those without', (c) => rate(c.before[1])],
     ['before_without', 'of how many', (c) => c.before[1].n],
@@ -86,7 +86,7 @@ export function winnersText(r: WinnersResult, made: string, version: string): st
   ]);
   table('points_met', r.checks.length ? [...r.byChecks, r.allChecks] : [], [
     ['points', `of ${r.checks.length}`, (p) => p.id],
-    ['before', `setups, trends over before ${year}`, (p) => p.before.n],
+    ['before', `setups by the end of ${Number(year) - 2}`, (p) => p.before.n],
     ['before_winners_pct', 'of them', (p) => rate(p.before)],
     ['after', `setups from ${year} on`, (p) => p.after.n],
     ['after_winners_pct', 'of them, so far', (p) => rate(p.after)],

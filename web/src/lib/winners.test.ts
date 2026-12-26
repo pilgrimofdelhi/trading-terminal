@@ -2,7 +2,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import file from '../../scripts/mock-winners.json' with { type: 'json' };
 import drawn from '../../scripts/mock-winner-stories.json' with { type: 'json' };
 import { MODE_WORD, parseRun, progressFrac, progressTxt } from './edgelab.ts';
-import { askWords, beside, type CaseRow, type Check, growthOf, GROUPS, headline, lines, linePath, listed, logTicks, notes, parseStory, placed, showOwn, showTrait, SIGNS, STAGES, type Story, ticks, TRAIT_IDS, TRAITS, VERDICTS, type WinnersResult } from './winners.ts';
+import { askWords, beside, type CaseRow, type Check, growthOf, growthTxt, GROUPS, headline, lines, linePath, listed, logTicks, notes, parseStory, placed, showOwn, showTrait, SIGNS, STAGES, type Story, ticks, TRAIT_IDS, TRAITS, VERDICTS, type WinnersResult } from './winners.ts';
 import { winnersFileName, winnersText } from './winners-export.ts';
 
 const R = file.result.winners as unknown as WinnersResult;
@@ -27,6 +27,11 @@ Deno.test('what it says is whole, and never more than was found', () => {
   const with_ = (v: (i: number) => string): WinnersResult => ({ ...R, traits: R.traits.map((t, i) => ({ ...t, apart: { ...t.apart, pairs: i % 2 ? 62 : 38, verdict: v(i) as 'strong' } })) });
   assert(text(headline(with_(() => 'none'))).startsWith('No trait clearly set the winners apart'));
   assertEquals(text(headline(with_((i) => (i === 10 || i === 11 ? 'strong' : 'built')))), 'What clearly set winners apart at the setup, like for like: strength against other stocks (RS) (winners lower) and below the 52-week high (winners higher).');
+  // What chance gives is said beside what was found, and which traits it favours.
+  const some = lines(with_((i) => (i === 10 || i === 12 ? 'some' : 'none'))).map(text);
+  assert(some[0]!.includes('one or two get this far on prices of pure chance, most often strength against other stocks (RS) and base length'), some[0]);
+  assert(!lines(with_((i) => (i === 11 ? 'some' : 'none'))).map(text)[0]!.includes('most often'));
+  assert(notes(R).some((n) => n.includes(`${R.young} setups of the last nine months`)) && notes(R).some((n) => n.includes('300 made-up markets')));
   assert(text(headline({ ...R, score: { ...R.score, winners: 0 } })).includes('nothing to compare'));
   assert(lines({ ...R, checks: [] }).map(text).some((s) => s.includes('no trait clear enough for a checklist')));
 });
@@ -34,6 +39,8 @@ Deno.test('what it says is whole, and never more than was found', () => {
 Deno.test('figures: what is not known is a dash, never nought', () => {
   assertEquals([showTrait('profitNow', null), showTrait('profitNow', 38.2), showTrait('profitNow', -6), showTrait('margin', 1.23), showTrait('upDown', 1.5), showTrait('baseWeeks', 1), showTrait('pivots', 4.1)], ['–', '+38%', '−6%', '+1.2 points', '1.50×', '1 week', '4.1']);
   assertEquals([showOwn('profitFaster', 100), showOwn('profitFaster', 0), showOwn('profitFaster', null), showTrait('profitFaster', 57), showOwn('pivots', 4)], ['Yes', 'No', '–', '57% of setups', '4']);
+  // Growth on next to nothing has no size to tell; a price that rose so far has.
+  assertEquals([showTrait('profitNow', 4_120), showTrait('salesYear', 999), showTrait('yearRise', 1_200), growthTxt(null), growthTxt(-40)], ['over +999%', '+999%', '+1200%', '–', '−40%']);
   const ask = (id: Check['id'], over: boolean, cut: number) => askWords({ id, over, cut });
   assertEquals([ask('underHigh', false, 10), ask('profitTwo', true, 25), ask('pivots', true, 3), ask('nifty200', true, 50), ask('nifty200', false, 50)], ['Below the 52-week high: under 10%', 'Profit growth, 2 quarters before the start: 25% or more', 'Pocket pivots in the 10 weeks before: 3 or more', 'NIFTY 50 over its 200-day average', 'Not: NIFTY 50 over its 200-day average']);
 });

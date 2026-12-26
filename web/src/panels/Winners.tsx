@@ -230,7 +230,7 @@ function Bars(props: { r: WinnersResult }) {
   return (
     <section class="el-box wn-box">
       <h4>{tl('Setups that became winners, by market')}</h4>
-      <p class="el-dim sp-note">{tl('By the share of stocks above their 50-day average on the day of the setup.')}</p>
+      <p class="el-dim sp-note">{tl('By the share of stocks above their 50-day average on the day of the setup. Without the setups of the last nine months.')}</p>
       <div class="wn-bars">
         <For each={props.r.byMarket}>
           {(p) => (
@@ -254,7 +254,7 @@ function Checklist(props: { r: WinnersResult }) {
   return (
     <section class="el-box wn-box">
       <h4>{tl('Checklist')}</h4>
-      <p class="el-dim sp-note">{tlf('Found in trends over before {0}, then checked on setups from {0} on.', year())}</p>
+      <p class="el-dim sp-note">{tlf('Found in setups made by the end of {0}, as they stood a year later, then checked on setups from {1} on.', Number(year()) - 2, year())}</p>
       <Show when={props.r.checks.length} fallback={<p class="sp-note wn-none">{tlf('No trait told winners from failures clearly enough before {0} to be put on a list.', year())}</p>}>
         <ul class="wn-checks">
           <For each={props.r.checks}>
@@ -278,7 +278,7 @@ function Checklist(props: { r: WinnersResult }) {
             <thead>
               <tr>
                 <Th tip="Of the points above, those a setup met; setups with all the figures known">{tl('Points met')}</Th>
-                <Th tip="Trends over before that year: how many became winners">{tlf('Before {0}', year())}</Th>
+                <Th tip="Setups made a year or more before it: how many had become winners by then">{tlf('Before {0}', year())}</Th>
                 <Th tip="Setups from that year on: how many are winners so far">{tlf('From {0}', year())}</Th>
               </tr>
             </thead>
@@ -296,7 +296,7 @@ function Checklist(props: { r: WinnersResult }) {
           </table>
         </div>
       </Show>
-      <p class="el-dim sp-note">{tl('The later years were read by the four studies before this one: a clue, not proof.')}</p>
+      <p class="el-dim sp-note">{tl('The figures from before flatter each point: it was picked for them. On prices of pure chance about three points in ten held up as well. And the later years were read by the four studies before this one: a clue, not proof.')}</p>
     </section>
   );
 }
@@ -472,7 +472,7 @@ export function Winners(props: { r: WinnersResult; runId: string; panel: EdgeLab
         <Fold title="By year, and by kind of setup">
           <Parts rows={r().byYear} first="Year" name={(p) => p.id} />
           <Parts rows={r().bySetup} first="Setup" name={(p) => tl(KINDS[p.id as keyof typeof KINDS])} />
-          <p class="el-dim sp-note">{tl('A stock can be on more than one list the same day.')}</p>
+          <p class="el-dim sp-note">{tl('A stock can be on more than one list the same day. By kind of setup, those of the last nine months are left out.')}</p>
         </Fold>
         <Fold title="How it was done, and what it cannot tell">
           <ul class="sp-notes">

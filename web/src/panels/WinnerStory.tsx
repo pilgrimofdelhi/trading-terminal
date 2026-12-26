@@ -12,7 +12,7 @@ import { elcall } from '../lib/edgelab';
 import { tl, tlf } from '../lib/i18n';
 import { dayWords } from '../lib/studies';
 import { type Loaded, nextLoad, troubleOfLoad, valueOf } from '../lib/trade';
-import { beside, type CaseRow, type Growth, GROUPS, growthOf, KINDS, linePath, logTicks, type MarketWeek, num, OUTCOMES, parseStory, pct0, placed, showOwn, signed0, sourceWords, type Story, ticks, TRAIT_IDS, TRAITS, weeksTxt } from '../lib/winners';
+import { beside, type CaseRow, type Growth, GROUPS, growthOf, growthTxt, KINDS, linePath, logTicks, type MarketWeek, num, OUTCOMES, parseStory, pct0, PIVOT_RULE, placed, showOwn, signed0, sourceWords, type Story, ticks, TRAIT_IDS, TRAITS, weeksTxt } from '../lib/winners';
 import type { EdgeLabPanelState } from '../workspace/model';
 import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 
@@ -91,9 +91,9 @@ export default function WinnerStory(props: { c: CaseRow; n: number; runId: strin
         <Tile label={tl(going() ? 'Start to the highest so far' : 'Start to top')} value={signed0(c().riseStart)} sub={weeksTxt(c().weeks[0])} tip="From the weekly close that began it" />
         <Tile label={tl(going() ? 'Setup to the highest so far' : 'Setup to top')} value={signed0(c().rise)} sub={weeksTxt(c().weeks[1])} tip="From the next open after the setup" />
         <Tile label={tl('Top to end')} value={signed0(c().back)} sub={going() ? tl('still going') : weeksTxt(c().weeks[2])} tip="From the highest close to the weekly close under the average" />
-        <Tile label={tl('Pocket pivots, base')} value={num(c().pivots[0])} sub={tl('10 weeks before the setup')} />
-        <Tile label={tl('Pocket pivots, rise')} value={num(c().pivots[1])} sub={tl(going() ? 'setup to the highest so far' : 'setup to top')} />
-        <Tile label={tl('Pocket pivots, last 8')} value={num(c().pivots[2])} sub={tl(going() ? 'weeks before the highest so far' : 'weeks before the top')} />
+        <Tile label={tl('Pocket pivots, base')} value={num(c().pivots[0])} sub={tl('10 weeks before the setup')} tip={PIVOT_RULE} />
+        <Tile label={tl('Pocket pivots, rise')} value={num(c().pivots[1])} sub={tl(going() ? 'setup to the highest so far' : 'setup to top')} tip={PIVOT_RULE} />
+        <Tile label={tl('Pocket pivots, last 8')} value={num(c().pivots[2])} sub={tl(going() ? 'weeks before the highest so far' : 'weeks before the top')} tip={PIVOT_RULE} />
       </div>
       <Show when={troubleOfLoad(got())}>
         {(t) => (
@@ -251,7 +251,7 @@ function Strips(props: { s: Story; market: (MarketWeek | null)[] }) {
         <rect class={`${p.of === 'sales' ? 'w' : 'l'} ${p.g.source === 'real' ? '' : 'est'}`} x={left()} width={barW()} y={Math.min(gy(v()!), zero())} height={Math.max(1, Math.abs(gy(v()!) - zero()))} />
         <Show when={gap() >= 52}>
           <text class="wn-val" x={left() + barW() / 2 + (p.of === 'sales' ? -3 : 3)} y={v()! <= -0.5 ? gy(v()!) + 13 : gy(v()!) - 5} text-anchor="middle">
-            {pct0(v()).replace('%', '')}
+            {v()! > 999.5 ? '999+' : pct0(v()).replace('%', '')}
           </text>
         </Show>
       </Show>
@@ -266,7 +266,7 @@ function Strips(props: { s: Story; market: (MarketWeek | null)[] }) {
       ...(s().average[i] === null ? [] : [tlf('30-week average {0}', money(s().average[i]!))]),
       s().pivots[i] ? tlf('volume {0}, {1} pocket pivots', short(s().volume[i]!), s().pivots[i]!) : tlf('volume {0}', short(s().volume[i]!)),
       ...(m ? [tlf('stocks above 20-day {0}, 50-day {1}, 200-day {2}', pct0(m.above20), pct0(m.above50), pct0(m.above200)), tlf('up 4% {0} a day, down 4% {1}', m.up4.toFixed(0), m.down4.toFixed(0))] : []),
-      ...g.map((g) => tlf(growth().by === 'quarter' ? 'results of the quarter to {0}: sales {1}, profit {2} ({3})' : 'results of the year to {0}: sales {1}, profit {2} ({3})', dayWords(g.end), signed0(g.sales), signed0(g.profit), tl(sourceWords[g.source]))),
+      ...g.map((g) => tlf(growth().by === 'quarter' ? 'results of the quarter to {0}: sales {1}, profit {2} ({3})' : 'results of the year to {0}: sales {1}, profit {2} ({3})', dayWords(g.end), growthTxt(g.sales), growthTxt(g.profit), tl(sourceWords[g.source]))),
     ];
   };
   return (
@@ -309,6 +309,7 @@ function Strips(props: { s: Story; market: (MarketWeek | null)[] }) {
       <span class="wn-keys">
         <Swatch c="w">{tl('Week with a pocket pivot')}</Swatch>
         <Swatch c="rest">{tl('Other weeks')}</Swatch>
+        <span class="el-dim">{tl('by the Screener’s rule, over the 50-day average only: the chart’s indicator can mark more')}</span>
       </span>
       <Strip h={102} label={tl('Weekly volume, the weeks with a pocket pivot marked')}>
         <For each={s().volume}>
@@ -408,8 +409,8 @@ function Weeks(props: { s: Story; market: (MarketWeek | null)[] }) {
                   <td>{blank(m()?.above200, pct0)}</td>
                   <td>{blank(m()?.up4, (v) => v.toFixed(0))}</td>
                   <td>{blank(m()?.down4, (v) => v.toFixed(0))}</td>
-                  <td>{blank(g()?.sales, signed0)}</td>
-                  <td>{blank(g()?.profit, signed0)}</td>
+                  <td>{blank(g()?.sales, growthTxt)}</td>
+                  <td>{blank(g()?.profit, growthTxt)}</td>
                 </tr>
               );
             }}

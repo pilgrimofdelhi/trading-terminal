@@ -9,14 +9,16 @@
 //! has further to fall before it is over, and a stock that swings widely gets to
 //! +50% more easily: on prices of pure chance both tell winners from failures, and
 //! so does whatever goes with them. Only pairs about as far over the average
-//! (fifths of all) with about the same daily range (thirds) are therefore held
+//! (tenths of all) with about the same daily range (quarters) are therefore held
 //! against each other, and those two traits themselves are called *built in*.
 //!
-//! **How sure.** Months are drawn again and again in blocks as long as a rise
-//! lasts, all their cases together: setups come in crowds, in good markets, and
-//! a crowd is not so many separate proofs. Student's t with one degree less than
-//! there are such blocks with a case; a trait of the market has no more than
-//! there were markets. Holm over all the traits.
+//! **How sure.** Years are drawn again and again, twelve months in a row with all
+//! their cases together: setups come in crowds, in good markets, a market's mood
+//! outlasts a trade, and a crowd is not so many separate proofs. (Blocks as long as
+//! a trade called something Strong in one market of chance in six; docs/edgelab/
+//! winners-study.md has the rates.) Student's t with one degree less than there are
+//! such blocks with a case; a trait of the market has no more than there were
+//! markets. Holm over all the traits.
 //!
 //! **In the same weeks.** The same share over pairs set up in one week alone. A
 //! trait of a stock that shows only across weeks is the market in disguise.
@@ -27,7 +29,7 @@
 //! - *Strong*: clear after Holm; 60 of 100 pairs or more; the same way in both
 //!   halves of the time; and, for a stock's trait, in 55 or more of 100 pairs of
 //!   the same weeks as well.
-//! - *Some*: clear alone, one time in twenty by chance; 55 pairs or more; the
+//! - *Some*: p under 0.05 alone; 55 pairs or more; the
 //!   same way in both halves.
 //! - *No real gap*: the rest. *Built in*: see above.
 
@@ -37,7 +39,8 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{LEAST, median};
 use super::find::week_of;
-use crate::building::{ALPHA, STRETCHES, t_tail};
+use crate::building::{ALPHA, t_tail};
+pub use crate::building::STRETCHES;
 use crate::data::Day;
 use crate::exits::month;
 use crate::stats::{bootstrap_blocks, holm};
@@ -71,8 +74,9 @@ pub struct Judged {
 /// A case with a figure: its day, whether it is a winner, the figure, and the kind of setup it is held against ([`kinds`]).
 pub type Point = (Day, bool, f64, u8);
 
-/// Kinds of setup: fifths by the first figure, thirds by the second.
-const KINDS: usize = 15;
+/// Kinds of setup: tenths by the first figure, quarters by the second.
+const PARTS: [usize; 2] = [10, 4];
+const KINDS: usize = PARTS[0] * PARTS[1];
 
 /// Each case's kind, by how far over the average it is and its daily range.
 pub fn kinds(of: &[(f64, f64)]) -> Vec<u8> {
@@ -81,7 +85,8 @@ pub fn kinds(of: &[(f64, f64)]) -> Vec<u8> {
         sorted.sort_by(f64::total_cmp);
         v.iter().map(|x| sorted.partition_point(|s| s < x) * n / sorted.len()).collect()
     };
-    part(of.iter().map(|x| x.0).collect(), 5).into_iter().zip(part(of.iter().map(|x| x.1).collect(), 3)).map(|(a, b)| (a * 3 + b) as u8).collect()
+    let [m, n] = PARTS;
+    part(of.iter().map(|x| x.0).collect(), m).into_iter().zip(part(of.iter().map(|x| x.1).collect(), n)).map(|(a, b)| (a * n + b) as u8).collect()
 }
 
 /// Of 100 pairs of a kind those the winner is over in, each case counted `weight` times; `points` sorted by value. A kind
@@ -118,8 +123,14 @@ fn pairs_of(points: &[Point], weight: impl Fn(usize) -> f64) -> Option<f64> {
     (of > 0.0).then(|| sum / of * 100.0)
 }
 
-/// Winners against failures. `block`: months that go together; `markets`: how many there were, for a trait of the market.
-pub fn judge(points: &[Point], block: usize, markets: Option<usize>) -> Judged {
+/// A spread drawn from `n` blocks is too narrow by their mean being drawn from them too.
+fn widened(n: usize) -> f64 {
+    (n as f64 / (n as f64 - 1.0).max(1.0)).sqrt()
+}
+
+/// Winners against failures. `block`: months that go together; `markets`: how many there were, for a trait of the market;
+/// `least`: so many blocks with a case, or nothing is said.
+pub fn judge(points: &[Point], block: usize, markets: Option<usize>, least: usize) -> Judged {
     let mut out = Judged { apart: Apart { verdict: "few".into(), ..Apart::default() }, p: None, of_market: markets.is_some() };
     let mut points = points.to_vec();
     points.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
@@ -152,8 +163,8 @@ pub fn judge(points: &[Point], block: usize, markets: Option<usize>) -> Judged {
         verdict: "few".into(),
     };
     let won = points.iter().filter(|p| p.1).count();
-    if won >= LEAST && points.len() - won >= LEAST && stretches >= STRETCHES {
-        let t = boot.filter(|b| b.1 > 1e-9).map(|b| (pairs - 50.0) / b.1);
+    if won >= LEAST && points.len() - won >= LEAST && stretches >= least {
+        let t = boot.filter(|b| b.1 > 1e-9).map(|b| (pairs - 50.0) / (b.1 * widened(stretches)));
         out.p = Some(t.map_or(1.0, |t| (2.0 * t_tail(t.abs(), stretches - 1)).min(1.0)));
     }
     out
@@ -216,7 +227,7 @@ pub fn judge_own(cases: &[(Day, f64)], block: usize) -> Judged {
     out.apart = Apart { pairs, ci90: boot.map(|b| b.0), same_week: None, halves: [false, true].map(|later| of(&mut cases.iter().filter(|c| (c.0 >= split) == later).map(|c| (c.1, 1.0)))), verdict: "few".into() };
     let stretches = by.chunks(block).filter(|c| c.iter().any(|m| m.1 > 0.0)).count();
     if cases.len() >= LEAST && stretches >= STRETCHES {
-        let t = boot.filter(|b| b.1 > 1e-9).zip(pairs).map(|(b, p)| (p - 50.0) / b.1);
+        let t = boot.filter(|b| b.1 > 1e-9).zip(pairs).map(|(b, p)| (p - 50.0) / (b.1 * widened(stretches)));
         out.p = Some(t.map_or(1.0, |t| (2.0 * t_tail(t.abs(), stretches - 1)).min(1.0)));
     }
     out
