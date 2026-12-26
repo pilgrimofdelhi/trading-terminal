@@ -1020,6 +1020,48 @@ async function winnerStudy(browser) {
   check('winner study: every column of the table in sight', table[0] <= table[1] + 1, table.join(' of '));
   check('winner study: no filter’s words are cut', await page.locator('.ws-list select').evaluateAll((l) => l.every((e) => { const c = document.createElement('canvas').getContext('2d'); c.font = getComputedStyle(e).font; return c.measureText(e.selectedOptions[0].text).width <= e.clientWidth - 24; })));
   await picture(page, 'whole-history');
+  // The bar between the chart and the table: dragged, by the keys, kept over a reload, put back by a double-click; on a narrow page too.
+  const tall = async () => [(await page.locator('.ws-chart').boundingBox()).height, (await page.locator('.ws-table').boundingBox()).height].map(Math.round);
+  const drag = async (by) => {
+    await page.locator('.ws-split').scrollIntoViewIfNeeded();
+    const b = await page.locator('.ws-split').boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width / 2, b.y + 4 + by, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+  };
+  const near = (a, b) => Math.abs(a - b) <= 2;
+  const t0 = await tall();
+  await drag(80);
+  const t1 = await tall();
+  check('winner study: dragged down, a taller chart', near(t1[0], t0[0] + 80) && near(t1[1], t0[1] - 80), `${t0} → ${t1}`);
+  await picture(page, 'taller-chart');
+  await drag(-900);
+  const t2 = await tall();
+  await drag(900);
+  const t3 = await tall();
+  check('winner study: neither is dragged away', near(t2[0], 200) && near(t3[1], 64), `${t2} · ${t3}`);
+  await page.locator('.ws-split').press('ArrowUp');
+  const t4 = await tall();
+  check('winner study: the arrows move it', near(t4[1], t3[1] + 24), `${t4}`);
+  await page.reload();
+  await page.waitForSelector('.ws-trends tbody tr', { timeout: 15_000 });
+  await page.waitForTimeout(1000);
+  const t5 = await tall();
+  check('winner study: kept over a reload', near(t5[1], t4[1]), `${t5}`);
+  await page.locator('.ws-split').dblclick();
+  check('winner study: a double-click puts it back', near((await tall())[1], t0[1]), `${await tall()}`);
+  const was = page.viewportSize();
+  await page.setViewportSize({ width: 800, height: was.height });
+  await page.waitForTimeout(400);
+  const n0 = await tall();
+  await drag(60);
+  const n1 = await tall();
+  check('winner study: on a narrow page the chart grows', near(n1[0], n0[0] + 60) && near(n1[1], n0[1]), `${n0} → ${n1}`);
+  await page.locator('.ws-split').dblclick();
+  await page.setViewportSize(was);
+  await page.waitForTimeout(400);
   // One trend: its row clicked zooms the chart to it, and its setup is beside it.
   const before = await chartPixels(page);
   const best = [...h.trends].filter((t) => t.setup && t.rise >= 20).sort((a, b) => b.rise - a.rise)[0];
