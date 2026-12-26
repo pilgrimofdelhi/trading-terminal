@@ -91,6 +91,8 @@ pub struct AppState {
     pub stops: Arc<crate::tradebook::stops::Stops>,
     /// Edge Lab's backtests (`/api/edgelab/*`, the owner's alone).
     pub edgelab: Arc<crate::edgelab::EdgeLab>,
+    /// The Winner Study module (`/api/winner-study/*`, the owner's alone).
+    pub winner_study: Arc<crate::winner_study::WinnerStudy>,
     /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
     pub replay: Option<Arc<crate::replay::Replay>>,
     /// NSE stocks' volatility forecasts (`/api/vol*`, the owner's alone).
@@ -181,6 +183,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
     let replay = state.replay.clone().map(|r| crate::replay::router(crate::replay::ReplayApi { replay: r, auth: auth.clone() }));
     let edgelab = crate::edgelab::router(crate::edgelab::EdgeLabApi { lab: state.edgelab.clone(), auth: auth.clone() });
+    let winner_study = crate::winner_study::router(crate::winner_study::WinnerStudyApi { study: state.winner_study.clone(), auth: auth.clone() });
     let vol = crate::vol::router(crate::vol::VolApi { vol: state.vol.clone(), auth: auth.clone() });
     let quality = crate::quality::router(crate::quality::QualityApi { quality: state.quality.clone(), auth: auth.clone() });
     let indices = state.indices.clone();
@@ -234,6 +237,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let api = api
         .nest("/trade", trade)
         .nest("/edgelab", edgelab)
+        .nest("/winner-study", winner_study)
         .nest("/vol", vol)
         .nest("/quality", quality)
         .merge(auto_journal)

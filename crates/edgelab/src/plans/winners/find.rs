@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
+use serde::{Deserialize, Serialize};
 use tradoor_screens::{self as screens, Bar, Ctx, Rule};
 
 use super::super::entries;
@@ -238,20 +239,30 @@ pub fn scan(p: &Path, market: &Calendar, groups: &[Option<String>; 2], tally: &T
     out
 }
 
-/// Of every stock's strength on a session, sorted: what a rating is a place among.
-pub struct Ratings(Vec<Vec<f64>>);
+/// The ratings there are over the first, 2 to 99.
+const STEPS: usize = 98;
+
+/// By session, the strength each rating is over: what `screens::rate` says of a score among every liquid stock's, without
+/// the stocks. The least of those a rating of 2 has below it, then 3, to 99.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Ratings(Vec<Vec<f32>>);
 
 impl Ratings {
     pub fn new(sessions: usize, scans: &[Scan]) -> Self {
-        let mut of: Vec<Vec<f64>> = vec![Vec::new(); sessions];
-        scans.iter().flat_map(|s| &s.scores).for_each(|(at, s)| of[*at as usize].push(*s as f64));
-        of.iter_mut().for_each(|v| v.sort_by(f64::total_cmp));
-        Self(of)
+        let mut of: Vec<Vec<f32>> = vec![Vec::new(); sessions];
+        scans.iter().flat_map(|s| &s.scores).for_each(|(at, s)| of[*at as usize].push(*s));
+        Self(of.into_iter().map(Self::steps).collect())
+    }
+
+    /// A rating of r has (r − 1)·(n − 1)/98 of the n below it, rounded up.
+    pub fn steps(mut scores: Vec<f32>) -> Vec<f32> {
+        scores.sort_by(f32::total_cmp);
+        let of = scores.len().saturating_sub(1).max(1);
+        (1..=STEPS).map_while(|r| scores.get((r * of).div_ceil(STEPS) - 1).copied()).collect()
     }
 
     pub fn of(&self, at: usize, score: f64) -> u8 {
-        // As kept: a small number's own rounding.
-        screens::rate(&self.0[at], score as f32 as f64)
+        1 + self.0[at].partition_point(|s| *s < score as f32) as u8
     }
 }
 
@@ -287,7 +298,7 @@ pub fn pick(hits: &[Hit], ratings: &Ratings) -> Picked {
 }
 
 /// The market by session.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Market {
     /// Percent over their 20, 50 and 200-day averages.
     pub above: [Vec<Option<f64>>; 3],

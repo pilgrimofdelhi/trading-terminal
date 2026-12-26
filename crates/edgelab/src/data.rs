@@ -123,6 +123,14 @@ pub trait DataSource: Send + Sync {
     fn delivery(&self) -> std::collections::HashMap<String, Vec<(Day, f64, f64)>> {
         std::collections::HashMap::new()
     }
+    /// One stock's names and groups.
+    fn one(&self, symbol: &str) -> Option<StockInfo> {
+        self.stocks().into_iter().find(|s| s.symbol == symbol)
+    }
+    /// One stock's delivery, where it can be had without every other's.
+    fn delivery_of(&self, symbol: &str) -> Vec<(Day, f64, f64)> {
+        self.delivery().remove(symbol).unwrap_or_default()
+    }
     /// The companies listed now, funds left out: what a test of every company reads.
     fn companies(&self) -> Vec<StockInfo> {
         self.stocks()
