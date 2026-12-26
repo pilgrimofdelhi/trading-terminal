@@ -16,11 +16,13 @@ import { Dialog } from './Dialog';
 import { ColorField } from './ColorField';
 import { ThemePreview } from './ThemePreview';
 import TradesSettings from './TradesSettings';
+import TrendsSettings from './TrendsSettings';
 import { SCALE_MODES, scaleMode, scaleModePatch } from './ScaleMenu';
 import { contrastLib } from '../lib/contrast-lazy';
 import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VOLUME_REFS, VOLUME_SPACING, VOLUME_WINDOWS, WATERMARK } from '../lib/theme';
 import { THEME_KEYS, THEMES, themeDefault, type ThemePreset } from '../lib/themes';
 import { TRADES } from '../lib/trade-marks';
+import { TRENDS_ON } from '../lib/trend-options';
 import { DEFAULTS, fieldsOf, find, keysOf, type Tab, TABS } from '../lib/chart-options';
 import { Icon, type IconName } from '../lib/icons';
 import { stockExchange } from '../lib/markets';
@@ -43,6 +45,7 @@ const ABOUT: Record<Tab, [IconName, string]> = {
   labels: ['section', 'What is written on the chart and its price scale.'],
   scales: ['scales', 'How prices are read, and the room around the bars.'],
   trades: ['trades', 'Your own buys, sells and holdings on the chart.'],
+  trends: ['trendline', 'A stock’s trends over its 30-week average: where each began and ended, its rests, and the market under it.'],
   events: ['calendar', 'Results, dividends and news, as marks at the chart’s foot.'],
   look: ['droplet', 'Theme, background, grid and crosshair.'],
 };
@@ -380,6 +383,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
       key(MINE.on, 'My position', 'Of a stock you hold: your average, the stop you plan and what adding would do', 'trades', 'My position', { stocks: true }),
       buttons,
     ]],
+    ['Studies', [key(TRENDS_ON, 'Trends', 'Where each of the stock’s trends over its 30-week average began and ended, its rests, and the market under the chart', 'trends', 'Trends over the 30-week average', { stocks: true })]],
     ['Events', [events, ...kinds]],
     ['Canvas', [grid, crosshair, separators]],
   ];
@@ -689,6 +693,9 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
                 <h3 class="set-sub">{tl('Paper trading')}</h3>
                 <Lone s={buttons} say="Show buy/sell buttons" />
               </TradesSettings>
+            </Show>
+            <Show when={tab() === 'trends'}>
+              <TrendsSettings market={marketOf(props.panel)} get={get} set={set} Row={Row} Group={Group} />
             </Show>
             <Show when={tab() === 'events'}>
               <Events />

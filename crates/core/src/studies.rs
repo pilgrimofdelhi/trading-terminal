@@ -93,7 +93,7 @@ pub enum Group {
 
 /// The panes formulas draw in, by name, and their lines', fills' and marks' keys: one each for
 /// as many as a script may draw (32 lines, 16 fills, 16 marks), and a line more for its candles' close.
-pub const FORMULA_PANES: [&str; 8] = ["fx0", "fx1", "fx2", "fx3", "fx4", "fx5", "fx6", "fx7"];
+pub const FORMULA_PANES: [&str; 12] = ["fx0", "fx1", "fx2", "fx3", "fx4", "fx5", "fx6", "fx7", "fx8", "fx9", "fx10", "fx11"];
 pub const FORMULA_LINES: [&str; 33] = ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19", "p20", "p21", "p22", "p23", "p24", "p25", "p26", "p27", "p28", "p29", "p30", "p31", "p32"];
 pub const FORMULA_FILLS: [&str; 16] = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15"];
 /// The theme's indicator colours (Settings, Theme → Indicator colours), by the name a script
@@ -557,6 +557,8 @@ pub struct FormulaArt {
     pub lines: Vec<ArtLine>,
     pub labels: Vec<ArtLabel>,
     pub boxes: Vec<ArtBox>,
+    /// Stretches along the pane's top, the candles kept under them.
+    pub ribbon: Vec<ArtRibbon>,
     /// Down (top, middle, bottom) and across (left, centre, right).
     pub table: Option<(u8, u8)>,
     pub cells: Vec<ArtCell>,
@@ -617,6 +619,17 @@ pub struct ArtBox {
     pub fill: u32,
     pub border: u32,
     pub width: f32,
+}
+
+/// A stretch of time named along the top of its pane: from one bar's place to another's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArtRibbon {
+    pub from: f64,
+    pub to: f64,
+    pub fill: u32,
+    pub text_color: u32,
+    /// The longest first: the first that fits what is in view is written.
+    pub texts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -22,7 +22,7 @@ export interface Parts {
 /** Worked out from the others (App, ChartSettings `save`), never copied. */
 export const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
 const TRADE_KEYS = TAB_KEYS.trades;
-const LOOK_KEYS = [...new Set([...TAB_KEYS.candles, ...TAB_KEYS.labels, ...TAB_KEYS.scales, ...TAB_KEYS.events, ...TAB_KEYS.look])];
+const LOOK_KEYS = [...new Set([...TAB_KEYS.candles, ...TAB_KEYS.labels, ...TAB_KEYS.scales, ...TAB_KEYS.events, ...TAB_KEYS.trends, ...TAB_KEYS.look])];
 const TYPE_FIELDS = Object.keys({ ...TAB_FIELDS.candles, ...TAB_FIELDS.scales }).filter((k) => k !== 'axisLeft') as (keyof ChartPanelState)[];
 const STUDY_FIELDS = ['studies', 'hidden', 'removed', 'studyStyles', 'paneWeights', 'pctApart'] as const;
 

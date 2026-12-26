@@ -11,7 +11,7 @@ import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRa
 import { call, debugClient, engineRun, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
 import { onWake } from '../engine/reach';
 import { watchSize } from '../engine/size';
-import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, NoteSpot, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
+import type { ChartBars, ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, NoteSpot, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
 import type { BacktestState } from '../lib/backtest-state';
 import { api, catalog, errorText, type AlertStyle, type ChartKind, type Drawing, type Product } from '../lib/api';
 import type { DrawingPatch } from '../components/DrawingSettings';
@@ -29,7 +29,6 @@ import { recordable, recordedMarkets, recordedNow, recorderSettings } from '../l
 type FpKit = typeof import('../lib/fp-kit');
 /** The kit once loaded: a chart shown again has it from its first run. */
 let kitLoaded: FpKit | null = null;
-import { FOOTPRINT_EXTRAS, FOOTPRINT_MODES } from '../workspace/model';
 import { useDismiss } from '../lib/dismiss';
 import { decimalsOf, formatPrice, marketPrice, MAX_PRICE_DECIMALS } from '../lib/format';
 import type { LastPrice } from '../lib/last-price';
@@ -146,13 +145,20 @@ const BENCHMARKS = [
   { market: 'index:NIFTY_SMALLCAP_100_NSEI', label: 'Smallcap 100' },
 ];
 const RsLegendPick = lazy(() => import('../components/RsLegendPick').then((m) => ({ default: m.RsLegendPick })));
+/** The footprint's options, loaded with the first footprint. */
+const FootprintOptions = lazy(() => import('../components/FootprintOptions'));
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
+/** A stock's trends over its 30-week average, loaded once a chart shows them. */
+const TrendLayer = lazy(() => import('../components/TrendLayer'));
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
 
 
 /** `?debug`: a line of what the engine holds, for a phone with no console to read. */
 const DEBUG = new URLSearchParams(location.search).has('debug');
+
+/** A legend row of the trends (lib/trend-layer): `ws`, or `ws-` and the key that turns its strip off. */
+const isTrend = (sid: string) => sid.startsWith('ws');
 
 /** What each click is for (lib/tool-steps): a table of its own, fetched when a tool is first picked. */
 const [toolSteps, setToolSteps] = createSignal<Record<string, string>>({});
@@ -271,8 +277,9 @@ for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown']) addEventL
  * Of a phone's two charts (`paired`): `lower`, the second, under the first,
  * which alone carries the menu; `barless`, the one not in use, the single
  * bottom bar being the other's. The one in use has its ticker in the accent.
+ * `study`: the Winner Study's chart, which no order is placed from, on paper either.
  */
-export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingChart; lower?: boolean; barless?: boolean; paired?: boolean }) {
+export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; training?: TrainingChart; lower?: boolean; barless?: boolean; paired?: boolean }) {
   const id = props.panel.id;
   const market = () => marketOf(props.panel);
   const timeframe = () => timeframeOf(props.panel);
@@ -395,6 +402,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** How far a step goes; 0 for one of the chart's own bars. */
   const [replayStepMs, setReplayStepMs] = createSignal(0);
 
+  /** Its closed bars, handed over while the trends or the tester ask for them. */
+  const [bars, setBars] = createSignal<ChartBars | null>(null);
+
   // The panel's canvases and engine slot outlive this mount: see holdChart.
   const chart = holdChart(id, {
     cursor: setCursor,
@@ -408,7 +418,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       if (value.at !== null) setReplayOpen(true);
       if (value.ended) setReplayPlaying(false);
     },
-    bars: (value) => untrack(run)?.setBars(value),
+    bars: (value) => (setBars(value), untrack(run)?.setBars(value)),
   });
   const sid = chart.id;
   // Offered outside the chart too: the alert form's rule lines.
@@ -806,7 +816,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     if (style) void import('../trade/live-drag').then((m) => m.dragExit({ side, from: h.y, style, top, priceAt: (y) => call('priceAt', { id: sid, y }), show: setExitDrag, done: () => setOverEntry(null) }));
   };
   // The paper order ticket (trade/ChartTrade): an NSE stock the paper broker trades. Its BUY and SELL buttons are another matter: off until asked for (Chart settings → My trades).
-  const tradable = () => !props.training && !replaying() && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
+  const tradable = () => !props.training && !props.study && !replaying() && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
   // Its paper orders and positions are on the chart whether the buttons are or not.
   createEffect(
     on(createMemo(tradable), (yes) => {
@@ -2141,13 +2151,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         locked={chartView().lockIndicators}
         onToggle={() => toggleLayer(sid)}
         // The strategy tester's rows: taken off by the tester, set in it.
-        onRemove={() => (sid === 'bt' ? patchTester({ open: false, alerts: false }) : sid === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(sid))}
-        onSettings={() => (sid.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(sid))}
+        onRemove={() => (sid === 'bt' ? patchTester({ open: false, alerts: false }) : sid === 'bt-trades' ? patchTester({ draw: false }) : isTrend(sid) ? flipLook(sid.slice(3) || 'trends', '1') : removeStudy(sid))}
+        onSettings={() => (sid.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : isTrend(sid) ? openChartSettings({ panelId: id, tab: 'trends' }) : editStudy(sid))}
         // VWAP levels are read off their labels: two dozen figures would fill the row.
         bg={props.panel.chartTheme?.background}
         // Relative strength vs index: its index and chart type to pick from on the row.
         extra={isRs(sid) && !off() && says(sid, ROW.inputs) && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={sid} /> : undefined}
-        values={off() || !says(sid, ROW.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
+        values={off() || !says(sid, ROW.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => (sid.startsWith('ws-') ? tl(line.label) + ' ' : '') + (sid === 'ws-trGrowth' ? '' : (legend()?.values[line.id] ?? '—')) }))}
         stats={off() || !says(sid, ROW.values) || plotStyle(props.panel.studyStyles, sid, 'stats').off ? [] : study().stats}
       />
     );
@@ -2198,55 +2208,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     ),
   );
   /** A footprint's options: on the toolbar while there is room, else in a menu under a button. */
-  const footprintOptions = () => (
-    <>
-      <select
-        class="tb"
-        value={props.panel.footprintMode}
-        data-tip="How a level reads: the two sides apart, their difference, or everything that traded there"
-        onChange={(e) => patchPanel(id, { footprintMode: e.currentTarget.value })}
-      >
-        <For each={FOOTPRINT_MODES}>
-          {(m) => (
-            <option value={m.value} selected={props.panel.footprintMode === m.value}>
-              {tl(m.label)}
-            </option>
-          )}
-        </For>
-      </select>
-      <select
-        class="tb"
-        value={props.panel.footprintUnit}
-        data-tip="Counted in coins, or in dollars at the price each level traded at"
-        onChange={(e) => patchPanel(id, { footprintUnit: e.currentTarget.value })}
-      >
-        <option value="coins" selected={props.panel.footprintUnit !== 'usd'}>
-          {tl('Coins')}
-        </option>
-        <option value="usd" selected={props.panel.footprintUnit === 'usd'}>
-          USD
-        </option>
-      </select>
-      <For each={FOOTPRINT_EXTRAS}>
-        {(extra) => (
-          <button class="tb" classList={{ on: props.panel[extra.key] }} data-tip={extra.tip} onClick={() => patchPanel(id, { [extra.key]: !props.panel[extra.key] })}>
-            {tl(extra.label)}
-          </button>
-        )}
-      </For>
-      <input
-        class="box num"
-        style={{ width: '58px' }}
-        data-tip={tlf('Ticks a row covers — empty fits the rows to the zoom, so every row carries its number. One tick is {0}', recorded().get(market()) ?? 1)}
-        value={props.panel.footprintTicks || ''}
-        placeholder={tl('auto')}
-        onChange={(e) => {
-          const ticks = Number(e.currentTarget.value);
-          patchPanel(id, { footprintTicks: Number.isFinite(ticks) && ticks >= 0 ? Math.min(1_000, Math.round(ticks)) : 0 });
-        }}
-      />
-    </>
-  );
+  const footprintOptions = () => <FootprintOptions panel={props.panel} tick={recorded().get(market()) ?? 1} onReady={fitToolbar} />;
   const isMaximized = () => tabsOf(doc.root, id)?.panels.includes(maximized() ?? '') === true;
 
   return (
@@ -2829,6 +2791,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           {/* An Indian stock's info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
           <Show when={infoAdded() && !props.panel.infoShut && stockExchange(market())}>
             <ChartInfo market={market()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
+          </Show>
+          <Show when={look().trends === '1' && !tpoShown() && !footprintOn()}>
+            <TrendLayer sid={sid} market={market()} bars={bars()} look={look()} replay={replayAt()} />
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>

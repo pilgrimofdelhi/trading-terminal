@@ -7,7 +7,7 @@ Deno.test('chart settings: each saved key is set on one tab, and each has a usua
   assertEquals(new Set(all).size, all.length, 'no key on two tabs');
   for (const k of Object.keys(DEFAULTS)) assert(all.includes(k), `${k} is on no tab`);
   for (const s of SWITCHES) assert(all.includes(s.key), `${s.key} has details on a tab`);
-  assert(TABS.length <= 7);
+  assert(TABS.length <= 8);
   assertEquals(keysOf('scales').length, 4);
 });
 

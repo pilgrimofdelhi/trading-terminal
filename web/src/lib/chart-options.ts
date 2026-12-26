@@ -8,6 +8,7 @@ import type { ChartPanelState } from '../workspace/model';
 import { MINE, MINE_DEFAULTS } from './my-position';
 import { CANDLE_PARTS, FONT_PX, LEGEND, VOLUME_CANDLES, WATERMARK } from './theme';
 import { TRADE_DEFAULTS, TRADES } from './trade-marks';
+import { TREND_DEFAULTS, TREND_ITEMS, TREND_KEYS, TRENDS_ON } from './trend-options';
 
 export const TABS = [
   { id: 'show', label: 'Show' },
@@ -15,6 +16,7 @@ export const TABS = [
   { id: 'labels', label: 'Labels' },
   { id: 'scales', label: 'Scales' },
   { id: 'trades', label: 'My trades' },
+  { id: 'trends', label: 'Trends' },
   { id: 'events', label: 'Events' },
   { id: 'look', label: 'Look' },
 ] as const;
@@ -27,7 +29,7 @@ export const DEFAULTS: Record<string, string> = {
   lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1', crossOff: '0',
   marginTop: '20', marginBottom: '10', rightBars: '2', separatorOff: '0', gradient: '0', grid: '0', gridAxes: '0', [FONT_PX.name]: FONT_PX.value,
   [WATERMARK.on]: '0', [WATERMARK.at]: 'mc', [WATERMARK.alpha]: '9',
-  ...TRADE_DEFAULTS, ...MINE_DEFAULTS,
+  ...TRADE_DEFAULTS, ...MINE_DEFAULTS, ...TREND_DEFAULTS,
   events: '1', evResults: '1', evActions: '1', evNews: '1', evDeals: '1',
   [LEGEND.bar]: '1', [LEGEND.inputs]: '1', [LEGEND.values]: '1',
 };
@@ -38,6 +40,7 @@ export const TAB_KEYS: Record<Exclude<Tab, 'show'>, readonly string[]> = {
   labels: [...Object.values(LEGEND), ...Object.values(WATERMARK), 'lastLine', 'lastUp', 'lastDown', 'lastBadge', 'countdown'],
   scales: ['tickGap', 'marginTop', 'marginBottom', 'rightBars'],
   trades: [...Object.values(TRADES), ...Object.values(MINE)],
+  trends: TREND_KEYS,
   events: ['events', 'evResults', 'evActions', 'evNews', 'evDeals'],
   look: ['background', 'gradient', 'gradientColor', 'grid', 'gridAxes', 'gridColor', 'separatorOff', 'separator', 'crossOff', 'crosshair', 'crossStyle', 'crossWidth', 'text', 'border', 'labelBackground', FONT_PX.name],
 };
@@ -53,7 +56,7 @@ export const TAB_FIELDS: Partial<Record<Tab, Partial<ChartPanelState>>> = {
 /** The switches of Show: the look's key each turns, `1` or `0` (`off`: `1` hides it). Those of the panel's own fields are the dialog's. */
 export const SWITCHES: readonly { key: string; off?: true }[] = [
   { key: 'lastLine' }, { key: 'lastBadge' }, { key: 'countdown' }, { key: LEGEND.bar }, { key: LEGEND.inputs }, { key: LEGEND.values }, { key: WATERMARK.on },
-  { key: TRADES.on }, { key: TRADES.paper }, { key: MINE.on }, { key: 'events' }, { key: 'evResults' }, { key: 'evActions' }, { key: 'evNews' }, { key: 'evDeals' },
+  { key: TRADES.on }, { key: TRADES.paper }, { key: MINE.on }, { key: TRENDS_ON }, { key: 'events' }, { key: 'evResults' }, { key: 'evActions' }, { key: 'evNews' }, { key: 'evDeals' },
   { key: 'grid' }, { key: 'separatorOff', off: true }, { key: 'crossOff', off: true },
 ];
 
@@ -92,6 +95,11 @@ export const FINDS: readonly { label: string; tab: Tab; words?: string }[] = [
   { label: 'In pictures', tab: 'trades', words: 'screenshot save copy private' },
   { label: 'Buy/sell buttons', tab: 'trades', words: 'order paper ticket' },
   { label: 'Zerodha tradebook', tab: 'trades', words: 'import csv files forget' },
+  { label: 'Trends over the 30-week average', tab: 'trends', words: 'winner study start end line stage weinstein ribbon' },
+  { label: 'A trend is a rise of', tab: 'trends', words: 'limit false start percent' },
+  { label: 'A rest is', tab: 'trends', words: 'weeks consolidation base without a new high' },
+  { label: 'Words', tab: 'trends', words: 'labels tags' },
+  ...TREND_ITEMS.map((i) => ({ label: i.name, tab: 'trends' as const, words: 'colour line width trends' })),
   { label: 'Results', tab: 'events', words: 'earnings quarterly' },
   { label: 'Dividends and splits', tab: 'events', words: 'bonus rights corporate actions' },
   { label: 'Announcements', tab: 'events', words: 'orders board meeting filings news' },
