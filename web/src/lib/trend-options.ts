@@ -19,6 +19,10 @@ export interface TrendItem {
   alpha?: number;
   width?: number;
   line?: number;
+  /** The ways it can be drawn, the usual one first: kept under its key and V. */
+  styles?: readonly (readonly [value: string, name: string, tip: string])[];
+  /** Read by one style of its strip alone. */
+  only?: string;
 }
 export interface TrendGroup {
   name: string;
@@ -70,13 +74,24 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
   {
     name: 'Strips under the chart',
     items: [
-      { key: 'trBreadth', name: 'Market breadth', tip: 'The share of stocks above their own averages, day by day', on: true },
-      { key: 'tr20', name: 'Above the 20-day', tip: 'A line in the breadth strip', on: false, ink: 'study2', width: 1, line: 0 },
-      { key: 'tr50', name: 'Above the 50-day', tip: 'A line in the breadth strip', on: true, ink: 'study0', width: 2, line: 0 },
-      { key: 'tr200', name: 'Above the 200-day', tip: 'A line in the breadth strip', on: false, ink: 'study1', width: 1, line: 0 },
-      { key: 'trMovers', name: '4% movers', tip: 'Stocks up 4% or more on the day over the line, down 4% under it. On a weekly chart, the week’s average', on: false },
-      { key: 'trUp4', name: 'Up 4%', tip: 'Its colour', on: true, ink: 'study0' },
-      { key: 'trDown4', name: 'Down 4%', tip: 'Its colour', on: true, ink: 'ema200' },
+      { key: 'trBreadth', name: 'Market breadth', tip: 'How many of the market’s stocks are above their own 20, 50 and 200-day averages, day by day', on: true, styles: [
+        ['score', 'One score', 'The average of the three shares: over 50 most stocks are healthy, under it most are not'],
+        ['heat', 'Heat rows', 'A row for each average, deeper the further from half of the stocks. The top row turns first'],
+        ['phase', 'Market phase', 'Strong: over half of the stocks above both their 200 and 20-day averages. Pullback: above the 200-day alone. Recovering: above the 20-day alone. Weak: neither'],
+        ['lines', 'Three lines', 'Each share as a line of its own'],
+      ] },
+      { key: 'trGood', name: 'Good market', tip: 'Its colour in the score, the heat rows, the phases and the delta', on: true, ink: 'bull' },
+      { key: 'trPoor', name: 'Poor market', tip: 'Its colour in the same', on: true, ink: 'bear' },
+      { key: 'tr20', name: 'Above the 20-day', tip: 'A line in the breadth strip', on: false, ink: 'study2', width: 1, line: 0, only: 'lines' },
+      { key: 'tr50', name: 'Above the 50-day', tip: 'A line in the breadth strip', on: true, ink: 'study0', width: 2, line: 0, only: 'lines' },
+      { key: 'tr200', name: 'Above the 200-day', tip: 'A line in the breadth strip', on: false, ink: 'study1', width: 1, line: 0, only: 'lines' },
+      { key: 'trMovers', name: '4% movers', tip: 'Stocks up 4% or more on the day over the line, down 4% under it. On a weekly chart, the week’s average', on: false, styles: [
+        ['both', 'Up and down', 'Two sets of columns'],
+        ['columns', 'Delta, columns', 'Those up less those down, a column a day'],
+        ['line', 'Delta, line', 'Those up less those down, the average of ten days'],
+      ] },
+      { key: 'trUp4', name: 'Up 4%', tip: 'Its colour', on: true, ink: 'study0', only: 'both' },
+      { key: 'trDown4', name: 'Down 4%', tip: 'Its colour', on: true, ink: 'ema200', only: 'both' },
       { key: 'trGrowth', name: 'Sales and profit growth', tip: 'On the year before, percent, from the day they count: the day after the results came out, or, where that day is only a guess, the last day the law allows. By the quarter; by the full year before quarters are kept', on: true },
       { key: 'trSales', name: 'Sales', tip: 'Its colour', on: true, ink: 'study0' },
       { key: 'trProfit', name: 'Profit', tip: 'Its colour', on: true, ink: 'ema200' },
@@ -89,12 +104,22 @@ export const PARENT: Record<string, string> = { trLoudUp: 'trLoud', trLoudDown: 
 
 export const TREND_DEFAULTS: Record<string, string> = {
   [TRENDS_ON]: '0', [LIMIT]: '20', [REST]: '7', [WORDS]: '1',
-  ...Object.fromEntries(TREND_ITEMS.flatMap((i) => [[i.key, i.on ? '1' : '0'], ...(i.width === undefined ? [] : [[`${i.key}W`, String(i.width)]]), ...(i.line === undefined ? [] : [[`${i.key}S`, String(i.line)]])])),
+  ...Object.fromEntries(TREND_ITEMS.flatMap((i) => [[i.key, i.on ? '1' : '0'], ...(i.width === undefined ? [] : [[`${i.key}W`, String(i.width)]]), ...(i.line === undefined ? [] : [[`${i.key}S`, String(i.line)]]), ...(i.styles ? [[`${i.key}V`, i.styles[0]![0]]] : [])])),
 };
 /** Every key of it, for "Reset this tab" and "Apply to all charts". */
 export const TREND_KEYS: readonly string[] = [...Object.keys(TREND_DEFAULTS), ...TREND_ITEMS.filter((i) => i.ink).map((i) => `${i.key}C`)];
 
 export const trendOn = (look: Look, key: string): boolean => (look[key] ?? TREND_DEFAULTS[key]) === '1';
+/** How a strip is drawn: the style picked, or its usual one. */
+export function styleOf(look: Look, key: string): string {
+  const all = TREND_ITEMS.find((i) => i.key === key)?.styles ?? [];
+  return (all.find(([v]) => v === look[`${key}V`]) ?? all[0])?.[0] ?? '';
+}
+/** Whether an item says nothing now: its strip is off, or drawn in a style that does not read it. */
+export const idle = (look: Look, item: TrendItem): boolean => {
+  const strip = PARENT[item.key];
+  return strip !== undefined && (!trendOn(look, strip) || (item.only !== undefined && item.only !== styleOf(look, strip)));
+};
 const within = (raw: string | undefined, low: number, high: number, usual: number): number => {
   const v = Number(raw);
   return raw !== undefined && raw !== '' && Number.isFinite(v) ? Math.min(high, Math.max(low, v)) : usual;

@@ -75,13 +75,14 @@ Deno.test('the list has a stock once, by its best trend of those asked for', () 
 /** The parts of a drawing, each with its own numbers: read as the engine reads them. */
 function parts(d: { meta: string; values: Float64Array }, n: number): { row: string[]; values: number[] }[] {
   let at = 0;
-  const take: Record<string, number> = { plot: n, volumes: n, bg: n, line: 4, box: 4, label: 2, ribbon: 2, note: 3, pane: 0 };
+  const take: Record<string, number> = { plot: n, volumes: n, rows: n, fill: n, candles: 6 * n, bg: n, line: 4, box: 4, label: 2, ribbon: 2, note: 3, pane: 0 };
   const out = d.meta.trimEnd().split('\n').map((l) => {
     const row = l.split('\t');
     const k = take[row[0]!]!;
     assert(k !== undefined, row[0]);
-    at += k;
-    return { row, values: [...d.values.subarray(at - k, at)] };
+    const all = row[0] === 'plot' && row[6] === '1' ? 2 * k : row[0] === 'rows' ? k * row[1]!.split('\u001f').length : k;
+    at += all;
+    return { row, values: [...d.values.subarray(at - all, at)] };
   });
   assertEquals(at, d.values.length, 'every number has its part');
   return out;
@@ -99,7 +100,7 @@ Deno.test('a day falls in the bar it was in, on daily and weekly bars', () => {
 });
 
 Deno.test('lines, words and strips stand on their bars, each part off when it is', () => {
-  const all = drawTrends(input({ trMovers: '1' }));
+  const all = drawTrends(input({ trMovers: '1', trBreadthV: 'lines' }));
   assertEquals(all.map((d) => d.id), ['ws', 'ws-trBreadth', 'ws-trMovers', 'ws-trGrowth']);
   const main = parts(all[0]!, daily.length);
   const labels = main.filter((p) => p.row[0] === 'label').map((p) => [p.row[6], p.values[0]]);
@@ -117,7 +118,7 @@ Deno.test('lines, words and strips stand on their bars, each part off when it is
   // Its lines go through every strip.
   assert(all.slice(1).every((d) => parts(d, daily.length).filter((p) => p.row[0] === 'line' && p.values[0] === 44).length === 1));
   // A day's count on its own day; a longer bar, its days' average.
-  const movers = (time: typeof daily, k: number) => parts(drawTrends({ ...input({ trMovers: '1' }, time), market: [0, 1, 7].map((d, i) => ({ day: iso(FIRST + (d - 4) * DAY), above20: 1, above50: 40 + i, above200: 1, up4: 10 * (i + 1), down4: 12 })) })[k]!, time.length).filter((p) => p.row[0] === 'plot').map((p) => p.values.slice(0, 6));
+  const movers = (time: typeof daily, k: number) => parts(drawTrends({ ...input({ trMovers: '1', trBreadthV: 'lines' }, time), market: [0, 1, 7].map((d, i) => ({ day: iso(FIRST + (d - 4) * DAY), above20: 1, above50: 40 + i, above200: 1, up4: 10 * (i + 1), down4: 12 })) })[k]!, time.length).filter((p) => p.row[0] === 'plot').map((p) => p.values.slice(0, 6));
   const weekly = Float64Array.from({ length: C.length }, (_, i) => FIRST - 4 * DAY + i * 7 * DAY);
   assertEquals([movers(daily, 2)[0], movers(weekly, 2)[0]!.slice(0, 2), movers(weekly, 1)[0]!.slice(0, 2)], [[10, 20, NaN, NaN, NaN, 30], [15, 30], [41, 42]]);
   const growth = parts(all[3]!, daily.length);
@@ -171,6 +172,33 @@ Deno.test('Bull Snorts and loud volume are the indicator’s, and no snort is ma
   // Its place among the indicator's settings: a test of ppv.frost (crates/frost-script ppv_tests) holds it.
   const set = (v: number) => `fx-tradoor.ppv:${[...new Array(SNORT_INPUT).fill(1), v, 3].join(':')}`;
   assertEquals([marksSnorts('ema:50,fx-tradoor.ppv', ''), marksSnorts(set(5), ''), marksSnorts(set(-5), ''), marksSnorts('fx-tradoor.ppv', 'volume,fx-tradoor.ppv'), marksSnorts('ema:50', '')], [true, true, false, false, false]);
+});
+
+Deno.test('the breadth in one: a score, rows of heat, or a word; the 4% movers as one figure', () => {
+  const n = 12;
+  const time = Float64Array.from({ length: n }, (_, i) => FIRST + i * DAY);
+  const days = (f: (i: number) => [number | null, number | null, number | null, number, number]) => Array.from({ length: n }, (_, i) => { const [above20, above50, above200, up4, down4] = f(i); return { day: iso(FIRST + i * DAY), above20, above50, above200, up4, down4 }; });
+  const flat = new Float64Array(n).fill(100);
+  const strip = (look: Record<string, string>, f: Parameters<typeof days>[0], id: string) => parts(drawTrends({ ...input({}, time), high: flat, low: flat, close: flat, volume: flat, market: days(f), look: { trGoodC: '#0000ff', trPoorC: '#ff0000', trFalse: '0', trStart: '0', trEnd: '0', ...look } }).find((d) => d.id === id)!, n);
+  // A score is the three's average, drawn from 50; none before all three are known.
+  const score = strip({}, (i) => (i ? [90, 60, i < 6 ? 60 : 0] : [90, 60, null]) .concat([0, 0]) as never, 'ws-trBreadth').find((p) => p.row[0] === 'candles')!;
+  const col = (k: number, i: number) => score.values[k * n + i];
+  assertEquals([col(3, 0), col(0, 1), col(3, 1), col(4, 1), col(3, 6), col(1, 6), col(4, 5)], [NaN, 50, 70, 0x0000ffff, 50, 50, 0x0000ffff]);
+  // Rows: the 20-day on top, pale by the half.
+  const heat = strip({ trBreadthV: 'heat' }, () => [15, 50, 85, 0, 0], 'ws-trBreadth');
+  const rows = heat.find((p) => p.row[0] === 'rows')!;
+  assertEquals([rows.row[1], rows.values[0], rows.values[n], rows.values[2 * n]], ['20-day\u001f50-day\u001f200-day', 0xff0000ff, 0x0000ff00, 0x0000ffff]);
+  assertEquals(heat.filter((p) => p.row[0] === 'plot').map((p) => [p.row[7], p.values[0]]), [['20-day', 15], ['50-day', 50], ['200-day', 85]]);
+  // A word a stretch, one after the other to the last bar.
+  const phases = strip({ trBreadthV: 'phase' }, (i) => [[60, 40, 60, 40][Math.floor(i / 3)]!, 50, i < 6 ? 50 : 49, 0, 0], 'ws-trBreadth').filter((p) => p.row[0] === 'ribbon');
+  assertEquals(phases.map((p) => [p.row[3]!.split('\u001f')[0], p.row[4], ...p.values]), [['Strong', '1', 0, 3], ['Pullback', '1', 3, 6], ['Recovering', '1', 6, 9], ['Weak', '1', 9, 12]]);
+  // One figure: up less down, by the day or over ten days.
+  const net = (look: Record<string, string>) => strip({ trMovers: '1', ...look }, (i) => [1, 1, 1, i, 2], 'ws-trMovers');
+  const cols = net({ trMoversV: 'columns' }).find((p) => p.row[0] === 'candles')!.values;
+  assertEquals([cols[3 * n], cols[4 * n], cols[3 * n + 5], cols[4 * n + 5]], [-2, 0xff0000ff, 3, 0x0000ffff]);
+  const line = net({ trMoversV: 'line' });
+  assertEquals(line.filter((p) => p.row[0] === 'plot')[1]!.values.slice(8, 11), [NaN, 2.5, 3.5]);
+  assertEquals(line.find((p) => p.row[0] === 'fill')!.row.slice(1, 5), ['0', '1', '0', '1']);
 });
 
 Deno.test('bars that begin after a trend did, or end before it, draw what is in them alone', () => {
@@ -242,7 +270,7 @@ Deno.test('a card’s figures of a setup’s day are the strips’ on that day',
   for (const { history, bars } of Object.values(mock.stocks)) {
     const h = history as unknown as History;
     const time = Float64Array.from(bars, (b) => b[0]!);
-    const strips = drawTrends({ history: h, market: days, time, high: time, low: time, close: time, volume: time, look: { tr20: '1', tr200: '1' }, theme, tl: (s) => s });
+    const strips = drawTrends({ history: h, market: days, time, high: time, low: time, close: time, volume: time, look: { tr20: '1', tr200: '1', trBreadthV: 'lines' }, theme, tl: (s) => s });
     const plots = (id: string) => parts(strips.find((s) => s.id === id)!, time.length).filter((p) => p.row[0] === 'plot');
     const [breadth, growth] = [plots('ws-trBreadth'), plots('ws-trGrowth')];
     for (const t of h.trends.filter((t) => t.setup)) {

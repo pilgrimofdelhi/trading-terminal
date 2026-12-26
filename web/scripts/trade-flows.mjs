@@ -1057,6 +1057,55 @@ async function winnerPivots(browser) {
   bars.splice(0, bars.length, ...was);
 }
 
+/** The strips' styles in colours nothing else has: each draws something, on a light theme; and a picture's head has the chart's ground, not its ribbon's. */
+async function winnerStyles(browser) {
+  const light = { background: '#ffffff', text: '#131722', bull: '#2962ff', bear: '#f23645' };
+  const chart = (more) => ({ mode: 'whole', market: `index:${WS_STOCK}`, pick: null, list: false, facts: false, table: false, chart: { timeframe: '1d', studies: '', chartTheme: { ...light, trGrowth: '0', trMovers: '1', trLoud: '0', trGoodC: '#00c8ff', trPoorC: '#ff00c8', ...more } } });
+  const looks = [['score', { trMoversV: 'columns' }], ['heat', { trBreadthV: 'heat', trMoversV: 'line' }], ['phase', { trBreadthV: 'phase', trMoversV: 'line' }]];
+  await Promise.all(looks.map(async ([name, more]) => {
+    const { context, page, errors } = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}`, ws: chart(more) }, async () => null, {}, winnerStudyRoutes({}).route);
+    await page.waitForSelector('.ws-chart .pane-legend', { timeout: 15_000 });
+    await page.waitForTimeout(3500);
+    await page.mouse.move(5, 5);
+    const box = await page.locator('.ws-chart .canvasbox').boundingBox();
+    const tops = await page.locator('.ws-chart .pane-legend').evaluateAll((l) => l.map((e) => e.getBoundingClientRect().top));
+    const count = async (y, h) => page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${src}`;
+      await img.decode();
+      const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
+      c.drawImage(img, 0, 0);
+      const { data } = c.getImageData(0, 0, img.width, img.height);
+      let [good, poor] = [0, 0];
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] < 160 && data[i + 1] > 180 && data[i + 2] > 240) good += 1;
+        if (data[i] > 240 && data[i + 1] < 160 && data[i + 2] > 180) poor += 1;
+      }
+      return [good, poor];
+    }, (await page.screenshot({ clip: { x: box.x, y, width: box.width - 80, height: h } })).toString('base64'));
+    const [breadth, movers] = [await count(tops[0], 145), await count(tops[1], 130)];
+    check(`winner styles: ${name}, both colours in both strips`, tops.length === 2 && [...breadth, ...movers].every((v) => v > 100), JSON.stringify({ breadth, movers }));
+    if (args.includes('--wstudy-shot')) await page.screenshot({ path: `${args[args.indexOf('--wstudy-shot') + 1]}/look-${name}.png` });
+    if (name === 'score') {
+      await page.locator('.ws-head .ws-chip', { hasText: 'Export' }).or(page.getByRole('button', { name: 'Export', exact: true })).first().click();
+      await page.waitForSelector('.ws-export');
+      const [file] = await Promise.all([page.waitForEvent('download', { timeout: 15_000 }), page.locator('.ws-export button', { hasText: /Save|Download/ }).first().click()]);
+      const png = readFileSync(await file.path()).toString('base64');
+      const head = await page.evaluate(async (src) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${src}`;
+        await img.decode();
+        const c = Object.assign(document.createElement('canvas'), { width: img.width, height: 200 }).getContext('2d');
+        c.drawImage(img, 0, 0);
+        return [...c.getImageData(Math.round(img.width / 2), 12, 1, 1).data.subarray(0, 3)];
+      }, png);
+      check('winner styles: a picture’s head is on the chart’s ground, not the ribbon’s', head.every((v) => v > 250), head.join());
+    }
+    check(`winner styles: ${name}, no page errors`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }));
+}
+
 /** The Winner Study: the list, a stock searched by hand, the table's zoom, what is switched off, notes, and what goes out (--wstudy-shot DIR). */
 async function winnerStudy(browser) {
   const dir = args.includes('--wstudy-shot') ? args[args.indexOf('--wstudy-shot') + 1] : null;
@@ -1101,26 +1150,38 @@ async function winnerStudy(browser) {
     await page.waitForTimeout(150);
   };
   const near = (a, b) => Math.abs(a - b) <= 2;
+  const main = page.locator('.ws-main');
+  const room = () => main.evaluate((e) => e.clientHeight);
   const t0 = await tall();
-  await drag(80);
+  await drag(60);
   const t1 = await tall();
-  check('winner study: dragged down, a taller chart', near(t1[0], t0[0] + 80) && near(t1[1], t0[1] - 80), `${t0} → ${t1}`);
-  await picture(page, 'taller-chart');
+  check('winner study: dragged down, a taller chart, the table whole', near(t1[0], t0[0] + 60) && near(t1[1], t0[1]), `${t0} → ${t1}`);
   await drag(-900);
   const t2 = await tall();
+  await main.evaluate((e) => (e.scrollTop = 0));
   await drag(900);
   const t3 = await tall();
-  check('winner study: neither is dragged away', near(t2[0], 200) && near(t3[1], 64), `${t2} · ${t3}`);
+  check('winner study: neither is dragged away', near(t2[0], 200) && near(t3[0], (await room()) - 90), `${t2} · ${t3} of ${await room()}`);
+  await picture(page, 'taller-chart');
+  // As tall as it goes, a wheel over what is left under it still brings the whole table.
+  await main.evaluate((e) => (e.scrollTop = 0));
+  const pg = await main.boundingBox();
+  await page.mouse.move(pg.x + pg.width / 2, pg.y + pg.height - 12);
+  for (let k = 0; k < 12; k += 1) await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(300);
+  const last = await page.locator('.ws-trends tbody tr').last().boundingBox();
+  check('winner study: and scrolled down to its last row', last.y > pg.y && last.y + last.height <= pg.y + pg.height + 1, `${last.y + last.height} of ${pg.y + pg.height}`);
+  await picture(page, 'scrolled');
   await page.locator('.ws-split').press('ArrowUp');
   const t4 = await tall();
-  check('winner study: the arrows move it', near(t4[1], t3[1] + 24), `${t4}`);
+  check('winner study: the arrows move it', near(t4[0], t3[0] - 24), `${t4}`);
   await page.reload();
   await page.waitForSelector('.ws-trends tbody tr', { timeout: 15_000 });
   await page.waitForTimeout(1000);
   const t5 = await tall();
-  check('winner study: kept over a reload', near(t5[1], t4[1]), `${t5}`);
+  check('winner study: kept over a reload', near(t5[0], t4[0]), `${t5}`);
   await page.locator('.ws-split').dblclick();
-  check('winner study: a double-click puts it back', near((await tall())[1], t0[1]), `${await tall()}`);
+  check('winner study: a double-click puts it back', near((await tall())[0], t0[0]), `${await tall()}`);
   const was = page.viewportSize();
   await page.setViewportSize({ width: 800, height: was.height });
   await page.waitForTimeout(400);
@@ -1144,6 +1205,24 @@ async function winnerStudy(browser) {
   await page.locator('.ws-pop > button').click();
   await picture(page, 'show-menu');
   check('winner study: its menu has a tick a part', (await page.locator('.ws-show [role=menuitemcheckbox][aria-checked=true]').count()) === 7 && (await page.locator('.ws-show [role=menuitemcheckbox]').count()) === 8);
+  // The breadth's and the movers' styles: one picked is drawn, its strip on with it.
+  const strip = () => page.locator('.ws-chart .pane-legend').allInnerTexts();
+  const names = { 'Heat rows': 'Stocks above their average, heat', 'Market phase': 'Market phase', 'Three lines': 'Stocks above their average, %', 'One score': 'Market breadth score', 'Delta, columns': 'Up 4% less down 4%, by the day', 'Delta, line': 'Up 4% less down 4%, 10-day average' };
+  const lost = [];
+  for (const [row, styles] of [['Market breadth', ['Heat rows', 'Market phase', 'Three lines', 'One score']], ['4% movers', ['Delta, columns', 'Delta, line']]]) {
+    await page.locator('.ws-show [aria-expanded=false]', { hasText: row }).click();
+    for (const style of styles) {
+      await page.locator('.ws-show [role=menuitemradio]', { hasText: style }).click();
+      await page.waitForTimeout(500);
+      if (!(await strip()).some((t) => t.includes(names[style]))) lost.push(`${style}: ${(await strip()).join(' / ')}`);
+      if (dir) {
+        await page.locator('.ws-chart').screenshot({ path: `${dir}/style-${style.replace(/[ ,]+/g, '-')}.png` });
+      }
+    }
+  }
+  // Off again, as it came.
+  await page.locator('.ws-show [role=menuitemcheckbox]', { hasText: '4% movers' }).click();
+  check('winner study: each style of the breadth and the movers is drawn by its name', lost.length === 0, lost.join(' | '));
   await page.locator('.ws-show button', { hasText: 'growth' }).click();
   await page.waitForTimeout(500);
   check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
@@ -7825,7 +7904,7 @@ let turn = 0;
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['winner study module', winnerStudy], ['winner pivots', winnerPivots], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['winner study module', winnerStudy], ['winner pivots', winnerPivots], ['winner styles', winnerStyles], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     if (turn++ % PARTS !== PART - 1) continue;
     try {

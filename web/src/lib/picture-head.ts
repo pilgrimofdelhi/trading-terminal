@@ -15,12 +15,19 @@ export interface Head {
   ink: string;
 }
 
-/** The colour at a chart's own corner: its background, whatever theme it has of its own. */
+/** The colour at a chart's own top corner: its background, whatever theme it has of its own. Something may be drawn in one
+ *  of the two (Trends' ribbon in the left), never over the price scale in the other: the one more like the foot of the scales. */
 export function groundOf(picture: ImageBitmap): string {
-  const g = new OffscreenCanvas(1, 1).getContext('2d')!;
-  g.drawImage(picture, 1, 1, 1, 1, 0, 0, 1, 1);
-  const [r, gr, b] = g.getImageData(0, 0, 1, 1).data;
-  return `rgb(${r}, ${gr}, ${b})`;
+  const g = new OffscreenCanvas(3, 1).getContext('2d')!;
+  const [w, h] = [picture.width, picture.height];
+  [[1, 1], [w - 2, 1], [w - 2, h - 2]].forEach(([x, y], i) => g.drawImage(picture, x!, y!, 1, 1, i, 0, 1, 1));
+  const d = g.getImageData(0, 0, 3, 1).data;
+  return `rgb(${likest([...d.subarray(0, 3)], [...d.subarray(4, 7)], [...d.subarray(8, 11)]).join(', ')})`;
+}
+/** Of two colours, the one nearer a third; the first where they are as near. */
+export function likest(a: number[], b: number[], to: number[]): number[] {
+  const off = (c: number[]) => c.reduce((s, v, i) => s + (v - to[i]!) ** 2, 0);
+  return off(b) < off(a) ? b : a;
 }
 
 /** What the chart in `slot` says it is; none where it is not on the page. */

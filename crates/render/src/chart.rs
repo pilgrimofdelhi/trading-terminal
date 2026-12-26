@@ -1535,6 +1535,12 @@ impl Chart {
                     let Some(c) = take(n) else { return };
                     art.bar_colors = colours(c);
                 }
+                ["rows", names] => {
+                    for name in names.split('\u{1f}') {
+                        let Some(c) = take(n) else { return };
+                        art.rows.push((name.to_string(), colours(c)));
+                    }
+                }
                 ["volumes"] => {
                     let Some(c) = take(n) else { return };
                     art.volume_colors = colours(c);
@@ -1551,9 +1557,9 @@ impl Chart {
                     let Some(&[x1, y1, x2, y2]) = take(4) else { return };
                     art.boxes.push(ArtBox { x1, y1, x2, y2, fill: int(fill), border: int(border), width: int(width) as f32 / 10.0 });
                 }
-                ["ribbon", fill, ink, words] => {
+                ["ribbon", fill, ink, words, rest @ ..] => {
                     let Some(&[from, to]) = take(2) else { return };
-                    art.ribbon.push(ArtRibbon { from, to, fill: int(fill), text_color: int(ink), texts: words.split('\u{1f}').map(str::to_string).collect() });
+                    art.ribbon.push(ArtRibbon { from, to, whole: rest.first() == Some(&"1"), fill: int(fill), text_color: int(ink), texts: words.split('\u{1f}').map(str::to_string).collect() });
                 }
                 ["note", above, color, words] => {
                     let Some(&[from, to, y]) = take(3) else { return };
@@ -2770,6 +2776,9 @@ impl Chart {
     /// market, or in round percentages from the first bar in view on a percentage scale.
     fn axis_ticks(&self, pane: &PaneView) -> Vec<f64> {
         let gap = self.styles.number("chart", "tickGap", 50.0).within(30.0, 120.0);
+        if self.unscaled(pane.group) {
+            return Vec::new();
+        }
         if pane.group != Group::Price {
             return ticks::price_ticks(&pane.scale, gap, 0.0);
         }
@@ -3578,12 +3587,27 @@ impl Chart {
         self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.bar_colors.get(i).copied()).filter(|c| *c != 0).last().map(|c| self.ink(c))
     }
 
+    /// Where a pane is free under its own heading: its top and height; the whole of one too low for both.
+    fn under_heading(pane: &PaneView) -> (f32, f32) {
+        let head = if pane.plot.h > 48.0 { RIBBON_PX + 1.0 } else { 0.0 };
+        (pane.plot.y + head, (pane.plot.h - head).max(0.0))
+    }
+
+    /// Whether a pane is filled with colour by name, its height no figure: nothing is written on its scale.
+    fn unscaled(&self, group: Group) -> bool {
+        self.visible_studies().any(|(_, s)| s.group == group && group != Group::Price && s.art.as_ref().is_some_and(|a| !a.rows.is_empty() || a.ribbon.iter().any(|r| r.whole)))
+    }
+
     /// What a script shades behind its bars, in its own pane (a volume band's, the whole price pane): runs of a colour as one box each.
     fn paint_backgrounds(&self, f: &mut Frame, i0: usize, i1: usize) {
         for study in self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)) {
             let Some(art) = study.art.as_ref() else { continue };
             let Some(pane) = self.panes.iter().find(|p| if art.band { p.group == Group::Price } else { p.group == study.group }) else { continue };
-            for colours in &art.backgrounds {
+            f.clip(Some(pane.plot));
+            let (top, tall) = Self::under_heading(pane);
+            let each = tall / art.rows.len().max(1) as f32;
+            let rows = art.rows.iter().enumerate().map(|(k, (_, c))| (c, top + each * k as f32, each - 1.0, true));
+            for (colours, y, h, exact) in art.backgrounds.iter().map(|c| (c, pane.plot.y, pane.plot.h, false)).chain(rows) {
                 let mut i = i0;
                 while i <= i1.min(colours.len().saturating_sub(1)) && !colours.is_empty() {
                     let c = colours[i];
@@ -3593,7 +3617,7 @@ impl Chart {
                     }
                     if c != 0 {
                         let (x0, x1) = (self.time.edge_x(i as f64) as f32, self.time.edge_x(j as f64 + 1.0) as f32);
-                        f.rect(x0, pane.plot.y, x1 - x0, pane.plot.h, self.ink(c).shade());
+                        f.rect(x0, y, x1 - x0, h, if exact { self.ink(c) } else { self.ink(c).shade() });
                     }
                     i = j + 1;
                 }
@@ -3609,6 +3633,24 @@ impl Chart {
         // As a place is counted from the right edge, a height can be from the pane's top or foot, in pixels.
         let y = |p: f64| if p >= FROM_TOP { pane.plot.y + (p - FROM_TOP) as f32 } else if p <= -FROM_TOP { pane.plot.bottom() + (p + FROM_TOP) as f32 } else { pane.scale.y(p) as f32 };
         let newest = self.candles.len() as f64 - 1.0;
+        // Each stretch as wide as its time, its words in the middle of what is in view of it.
+        let ribbon = |f: &mut Frame, r: &tradoor_core::studies::ArtRibbon, y: f32, h: f32| {
+            let (x0, x1) = (x(r.from).max(pane.plot.x), x(r.to).min(pane.plot.right()));
+            if x1 <= x0 {
+                return;
+            }
+            f.rect(x0, y, x1 - x0, h, self.ink(r.fill));
+            let size = t.font_px * 0.95;
+            if let Some(text) = r.texts.iter().find(|s| glyphs::cells(s) * self.char_width * size / t.font_px + 8.0 <= x1 - x0) {
+                let ink = if r.text_color != 0 { self.ink(r.text_color) } else { self.ink(r.fill).over(t.background).ink() };
+                f.text((x0 + x1) / 2.0, y + h / 2.0, text.clone(), ink, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
+            }
+        };
+        // Those as high as the pane go under all else in it.
+        let (head, tall) = Self::under_heading(pane);
+        for r in art.ribbon.iter().filter(|r| r.whole) {
+            ribbon(f, r, head, tall);
+        }
         for b in &art.boxes {
             let (x0, x1, y0, y1) = (x(b.x1).min(x(b.x2)), x(b.x1).max(x(b.x2)), y(b.y1).min(y(b.y2)), y(b.y1).max(y(b.y2)));
             if b.fill != 0 {
@@ -3642,17 +3684,18 @@ impl Chart {
                 _ => f.line(a.0, a.1, b.0, b.1, l.width, color),
             }
         }
-        // Each stretch as wide as its time, its words in the middle of what is in view of it.
-        for r in &art.ribbon {
-            let (x0, x1) = (x(r.from).max(pane.plot.x), x(r.to).min(pane.plot.right()));
-            if x1 <= x0 {
-                continue;
-            }
-            f.rect(x0, pane.plot.y, x1 - x0, RIBBON_PX, self.ink(r.fill));
-            let size = t.font_px * 0.95;
-            if let Some(text) = r.texts.iter().find(|s| glyphs::cells(s) * self.char_width * size / t.font_px + 8.0 <= x1 - x0) {
-                let ink = if r.text_color != 0 { self.ink(r.text_color) } else { self.ink(r.fill).over(t.background).ink() };
-                f.text((x0 + x1) / 2.0, pane.plot.y + RIBBON_PX / 2.0, text.clone(), ink, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
+        for r in art.ribbon.iter().filter(|r| !r.whole) {
+            ribbon(f, r, pane.plot.y, RIBBON_PX);
+        }
+        // A row's name at its newest end, on the pane's own ground.
+        for (k, (name, _)) in art.rows.iter().enumerate() {
+            let each = tall / art.rows.len() as f32;
+            let size = t.font_px * 0.85;
+            let w = glyphs::cells(name) * self.char_width * size / t.font_px + 8.0;
+            if each >= size + 2.0 && !name.is_empty() {
+                let (left, y) = (pane.plot.right() - w - 2.0, head + each * (k as f32 + 0.5) - 0.5);
+                f.rect(left, y - size * 0.65, w, size * 1.3, t.background.with_alpha(215));
+                f.text(left + w / 2.0, y, name.clone(), t.text, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
             }
         }
         // `clipspikes`: a point past the scale stands at its edge, where its bar is cut.
@@ -3945,6 +3988,7 @@ impl Chart {
         }
         let ribbon_style = |bullish: bool| self.styles.of("ribbon", if bullish { "bull" } else { "bear" });
         self.paint_backgrounds(f, i0, i1);
+        f.clip(Some(price.plot));
         if !tpo && !foot && !self.hidden.contains("ribbon") {
             for run in self.ribbon.iter().filter(|run| !ribbon_style(run.bullish).off) {
                 let pts = visible_slice(&run.points, from - 1.0, to + 1.0);
@@ -4575,7 +4619,7 @@ impl Chart {
             let Some(pane_index) = self.panes.iter().position(|pn| pn.group == self.pane_group(study)) else { continue };
             let pane = self.panes[pane_index];
             // A pane another's maximize hid shows no value on the axis.
-            if pane.plot.h <= 0.0 {
+            if pane.plot.h <= 0.0 || self.unscaled(pane.group) {
                 continue;
             }
             for (li, line) in study.lines.iter().enumerate().filter(|(_, l)| l.kind == LineType::Line && l.badge && !self.styles.of(&study.id, l.key).off) {
@@ -8167,6 +8211,28 @@ mod tests {
         let at = |k: [u8; 4]| frame.colors.chunks(4).enumerate().filter(move |(_, v)| *v == k).map(|(n, _)| n).collect::<Vec<_>>();
         let (dot, words) = (at([0x11, 0x22, 0x33, 0xff]), at([0x55, 0x66, 0x77, 0xff]));
         assert!(!dot.is_empty() && dot.last() < words.first(), "{:?} {:?}", dot.last(), words.first());
+    }
+
+    #[test]
+    fn a_pane_of_coloured_rows_or_a_word_a_stretch_has_no_scale() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let (blue, red) = (0x0102_03ff_u32, 0x0405_06ff_u32);
+        // Two rows of a colour each, and a figure for the legend alone.
+        let values: Vec<f64> = [f64::from(blue), f64::from(red), 63.0].iter().flat_map(|v| vec![*v; n]).collect();
+        c.set_formula("ws-trBreadth", "Heat", "pane\t1\nrows\t20-day\u{1f}50-day\nplot\tline\t255\t0\t0\t0\t0\t20-day\n", &values, false);
+        let frame = c.render(1_800_000_000_000).clone();
+        let pane = *c.panes.iter().find(|p| p.group != Group::Price && matches!(p.group, Group::Formula(_))).unwrap();
+        let ys = |f: &Frame, k: [u8; 4]| f.colors.chunks(4).zip(f.positions.chunks(2)).filter(|(v, _)| *v == k).map(|(_, p)| p[1]).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+        let (top, foot) = (ys(&frame, [1, 2, 3, 255]), ys(&frame, [4, 5, 6, 255]));
+        assert!(top.0 >= pane.plot.y && top.1 <= foot.0 + 1.0 && foot.1 <= pane.plot.bottom() + 1.0 && foot.1 > foot.0, "{top:?} over {foot:?}");
+        assert!(frame.texts.iter().any(|t| t.text == "20-day") && frame.texts.iter().any(|t| t.text == "50-day"));
+        let on_scale = |f: &Frame| f.texts.iter().filter(|t| t.y > pane.plot.y && t.y < pane.plot.bottom() && t.text.parse::<f64>().is_ok()).count();
+        assert_eq!(on_scale(&frame), 0, "no figure on its scale");
+        c.set_formula("ws-trBreadth", "Phase", "pane\t1\nribbon\t16909311\t0\tStrong\u{1f}\t1\n", &[0.0, n as f64], false);
+        let frame = c.render(1_800_000_000_000).clone();
+        let band = ys(&frame, [1, 2, 3, 255]);
+        assert!(band.1 - band.0 > pane.plot.h / 2.0 && frame.texts.iter().any(|t| t.text == "Strong") && on_scale(&frame) == 0, "{band:?}");
     }
 
     #[test]

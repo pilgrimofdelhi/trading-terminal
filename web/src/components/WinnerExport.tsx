@@ -19,6 +19,7 @@ import type { History, Reading, Trend } from '../lib/winner-study';
 import { trendName } from '../lib/winner-study';
 import { studyCsv, studyFileName, studyText } from '../lib/winner-study-export';
 import { errorText, type Notes } from '../lib/winner-study-live';
+import { BREADTH_NAMES, MOVER_NAMES } from '../lib/trend-layer';
 import { withFacts } from '../lib/winner-study-picture';
 import { detached } from '../workspace/store';
 import { behaviourFacts, setupFacts, TREND_COLS } from '../panels/winner-study-parts';
@@ -26,7 +27,11 @@ import './settings-look.css';
 
 const STRIPS = [['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Sales and profit growth']] as const;
 /** The strips' names in their legends (lib/trend-layer), and the lines of each. */
-const NAMES = [['Stocks above their average, %', 'tr20', 'tr50', 'tr200'], ['Stocks up and down 4% a day', 'trUp4', 'trDown4'], ['Growth on the year before, %', 'trSales', 'trProfit']] as const;
+const NAMES: readonly (readonly string[])[] = [
+  ...Object.entries(BREADTH_NAMES).map(([style, name]) => [name, ...(style === 'lines' ? ['tr20', 'tr50', 'tr200'] : ['trGood', 'trPoor'])]),
+  ...Object.entries(MOVER_NAMES).map(([style, name]) => [name, ...(style === 'both' ? ['trUp4', 'trDown4'] : ['trGood', 'trPoor'])]),
+  ['Growth on the year before, %', 'trSales', 'trProfit'],
+];
 const frames = (n: number) => new Promise<void>((ok) => setTimeout(ok, n * 60));
 
 export default function WinnerExport(props: { chartId: string; market: string; history: History; read: Reading; trend: Trend | null; look: Record<string, string>; set(k: string, v: string): void; notes: Notes | null; onClose(): void }) {
@@ -58,7 +63,7 @@ export default function WinnerExport(props: { chartId: string; market: string; h
     const { titled, HEAD } = await import('../lib/capture-title');
     // What each strip is, from its own legend on the page.
     const names = [...document.querySelectorAll<HTMLElement>(`.canvasbox[data-slot="${CSS.escape(slot)}"] .pane-legend`)].flatMap((el) => {
-      const [name, ...lines] = NAMES.find(([n]) => el.textContent?.includes(tl(n))) ?? [];
+      const [name, ...lines] = NAMES.find(([n]) => el.textContent?.includes(tl(n!))) ?? [];
       return name ? [{ top: el.offsetTop - 3 + HEAD, text: tl(name), lines: lines.filter((k) => trendOn(props.look, k)).map((k) => { const i = TREND_ITEMS.find((x) => x.key === k)!; return [tl(i.name), trendColour(props.look, i, (n) => props.look[n] || themeDefault(n) || '#808080')] as const; }) }] : [];
     });
     setPicturing(true);

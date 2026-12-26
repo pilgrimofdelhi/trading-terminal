@@ -6,7 +6,7 @@
  */
 import type { StrategyDrawing } from '../engine/protocol';
 import { hexRgb, luminance, readable } from './contrast';
-import { limitOf, penOf, restOf, trendColour, TREND_ITEMS, trendOn, WORDS } from './trend-options';
+import { limitOf, penOf, restOf, styleOf, trendColour, TREND_ITEMS, trendOn, WORDS } from './trend-options';
 import { type History, type MarketDay, type Reading, readTrends, type Stretch } from './winner-study';
 import type { Growth } from './winners';
 
@@ -59,8 +59,26 @@ class Part {
     this.meta.push(row.map((x) => String(x).replace(/[\t\n]/g, ' ')).join('\t'));
     for (let i = 0; i < values.length; i += 1) this.values.push(values[i]!);
   }
-  plot(kind: 'line' | 'histogram' | 'level', colour: number, width: number, style: number, title: string, series: ArrayLike<number>): void {
-    this.add(['plot', kind, colour, Math.round(width * 10), style, 0, 0, title], series);
+  plot(kind: 'line' | 'histogram' | 'level', colour: number, width: number, style: number, title: string, series: ArrayLike<number>, bars?: ArrayLike<number>): void {
+    this.add(['plot', kind, colour, Math.round(width * 10), style, 0, bars ? 1 : 0, title], series);
+    if (bars) for (let i = 0; i < bars.length; i += 1) this.values.push(bars[i]!);
+  }
+  /** A figure in the legend alone, nothing drawn. */
+  figure(colour: number, title: string, series: ArrayLike<number>): void {
+    this.plot('line', colour, 0, 0, title, series);
+  }
+  /** Columns from `base` to each bar's figure, a colour each; 0 draws none. */
+  columns(base: number, series: Float64Array, colours: ArrayLike<number>, title: string): void {
+    const from = series.map((v) => (Number.isFinite(v) ? base : NaN));
+    this.add(['candles', 0, 1, 1, 0, title], [...from, ...series.map((v) => Math.max(v, base)), ...series.map((v) => Math.min(v, base)), ...series, ...Array.from(colours), ...Array.from(colours)]);
+  }
+  /** Between two lines, by their places among the plots, a colour a bar. */
+  fill(a: number, b: number, colours: ArrayLike<number>): void {
+    this.add(['fill', a, b, 0, 1], colours);
+  }
+  /** Rows as high as the pane together, the first at the top: each a name and a colour a bar. */
+  rows(names: string[], colours: readonly ArrayLike<number>[]): void {
+    this.add(['rows', names.join('\u001f')], colours.flatMap((c) => Array.from(c)));
   }
   /** A shape under a bar's low (●, ■), clear of the others there; its words when the pointer is on it. */
   under(colour: number, shape: string, words: string, i: number): void {
@@ -87,8 +105,9 @@ class Part {
   note(colour: number, above: boolean, texts: string[], from: number, to: number, y: number): void {
     this.add(['note', above ? 1 : 0, colour, texts.join('\u001f')], [from, to, y]);
   }
-  ribbon(fill: number, texts: string[], from: number, to: number): void {
-    this.add(['ribbon', fill, 0, texts.join('\u001f')], [from, to]);
+  /** `whole`: as high as the pane, not a strip along its top. */
+  ribbon(fill: number, texts: string[], from: number, to: number, whole = false): void {
+    this.add(['ribbon', fill, 0, texts.join('\u001f'), ...(whole ? [1] : [])], [from, to]);
   }
   done(): StrategyDrawing {
     return { id: this.id, label: this.label, meta: `${this.meta.join('\n')}\n`, values: Float64Array.from(this.values) };
@@ -176,6 +195,16 @@ export const SNORT_INPUT = 12;
 export function marksSnorts(studies: string, hidden: string): boolean {
   const off = hidden.split(',');
   return studies.split(',').some((id) => (id === PPV || id.startsWith(`${PPV}:`)) && !off.includes(id) && !(Number(id.split(':')[1 + SNORT_INPUT]) < 0));
+}
+
+/** Each strip's name by its style: its legend's, and in a picture. */
+export const BREADTH_NAMES: Record<string, string> = { score: 'Market breadth score', heat: 'Stocks above their average, heat', phase: 'Market phase', lines: 'Stocks above their average, %' };
+export const MOVER_NAMES: Record<string, string> = { both: 'Stocks up and down 4% a day', columns: 'Up 4% less down 4%, by the day', line: 'Up 4% less down 4%, 10-day average' };
+
+/** The market in a word, from the shares of stocks above their 200 and 20-day averages; none before both are known. */
+export function phaseOf(above200: number, above20: number): 'Strong' | 'Pullback' | 'Recovering' | 'Weak' | '' {
+  if (!Number.isFinite(above200) || !Number.isFinite(above20)) return '';
+  return above200 >= 50 ? (above20 >= 50 ? 'Strong' : 'Pullback') : above20 >= 50 ? 'Recovering' : 'Weak';
 }
 
 export function drawTrends(o: LayerInput): StrategyDrawing[] {
@@ -298,32 +327,78 @@ if (words) {
   out.push(main.done());
 
   // ------------------------------------------------------------ the strips
+  const [good, poor] = [on('trGood') ? pen('trGood').colour : '', on('trPoor') ? pen('trPoor').colour : ''];
+  /** The good market's colour or the poor one's, so much of it. */
+  const tone = (up: boolean, part = 1) => (up ? good && rgba(good, part) : poor && rgba(poor, part)) || 0;
   if (on('trBreadth')) {
-    const p = new Part('ws-trBreadth', tl('Stocks above their average, %'), true);
-    edges(p, 0);
-    p.line(rgba(theme('text'), 0.4), 1, 2, 0, 50, n, 50);
-    for (const [k, name, get] of [['tr200', '200-day', (w: MarketDay) => w.above200], ['tr50', '50-day', (w: MarketDay) => w.above50], ['tr20', '20-day', (w: MarketDay) => w.above20]] as const) {
-      if (!on(k)) continue;
-      const q = pen(k);
-      p.plot('line', rgba(q.colour), q.width, q.line, tl(name), joined(time, market.map((w) => [w.day, get(w)] as const)));
+    const style = styleOf(look, 'trBreadth');
+    const shares = ([['tr200', '200-day', (w: MarketDay) => w.above200], ['tr50', '50-day', (w: MarketDay) => w.above50], ['tr20', '20-day', (w: MarketDay) => w.above20]] as const).map(([k, name, get]) => ({ k, name, of: joined(time, market.map((w) => [w.day, get(w)] as const)) }));
+    const p = new Part('ws-trBreadth', tl(BREADTH_NAMES[style]!), true);
+    const ink = rgba(theme('text'));
+    const middle = () => p.line(rgba(theme('text'), 0.4), 1, 2, 0, 50, n, 50);
+    if (style === 'lines') {
+      edges(p, 0);
+      middle();
+      for (const { k, name, of } of shares) {
+        if (!on(k)) continue;
+        const q = pen(k);
+        p.plot('line', rgba(q.colour), q.width, q.line, tl(name), of);
+      }
+    } else if (style === 'score') {
+      edges(p, 0);
+      middle();
+      const score = shares[0]!.of.map((v, i) => (v + shares[1]!.of[i]! + shares[2]!.of[i]!) / 3);
+      p.columns(50, score, score.map((v) => (Number.isFinite(v) ? tone(v >= 50) : 0)), tl('Score'));
+    } else {
+      const [far, , near] = shares.map((x) => x.of) as [Float64Array, Float64Array, Float64Array];
+      if (style === 'heat') {
+        // The quickest to turn on top; half of the stocks is no colour, 15% or 85% all of it.
+        const rows = [...shares].reverse();
+        p.rows(rows.map((x) => tl(x.name)), rows.map((x) => x.of.map((v) => (Number.isFinite(v) ? tone(v >= 50, Math.min(1, Math.abs(v - 50) / 35)) : 0))));
+      } else {
+        for (let a = 0, b = 0; a < n; a = b) {
+          const phase = phaseOf(far[a]!, near[a]!);
+          for (b = a + 1; b < n && phaseOf(far[b]!, near[b]!) === phase; ) b += 1;
+          if (phase) p.ribbon(tone(phase === 'Strong' || phase === 'Pullback', phase === 'Strong' || phase === 'Weak' ? 1 : 0.4), words ? [tl(phase), ''] : [''], a, b, true);
+        }
+      }
+      edges(p, 0);
+      for (const x of [...shares].reverse()) if (style === 'heat' || x.k !== 'tr50') p.figure(ink, tl(x.name), x.of);
     }
     out.push(p.done());
   }
   if (on('trMovers')) {
-    const p = new Part('ws-trMovers', tl('Stocks up and down 4% a day'), true);
+    const style = styleOf(look, 'trMovers');
+    const p = new Part('ws-trMovers', tl(MOVER_NAMES[style]!), true);
     edges(p, 0);
-    const [up, down] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
-    // A day's own count; of a longer bar, its days' average.
-    const count = new Uint16Array(n);
-    for (const d of market) {
-      const i = at(d.day);
-      if (!seen(i)) continue;
-      const k = (count[i]! += 1);
-      up[i] = k === 1 ? d.up4 : up[i]! + (d.up4 - up[i]!) / k;
-      down[i] = k === 1 ? -d.down4 : down[i]! + (-d.down4 - down[i]!) / k;
+    if (style === 'line') {
+      // Ten days' average, of days whatever the bars.
+      const net = market.map((d) => d.up4 - d.down4);
+      const line = joined(time, market.map((d, i) => [d.day, i < 9 ? null : net.slice(i - 9, i + 1).reduce((s, v) => s + v, 0) / 10] as const));
+      const tones = (part: number) => line.map((v) => (Number.isFinite(v) ? tone(v >= 0, part) : 0));
+      p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
+      p.plot('line', rgba(theme('text')), 2, 0, tl('Average of 10 days'), line, tones(1));
+      p.fill(0, 1, tones(0.15));
+    } else {
+      const [up, down] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
+      // A day's own count; of a longer bar, its days' average.
+      const count = new Uint16Array(n);
+      for (const d of market) {
+        const i = at(d.day);
+        if (!seen(i)) continue;
+        const k = (count[i]! += 1);
+        up[i] = k === 1 ? d.up4 : up[i]! + (d.up4 - up[i]!) / k;
+        down[i] = k === 1 ? -d.down4 : down[i]! + (-d.down4 - down[i]!) / k;
+      }
+      if (style === 'columns') {
+        const net = up.map((v, i) => v + down[i]!);
+        p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
+        p.columns(0, net, net.map((v) => (Number.isFinite(v) ? tone(v >= 0) : 0)), tl('Up less down'));
+      } else {
+        if (on('trUp4')) p.plot('histogram', ink('trUp4'), 1, 0, tl('Up 4%'), up);
+        if (on('trDown4')) p.plot('histogram', ink('trDown4'), 1, 0, tl('Down 4%'), down);
+      }
     }
-    if (on('trUp4')) p.plot('histogram', ink('trUp4'), 1, 0, tl('Up 4%'), up);
-    if (on('trDown4')) p.plot('histogram', ink('trDown4'), 1, 0, tl('Down 4%'), down);
     out.push(p.done());
   }
   if (on('trGrowth')) {

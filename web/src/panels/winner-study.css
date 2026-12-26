@@ -32,7 +32,8 @@
 .ws-list li small { color: var(--muted); }
 .ws-rise { font-variant-numeric: tabular-nums; }
 
-.ws-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ws-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+.ws-main > * { flex: none; }
 .ws-key { flex: none; display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 5px 10px !important; color: var(--muted); font-size: .6875rem; }
 .ws-key span { display: inline-flex; align-items: center; gap: 5px; }
 .ws-key i { flex: none; width: 10px; height: 10px; border-radius: 2px; }
@@ -40,13 +41,13 @@
 .ws-key i.dot { width: 8px; height: 8px; border-radius: 50%; }
 .ws-key i.bar { width: 5px; height: 11px; border-radius: 0; }
 .ws-key i.dash { border: 1px dashed; background: none; }
-.ws-chart { position: relative; flex: 1; min-height: 320px; display: flex; border-top: 1px solid var(--border); }
+.ws-chart { position: relative; flex: 1 0 62%; min-height: 200px; display: flex; border-top: 1px solid var(--border); }
 .ws-chart > .el-empty { margin: auto; }
 .ws-split { flex: none; height: 9px; margin-bottom: -4px; z-index: 5; border-top: 1px solid var(--border); background: linear-gradient(var(--dim), var(--dim)) 50% 3px / 36px 2px no-repeat; cursor: ns-resize; touch-action: none; }
 .ws-split:hover, .ws-split:active, .ws-split:focus-visible { background-color: color-mix(in oklab, var(--info) 40%, transparent); }
-.ws-table { flex: none; max-height: 34%; overflow: auto; padding: 6px 10px; }
-.ws-main.sized .ws-table { flex: 0 1 var(--ws-table); min-height: 64px; max-height: none; }
-.ws-main.sized .ws-chart { min-height: 200px; }
+/* A height picked, always with a little of the table left to scroll by (UNDER_CHART in the panel): a wheel over the chart is its zoom. */
+.ws-main.sized .ws-chart { flex: 0 0 min(var(--ws-chart), calc(100% - 90px)); }
+.ws-table { padding: 6px 10px 14px; }
 .ws-table h4 { margin-bottom: 4px; }
 .ws-table h4 small { margin-left: 8px; font-weight: normal; }
 .ws-trends thead th { position: sticky; top: -6px; z-index: 1; background: var(--surface); }
@@ -87,9 +88,8 @@
   .ws-list, .ws-side { overflow: visible; border: 0; }
   .ws-list { order: 2; border-top: 1px solid var(--border); }
   .ws-side { order: 1; border-top: 1px solid var(--border); }
-  .ws-main { flex: none; }
-  .ws-chart { flex: none; height: var(--ws-chart, min(620px, 74vh)); min-height: 200px; }
-  .ws-table, .ws-main.sized .ws-table { flex: none; max-height: none; }
+  .ws-main { flex: none; overflow: visible; }
+  .ws-chart, .ws-main.sized .ws-chart { flex: none; height: var(--ws-chart, min(620px, 74vh)); }
   .ws-list ul { max-height: 360px; overflow-y: auto; }
 }
 @container (min-width: 620px) and (max-width: 1000px) {

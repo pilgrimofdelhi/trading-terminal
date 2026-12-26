@@ -21,7 +21,7 @@ import { tl, tlf } from '../lib/i18n';
 import { symbolOf } from '../lib/markets';
 import { dayWords } from '../lib/studies';
 import { themeDefault } from '../lib/themes';
-import { limitOf, restOf, TREND_ITEMS, trendColour, trendOn } from '../lib/trend-options';
+import { limitOf, restOf, styleOf, TREND_ITEMS, trendColour, trendOn } from '../lib/trend-options';
 import { chartOf, type ListedStock, type Mode, NO_FILTER, readStudy, readTrends, stocksOf, type Trend } from '../lib/winner-study';
 import { caseList, drawnOn, errorText, Refused, stockHistory, waiting } from '../lib/winner-study-live';
 import { KINDS, num, signed0 } from '../lib/winners';
@@ -40,10 +40,12 @@ const WEEK = 7 * DAY;
 const at = (d: string) => Date.parse(`${d}T00:00:00Z`);
 /** Rows of the list drawn at first, and by each "more". */
 const PAGE = 100;
-const HEIGHT_KEY = 'winnerStudy.height';
-/** The least the chart and the table are dragged to, pixels. */
+/** The strips with more ways than one to be drawn. */
+const STYLED = TREND_ITEMS.filter((i) => i.styles);
+const HEIGHT_KEY = 'winnerStudy.chartHeight';
+/** The least the chart is dragged to, and what is left in sight under it (winner-study.css), pixels. */
 const CHART_LEAST = 200;
-const TABLE_LEAST = 64;
+const UNDER_CHART = 90;
 /** The Show menu's switches: the same keys as Chart settings → Trends. */
 const SHOWN: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['trPivot', 'Pocket pivots'], ['trSnort', 'Bull Snorts'], ['trLoud', 'Above-average volume'], ['trFalse', 'False starts'], ['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['trGrowth', 'Sales and profit growth']];
 
@@ -56,15 +58,15 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   const [filter, setFilter] = createSignal(first.filter);
   const [parts, setParts] = createSignal({ list: first.list, facts: first.facts, table: first.table });
   const [exporting, setExporting] = createSignal(false);
-  // The bar between the chart and its table, dragged: the table's height, or on a narrow page (which scrolls) the chart's own. 0 until it is.
-  const [heights, setHeights] = createSignal({ table: Number(readPref(`${HEIGHT_KEY}.table`)) || 0, chart: Number(readPref(`${HEIGHT_KEY}.chart`)) || 0 });
-  const keepHeights = () => (['table', 'chart'] as const).forEach((k) => (heights()[k] ? writePref(`${HEIGHT_KEY}.${k}`, String(heights()[k])) : clearPref(`${HEIGHT_KEY}.${k}`)));
-  /** By so many pixels from now: down is a taller chart. */
+  // The bar between the chart and its table, dragged: the chart's height, the table whole under it, the two scrolled together. 0 until it is.
+  const [tall, setTall] = createSignal(Number(readPref(HEIGHT_KEY)) || 0);
+  const keepHeight = () => (tall() ? writePref(HEIGHT_KEY, String(tall())) : clearPref(HEIGHT_KEY));
+  /** By so many pixels from now: down is a taller chart, never so tall that nothing under it is left to scroll by. */
   const sizer = () => {
-    const [chart0, table] = [host!.offsetHeight, host!.parentElement!.querySelector<HTMLElement>('.ws-table')!.offsetHeight];
-    const narrow = getComputedStyle(host!).flexGrow === '0';
-    return (by: number) =>
-      setHeights((v) => (narrow ? { ...v, chart: Math.round(Math.min(1600, Math.max(CHART_LEAST, chart0 + by))) } : { ...v, table: Math.round(Math.max(TABLE_LEAST, Math.min(table + chart0 - CHART_LEAST, table - by))) }));
+    const from = host!.offsetHeight;
+    const page = host!.parentElement!;
+    const most = getComputedStyle(page).overflowY === 'auto' ? Math.max(CHART_LEAST, page.clientHeight - UNDER_CHART) : 1600;
+    return (by: number) => setTall(Math.round(Math.min(most, Math.max(CHART_LEAST, from + by))));
   };
   let stopSizing: (() => void) | undefined;
   onCleanup(() => stopSizing?.());
@@ -74,10 +76,12 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
     e.preventDefault();
     e.stopPropagation();
     sizer()(by);
-    keepHeights();
+    keepHeight();
   };
   const [notes, setNotes] = createSignal<ReadNotes | null>(null);
   const [showing, setShowing] = createSignal(false);
+  /** The strip whose styles are unfolded in the Show menu. */
+  const [styling, setStyling] = createSignal('');
   useDismiss(showing, () => setShowing(false));
 
   const [cases] = createResource(caseList);
@@ -213,6 +217,19 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
             <MenuGroup>
               <For each={SHOWN}>{([k, name]) => <MenuItem stay label={tl(name)} on={on_(k)} pick={() => set(k, on_(k) ? '0' : '1')} />}</For>
             </MenuGroup>
+            {/* How the two strips are drawn: a style picked switches its strip on. */}
+            <MenuGroup title={tl('Drawn as')}>
+              <For each={STYLED}>
+                {(i) => (
+                  <>
+                    <MenuItem label={tl(i.name)} value={tl(i.styles!.find(([v]) => v === styleOf(look(), i.key))![1])} open={styling() === i.key} pick={() => setStyling(styling() === i.key ? '' : i.key)} />
+                    <Show when={styling() === i.key}>
+                      <For each={i.styles!}>{([v, name, tip]) => <MenuItem sub stay one label={tl(name)} tip={tip} on={on_(i.key) && styleOf(look(), i.key) === v} pick={() => patchPanel(chartId, { chartTheme: { ...chart().chartTheme, [i.key]: '1', [`${i.key}V`]: v } })} />}</For>
+                    </Show>
+                  </>
+                )}
+              </For>
+            </MenuGroup>
             <Show when={mode() !== 'eye'}>
               <MenuGroup>
                 <MenuItem icon="replay" label={tl(replaying() ? 'End the replay' : 'Replay this chart bar by bar')} pick={() => (setShowing(false), chartControllers.get(chartId)?.tools?.replay())} />
@@ -320,7 +337,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
           <Show when={parts().list}>
             <List />
           </Show>
-          <main class="ws-main" classList={{ sized: heights().table > 0 }} style={{ '--ws-table': `${heights().table}px`, '--ws-chart': heights().chart ? `${heights().chart}px` : undefined }}>
+          <main class="ws-main" classList={{ sized: tall() > 0 }} style={{ '--ws-chart': tall() ? `${tall()}px` : undefined }}>
             <Show when={trouble()}>
               <p class="el-trouble" role="alert">
                 {trouble()}
@@ -358,13 +375,13 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
                   tabIndex={0}
                   aria-orientation="horizontal"
                   aria-label={tl('Chart height')}
-                  data-tip="Drag up or down: a taller chart, or more of the table. Double-click to put it back"
+                  data-tip="Drag up or down: a taller chart, or more of the table; scroll down for the rest of it. Double-click to put it back"
                   onPointerDown={(e) => {
                     e.preventDefault();
                     const [y, size] = [e.clientY, sizer()];
-                    stopSizing = pointerDrag((m) => size(m.clientY - y), keepHeights);
+                    stopSizing = pointerDrag((m) => size(m.clientY - y), keepHeight);
                   }}
-                  onDblClick={() => (setHeights({ table: 0, chart: 0 }), keepHeights())}
+                  onDblClick={() => (setTall(0), keepHeight())}
                   onKeyDown={onSplitKey}
                 />
                 <section class="ws-table" aria-label={tl('Every trend of this stock')}>

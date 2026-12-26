@@ -556,6 +556,8 @@ pub struct FormulaArt {
     pub bar_colors: Vec<u32>,
     /// A colour a bar for the chart's own volume; 0, or a bar past them, leaves it as it is.
     pub volume_colors: Vec<u32>,
+    /// Rows of its pane under its heading, the first at the top: each its name and a colour a bar.
+    pub rows: Vec<(String, Vec<u32>)>,
     pub lines: Vec<ArtLine>,
     pub labels: Vec<ArtLabel>,
     pub boxes: Vec<ArtBox>,
@@ -647,6 +649,8 @@ pub struct ArtRibbon {
     pub text_color: u32,
     /// The longest first: the first that fits what is in view is written.
     pub texts: Vec<String>,
+    /// As high as its pane, under the pane's heading; else a strip along the top.
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2150,7 +2150,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
         bg={props.panel.chartTheme?.background}
         // Relative strength vs index: its index and chart type to pick from on the row.
         extra={isRs(sid) && !off() && says(sid, ROW.inputs) && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={sid} /> : undefined}
-        values={off() || !says(sid, ROW.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => (sid.startsWith('ws-') ? tl(line.label) + ' ' : '') + (sid === 'ws-trGrowth' ? '' : (legend()?.values[line.id] ?? '—')) }))}
+        values={off() || !says(sid, ROW.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => (line.label !== '' || !sid.startsWith('ws-')) && legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => (sid.startsWith('ws-') ? tl(line.label) + ' ' : '') + (sid === 'ws-trGrowth' ? '' : (legend()?.values[line.id] ?? '—')) }))}
         stats={off() || !says(sid, ROW.values) || plotStyle(props.panel.studyStyles, sid, 'stats').off ? [] : study().stats}
       />
     );

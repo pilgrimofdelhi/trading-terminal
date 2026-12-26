@@ -9,7 +9,7 @@ import { ColorField } from './ColorField';
 import { NumField } from './controls';
 import { tl, tlf } from '../lib/i18n';
 import { stockExchange } from '../lib/markets';
-import { LIMIT, PARENT, REST, TREND_GROUPS, trendColour, TRENDS_ON, WORDS } from '../lib/trend-options';
+import { idle, LIMIT, REST, styleOf, TREND_GROUPS, trendColour, TRENDS_ON, WORDS } from '../lib/trend-options';
 
 const STYLES = [['0', 'Solid'], ['1', 'Dashed'], ['2', 'Dotted']] as const;
 
@@ -56,12 +56,19 @@ export default function TrendsSettings(props: {
               <h3 class="set-sub">{tl(g.name)}</h3>
               <For each={g.items}>
                 {(i) => {
-                  const shut = () => (PARENT[i.key] ? !on(PARENT[i.key]!) : false);
+                  const shut = () => idle(look, i);
                   return (
                     <Row label={i.name} tip={i.tip}>
                       <label class="set-check">
                         <input type="checkbox" aria-label={tl(i.name)} disabled={shut()} checked={on(i.key)} onChange={() => flip(i.key)} />
                       </label>
+                      <Show when={i.styles}>
+                        {(styles) => (
+                          <select class="box trd-style" aria-label={tlf('{0}: style', tl(i.name))} disabled={!on(i.key)} onChange={(e) => props.set(`${i.key}V`, e.currentTarget.value)}>
+                            <For each={styles()}>{([v, name, tip]) => <option value={v} title={tl(tip)} selected={styleOf(look, i.key) === v}>{tl(name)}</option>}</For>
+                          </select>
+                        )}
+                      </Show>
                       <Show when={i.ink}>
                         <ColorField title={tlf('{0} colour', tl(i.name))} disabled={shut() || !on(i.key)} value={trendColour(look, i, props.get)} onChange={(v) => props.set(`${i.key}C`, v)} />
                       </Show>
