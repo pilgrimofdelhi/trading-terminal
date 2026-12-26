@@ -45,7 +45,7 @@ export default function StopChecks(props: {
   const checked = createMemo(() => props.rows.flatMap((r) => { const t = stopOf(r.market)?.trail; return t && !t.gone ? [{ market: r.market, day: t.checked, late: t.late }] : []; }));
   const upTo = () => checked().map((c) => c.day).filter(Boolean).sort()[0];
   const late = () => checked().filter((c) => c.late);
-  const mtf = () => (props.mtf ? '. Shares bought with MTF are counted whole, though part of that is the broker’s money: the account is smaller than this, and the share of it at risk larger' : '');
+  const mtf = () => (props.mtf ? '. Shares bought with MTF count in full, although the broker funded part of them. Your own account is smaller than this figure, so its share at risk is larger' : '');
   const [on, setOn] = createSignal<CheckId | null>(null);
   createEffect(() => {
     const id = on();
@@ -137,13 +137,13 @@ export default function StopChecks(props: {
         </p>
       </Show>
       <div class="st-bar" hidden={!ready()}>
-        <Check id="none" label={tl('with no stop set')} tip="Stocks you have planned no stop for. The table shows the rule’s for them" />
-        <Check id="under" label={tl('closed under its stop')} tip="Stocks whose last close is at or under the stop you set" />
-        <Check id="risk" label={tlf('over {0}% at risk', percent())} tip={`Stocks where falling from today’s price to the stop you set would lose more than ${percent()}% of the account. The account is taken as ₹${inr.format(account())}: what these holdings are worth${props.cash === null ? '' : ', and the cash Dhan says is available'}${mtf()}`} />
+        <Check id="none" label={tl('with no stop set')} tip="Stocks with no planned stop. The table shows the stop your trading rules suggest." />
+        <Check id="under" label={tl('closed under its stop')} tip="Stocks that last closed at or below your stop" />
+        <Check id="risk" label={tlf('over {0}% at risk', percent())} tip={`Stocks that would lose more than ${percent()}% of your account if they fell from today’s price to your stop. Account size is ₹${inr.format(account())}: the value of these holdings${props.cash === null ? '' : ' plus the cash available in Dhan'}${mtf()}.`} />
         <Show when={checks().look.length}>
-          <Check id="look" label={tl('to look at')} tip="Trailing stops that are not working: asleep, as the shares they were for were sold; on hold, as the price was adjusted or is unusual; or not checked, as the closes have not come. Each says which in its own box on the chart" />
+          <Check id="look" label={tl('to look at')} tip="Trailing stops that are not working. Asleep means you sold the shares. On hold means the price was adjusted or moved unusually. Not checked means closing prices have not arrived. Open the box on the stock's chart to see which applies." />
         </Show>
-        <label class="st-n" data-tip={`The most of the account one stock may lose to its stop. The account: ₹${inr.format(account())}, what these holdings are worth${props.cash === null ? '' : ' and the cash in Dhan'}${mtf()}`}>
+        <label class="st-n" data-tip={`The most of your account that one stock may lose at its stop. Account size is ₹${inr.format(account())}: the value of these holdings${props.cash === null ? '' : ' plus the cash available in Dhan'}${mtf()}.`}>
           <input class="box num" type="number" min="0.1" max="100" step="0.5" aria-label={tl('Percent of the account at risk')} value={percent()} onChange={(e) => { const v = Number(e.currentTarget.value); if (v > 0 && v <= 100) { setPercent(v); writePref(PREF, String(v)); } else e.currentTarget.value = String(percent()); }} />
           <span>{tlf('% of ₹{0}', inr.format(account()))}</span>
         </label>
@@ -154,7 +154,7 @@ export default function StopChecks(props: {
         </Show>
         <span class="spacer" />
         <Show when={ready() && checks().none.length && !list()}>
-          <button class="btn st-all" data-tip="Nothing is saved until you have seen each one’s level" onClick={begin}>
+          <button class="btn st-all" data-tip="You see the level for each stock before anything is saved" onClick={begin}>
             {tl('Set the trailing stop on all without one…')}
           </button>
         </Show>

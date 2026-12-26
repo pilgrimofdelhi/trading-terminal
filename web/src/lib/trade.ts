@@ -156,8 +156,8 @@ export const regimeWords = (g: RegimeTag): string => `Regime: ${REGIME_NAMES[g.s
 
 /** The longer line for a tip: "Regime: Choppy ×0.6 — sized down by the market regime (1,090 of 1,818 shares; 71% likely)". */
 export function regimeTip(g: RegimeTag, qty?: number): string {
-  const of = g.fullQty !== null && qty !== undefined && g.fullQty !== qty ? `${qty.toLocaleString('en-IN')} of ${g.fullQty.toLocaleString('en-IN')} shares; ` : '';
-  return `${regimeWords(g)}: sized by the market regime (${of}${Math.round(g.probability * 100)}% likely)`;
+  const of = g.fullQty !== null && qty !== undefined && g.fullQty !== qty ? `${qty.toLocaleString('en-IN')} of ${g.fullQty.toLocaleString('en-IN')} shares, ` : '';
+  return `${regimeWords(g)}. The rules set this trade’s size for the market regime (${of}${Math.round(g.probability * 100)}% likely).`;
 }
 
 export interface Ticket {

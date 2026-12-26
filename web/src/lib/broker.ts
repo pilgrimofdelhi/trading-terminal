@@ -267,16 +267,16 @@ export function lightOf(b: Broker | null | undefined, now: number): Light | null
   if (tokenExpired(b, now)) {
     const none = !b.token?.expiresAt && b.tokenSource === 'none';
     if (b.owner !== false && b.token?.valid && b.tokenCheck?.state === 'rejected') return { tone: 'bear', label: 'Dhan token rejected', tip: `${b.tokenCheck.error || 'Dhan rejected the token'}. Click to paste a new access token.`, remind };
-    if (b.owner === false) return { tone: 'bear', label: 'Dhan token expired', tip: 'NSE live prices are stopped until the server’s owner pastes a new access token.', remind };
-    return { tone: 'bear', label: none ? 'Dhan needs a token' : 'Dhan token expired', tip: 'NSE live prices are stopped. Click to paste a new access token.', remind };
+    if (b.owner === false) return { tone: 'bear', label: 'Dhan token expired', tip: 'Live NSE prices are stopped until the server’s owner pastes a new access token', remind };
+    return { tone: 'bear', label: none ? 'Dhan needs a token' : 'Dhan token expired', tip: 'Live NSE prices are stopped. Click to paste a new access token.', remind };
   }
-  const soon = remind ? ` The token runs out soon (${leftText((b.token?.expiresAt ?? now) - now)}): paste a new one.` : '';
-  if (feed?.state === 'down') return { tone: 'bear', label: `Dhan down: ${feed.reason || 'no connection'}`, tip: `The live feed dropped${feed.retryInMs ? `; trying again in ${Math.ceil(feed.retryInMs / 1000)} s` : ''}.${soon}`, remind };
+  const soon = remind ? ` The token expires soon (${leftText((b.token?.expiresAt ?? now) - now)}). Paste a new one.` : '';
+  if (feed?.state === 'down') return { tone: 'bear', label: `Dhan down: ${feed.reason || 'no connection'}`, tip: `The live feed dropped${feed.retryInMs ? `. Trying again in ${Math.ceil(feed.retryInMs / 1000)} s` : ''}.${soon}`, remind };
   if (feed?.state === 'live') {
     const n = feed.subscribed ?? b.subscribed ?? 0;
     return { tone: 'bull', label: 'Dhan live', tip: `Live NSE prices: ${count(n)} stocks streaming${b.max ? ` (up to ${count(b.max)})` : ''}.${soon}`, remind };
   }
-  if (feed?.state === 'idle') return { tone: 'warn', label: 'Dhan idle', note: 'market closed', tip: `The market is closed, so the live feed rests until it opens.${soon}`, remind };
+  if (feed?.state === 'idle') return { tone: 'warn', label: 'Dhan idle', note: 'market closed', tip: `The market is closed. The live feed starts again when it opens.${soon}`, remind };
   return { tone: 'warn', label: 'Dhan connecting', tip: `Connecting to Dhan's live feed…${soon}`, remind };
 }
 

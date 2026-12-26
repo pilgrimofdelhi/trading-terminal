@@ -260,8 +260,8 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
         <>
           {/* The colour's own opacity kept: the picker gives red, green and blue alone. */}
           <ColorField class="dswatch" alpha={false} title={tl(ui.label)} value={hex()} onChange={(v) => set((parseInt(v.slice(1, 7), 16) * 256 + (value() % 256)) >>> 0)} />
-          <Show when={own()} fallback={<Show when={themed()}><span class="dim" data-tip="The theme's: it changes with the theme (Settings, Theme, Indicator colours)">{tl(inkLabel(p.param.default) ?? 'Theme')}</span></Show>}>
-            <button class="dim" data-tip={tlf('Back to the theme colour ({0}), which follows the theme', tl(inkLabel(p.param.default) ?? ''))} aria-label={tl('Back to the theme colour')} onClick={() => set(p.param.default)}>
+          <Show when={own()} fallback={<Show when={themed()}><span class="dim" data-tip="Uses the theme's colour and changes with it (Settings, Theme, Indicator colours)">{tl(inkLabel(p.param.default) ?? 'Theme')}</span></Show>}>
+            <button class="dim" data-tip={tlf('Go back to the theme\'s colour ({0}), which changes with the theme', tl(inkLabel(p.param.default) ?? ''))} aria-label={tl('Back to the theme colour')} onClick={() => set(p.param.default)}>
               ↺
             </button>
           </Show>
@@ -298,7 +298,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
             <input
               class="dinput"
               aria-label={tlf('{0}, any', tl(ui.label))}
-              data-tip="Minutes as 7 or 7m, hours as 3h, or 2D, 2W, 3M"
+              data-tip="Type minutes as 7 or 7m, hours as 3h, and longer periods as 2D, 2W or 3M"
               value={tfText(value()) ?? ''}
               onChange={(e) => {
                 const c = tfCode(e.currentTarget.value);
@@ -456,7 +456,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                 {tl(r().label)}
               </label>
               <Show when={r().own}>
-                <button class="dim dundo" data-tip={tlf('Back to the theme colour ({0}), which follows the theme', tl(inkLabel(r().base) ?? ''))} aria-label={tlf('{0}: back to the theme colour', r().label)} onClick={() => set(r(), r().base, r().on)}>
+                <button class="dim dundo" data-tip={tlf('Go back to the theme\'s colour ({0}), which changes with the theme', tl(inkLabel(r().base) ?? ''))} aria-label={tlf('{0}: back to the theme colour', r().label)} onClick={() => set(r(), r().base, r().on)}>
                   ↺
                 </button>
               </Show>
@@ -464,7 +464,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
               {/* The theme's colour, named in the swatch's tip: it follows the theme (Settings, Theme, Indicator colours) until one is picked. */}
               <ColorField
                 alpha={r().shape === null}
-                title={!r().own && inkOf(r().base) !== null ? tlf('{0} colour: the theme’s {1}, which follows the theme', r().label, tl(inkLabel(r().base) ?? '')) : tlf('{0} colour', r().label)}
+                title={!r().own && inkOf(r().base) !== null ? tlf('{0} colour: uses the theme’s {1} and changes with the theme', r().label, tl(inkLabel(r().base) ?? '')) : tlf('{0} colour', r().label)}
                 value={r().shape === null ? hex() : hex().slice(0, 7)}
                 onChange={(v) => set(r(), pickedColour(v, r().colour), r().on)}
               />
@@ -509,7 +509,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                 </label>
               </Show>
               <Show when={own().color}>
-                <button class="dim dundo" data-tip="Back to its own colour: the theme's, where it takes one" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
+                <button class="dim dundo" data-tip="Go back to the default colour, or the theme's colour if this one follows the theme" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
                   ↺
                 </button>
               </Show>
@@ -518,7 +518,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                 <div class="dpicks">
                   {/* A histogram whose bars take the script's colour settings: those are set under Colours, each kind of bar its own. */}
                   <Show when={!r().noColor}>
-                    <Show when={!painted()?.includes(r().label) || own().color} fallback={<span class="dim dtheme" data-tip="Each kind of bar takes its own colour: set them under Colours below">{tl('Colours below')}</span>}>
+                    <Show when={!painted()?.includes(r().label) || own().color} fallback={<span class="dim dtheme" data-tip="Each type of bar has its own colour. Set them under Colours below.">{tl('Colours below')}</span>}>
                       <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
                     </Show>
                   </Show>
@@ -593,7 +593,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   const Said = (p: { part: string; key: string; label: string; tip: string }) => (
     <Tick
       label={p.label}
-      tip={chartOff(p.key) ? 'Off for every indicator on this chart' : p.tip}
+      tip={chartOff(p.key) ? 'Hide this for every indicator on this chart' : p.tip}
       disabled={chartOff(p.key)}
       on={!chartOff(p.key) && !plotStyle(styles(), current(), p.part).off}
       onChange={(on) => patch({ studyStyles: withPlot(styles(), current(), p.part, { off: !on }) })}
@@ -605,15 +605,15 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
         <p class="dhead">{tl('Output values')}</p>
         <For each={outputs()}>{(key) => <Plot plotKey={key} />}</For>
         <Show when={hasValues()}>
-          <Said part={ROW.values} key={LEGEND.values} label="Values in status line" tip="Its figures after its name, at the top of the chart" />
+          <Said part={ROW.values} key={LEGEND.values} label="Values in status line" tip="Show the indicator's values after its name, at the top of the chart" />
         </Show>
       </Show>
       <Show when={hasLabel()}>
         <p class="dhead">{tl('Input values')}</p>
-        <Said part={ROW.inputs} key={LEGEND.inputs} label="Inputs in status line" tip="Its settings after its name, at the top of the chart" />
+        <Said part={ROW.inputs} key={LEGEND.inputs} label="Inputs in status line" tip="Show the indicator's settings after its name, at the top of the chart" />
       </Show>
       <Show when={hasValues() || hasLabel()}>
-        <button class="dbtn dall" data-tip="Every indicator's row on this chart: its name alone, or its settings and figures too. Also on the chart's right-click menu" onClick={flipAll}>
+        <button class="dbtn dall" data-tip="Show or hide the settings and values in every indicator's row on this chart. The chart's right-click menu has the same option." onClick={flipAll}>
           {names() ? tl('Show values for all indicators') : tl('Hide values for all indicators')}
         </button>
       </Show>

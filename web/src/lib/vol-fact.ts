@@ -32,5 +32,5 @@ const LEVEL = { low: 'calmer than usual', normal: 'usual', high: 'jumpier than u
 export const volFact = (r: VolRow): Fact => ({
   label: 'Exp. move',
   value: `±${pct(r.sigma1)} · ₹${rs(r.band)}`,
-  tip: `How far it normally moves in a session: about ±${pct(r.sigma1)} (±₹${rs(r.band)}) from the last close; two days in three stay inside. Volatility now: ${LEVEL[r.level]} for this stock. Its forecast for the next session, worked out after each close`,
+  tip: `This stock normally moves about ±${pct(r.sigma1)} (±₹${rs(r.band)}) from the last close in a session, and stays inside that range about 2 days in 3. Volatility is ${LEVEL[r.level]} for this stock now. The forecast is for the next session and updates after each close.`,
 });

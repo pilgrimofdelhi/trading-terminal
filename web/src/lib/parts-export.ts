@@ -47,7 +47,7 @@ export function partsText(p: PartsResult, made: string, version: string): string
   const both = (l: PartAccount[]) => l.flatMap((a) => (['whole', 'later'] as const).map((part) => ({ a, part })));
   say('# Buying in parts: a larger position behind one tight stop', '', `Made ${made} by Stonky ${version}. Prices ${p.from} to ${p.to}, ${p.sessions} sessions; the later part begins ${p.split}. The fourth look at the same years.`, '', '## In short', '', `**${fill(headline(p))}**`, '');
   answers(p).forEach((a, i) => say(`${i + 1}. ${a.title}: ${fill(a.say)}`));
-  say('', '## The plans', '', ...p.rows.map((r) => `- ${PLANS[r.id].name}: ${PLANS[r.id].about}.`), '', '## How it was tested', '', ...notes(p).map((n) => `- ${n}`), '', '## Results', '', 'The plan first, then what it is held against, then the variations; no row is chosen for how it did.');
+  say('', '## The plans', '', ...p.rows.map((r) => `- ${PLANS[r.id].name}: ${PLANS[r.id].about.replace(/\.$/, '')}.`), '', '## How it was tested', '', ...notes(p).map((n) => `- ${n}`), '', '## Results', '', 'The plan first, then what it is held against, then the variations; no row is chosen for how it did.');
   table('results', p.rows, [
     plan<PartRow>(),
     ['stop_pct', 'on the whole', (r) => r.stop],

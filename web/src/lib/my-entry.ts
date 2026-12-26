@@ -88,24 +88,24 @@ export interface EntryPlan {
 // ---------------------------------------------------------------- names
 
 export const SETUPS: Record<SetupId, { name: string; about: string }> = {
-  main: { name: 'Compression near the 20-day', about: 'The main one, named beforehand: a tight range, a flag or base, or a VCP, while near the 20-day average' },
-  near20: { name: 'Near the 20-day', about: 'The 20-day average rising over five sessions, the close within half an average day’s range of it, after a close over a whole day’s range above it in the last 15 sessions' },
-  tight: { name: 'Tight range', about: 'The Screener’s Tight range (ten days within 6%, over the 50-day average), the average day’s range of those ten at most 0.8 of the 50 before' },
+  main: { name: 'Compression near the 20-day', about: 'The main setup, chosen before the test: a tight range, a flag or base, or a VCP, near the 20-day average' },
+  near20: { name: 'Near the 20-day', about: 'The 20-day average is rising over 5 sessions and the close is within half an average day’s range of it. In the last 15 sessions, a close was more than a full day’s range above it.' },
+  tight: { name: 'Tight range', about: 'The Screener’s Tight range: 10 days within 6%, above the 50-day average. The average daily range over those 10 days is at most 0.8× that of the 50 days before.' },
   flag: { name: 'Flag or base', about: 'The Screener’s Bull flag, High tight flag or Flat base' },
-  vcp: { name: 'VCP', about: 'The Screener’s own: three ranges each tighter than the one before, the volume drying up, near the pivot' },
+  vcp: { name: 'VCP', about: 'The Screener’s VCP: three price ranges, each tighter than the last, with volume drying up near the pivot' },
 };
 export const TRIGGERS: Record<TriggerId, { name: string; about: string }> = {
-  inside: { name: 'Inside', about: 'Bought at the next open after the setup’s first close' },
-  breakout: { name: 'Breakout', about: 'A buy stop over the setup’s high for ten sessions, taken back after a close under its low; filled at that high, or at the open if over it' },
+  inside: { name: 'Inside', about: 'Buys at the next open after the first close that meets the setup' },
+  breakout: { name: 'Breakout', about: 'Places a buy stop above the setup’s high for 10 sessions, cancelled after a close below its low. It fills at that high, or at the open if the open is higher.' },
 };
 export const WAYS: Record<WayId, { name: string; about: string }> = {
-  day3: { name: 'Your plan, 3% stop', about: 'The stop touched in the day; 25% at +40%, 25% at +50%; the rest under the 50-day average' },
-  day4: { name: 'Your plan, 4% stop', about: 'The same with a 4% stop' },
-  day5: { name: 'Your plan, 5% stop', about: 'The same with a 5% stop' },
-  day6: { name: 'Your plan, 6% stop', about: 'The same with a 6% stop' },
-  low: { name: 'Your plan, stop under the setup', about: 'The stop just under the setup’s own low; trades where that is over 10% away are left out of this row. A random day has a stop about as far away' },
-  trail: { name: '20% trailing stop', about: 'Sold after a close 20% under the highest since the buy, or 15% under the price paid' },
-  avg200: { name: 'Under the 200-day average', about: 'Sold after a close under the 200-day average, with a 15% stop on the close' },
+  day3: { name: 'Your plan, 3% stop', about: 'Uses a stop that triggers during the day. Sells 25% at +40%, 25% at +50% and the rest on a close below the 50-day average.' },
+  day4: { name: 'Your plan, 4% stop', about: 'Your plan with a 4% stop' },
+  day5: { name: 'Your plan, 5% stop', about: 'Your plan with a 5% stop' },
+  day6: { name: 'Your plan, 6% stop', about: 'Your plan with a 6% stop' },
+  low: { name: 'Your plan, stop under the setup', about: 'Places the stop just below the setup’s low. Trades where that is more than 10% away are left out of this row. Random-day trades use a stop at about the same distance.' },
+  trail: { name: '20% trailing stop', about: 'Sells after a close 20% below the highest close since the buy, or 15% below the price paid' },
+  avg200: { name: 'Under the 200-day average', about: 'Sells after a close below the 200-day average, or 15% below the price paid' },
 };
 const TIGHT = ['day3', 'day4', 'day5', 'day6'] as const;
 

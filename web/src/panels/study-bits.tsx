@@ -28,7 +28,7 @@ export function Against(props: { g: Gap | null | undefined; words?: typeof WORDS
   return (
     <td
       class={props.g?.verdict === 'up' || props.g?.verdict === 'down' ? (props.g.verdict === good() ? 'pos' : 'neg') : ''}
-      data-tip={props.g?.ci90 ? tlf('In keeping with anything from {0} to {1} points (90 times in 100)', points(props.g.ci90[0]), points(props.g.ci90[1])) : undefined}
+      data-tip={props.g?.ci90 ? tlf('90% confidence range: {0} to {1} points', points(props.g.ci90[0]), points(props.g.ci90[1])) : undefined}
     >
       {props.g ? `${props.g.verdict === 'few' && !props.g.ci90 ? '' : `${points(props.g.gap)} · `}${tl((props.words ?? WORDS)[props.g.verdict])}` : '–'}
     </td>
@@ -61,7 +61,7 @@ export function Table<T extends { id: string }>(props: { class: string; rows: re
       <table class={`el-table ${props.class}`}>
         <thead>
           <tr>
-            <Th tip="Always in this order, not by how they did">{tl(props.first)}</Th>
+            <Th tip="These stay in a fixed order and are not ranked by result">{tl(props.first)}</Th>
             <For each={props.cols}>{(c) => <Th tip={c.tip}>{tl(c.name)}</Th>}</For>
           </tr>
         </thead>
@@ -99,7 +99,7 @@ export function TornFold(props: { torn: Torn[]; trades: number; children?: JSX.E
   );
 }
 const TORN: readonly Col<Torn & { id: string }>[] = [
-  { name: 'Day', tip: 'The day it opened so', text: (t) => t.day },
-  { name: 'Overnight', tip: 'The open against the close before', text: (t) => `${t.change > 0 ? '+' : '−'}${Math.abs(t.change).toFixed(1)}%` },
-  { name: 'Trades left out', tip: 'For it', text: (t) => String(t.trades) },
+  { name: 'Day', tip: 'The day of the unexplained price jump', text: (t) => t.day },
+  { name: 'Overnight', tip: 'The open compared with the previous close', text: (t) => `${t.change > 0 ? '+' : '−'}${Math.abs(t.change).toFixed(1)}%` },
+  { name: 'Trades left out', tip: 'How many trades were left out because of it', text: (t) => String(t.trades) },
 ];

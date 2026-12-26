@@ -54,7 +54,7 @@ const SOUND_KEY = 'tradeTicketSound';
 /** The badge on every trading surface: nothing here reaches a real broker. */
 export function PaperBadge() {
   return (
-    <span class="tp-paper" data-tip="Phase C trades on paper only: orders go to Stonky’s paper broker, never to Dhan.">
+    <span class="tp-paper" data-tip="All trading here is on paper. Orders go to Stonky’s paper broker, never to Dhan.">
       PAPER · no real orders
     </span>
   );
@@ -192,7 +192,7 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
         <b class="tk-sym">{t.symbol}</b>
         <PaperBadge />
         <span class="spacer" />
-        <span class="tk-count" classList={{ warn: left() <= 30, bear: left() <= 10 }} data-tip="Time left to confirm; then the ticket expires">
+        <span class="tk-count" classList={{ warn: left() <= 30, bear: left() <= 10 }} data-tip="Time left to confirm before this ticket expires">
           {countdownText(left())}
         </span>
       </header>
@@ -200,7 +200,7 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
         <i style={{ width: `${Math.min(100, (left() / total) * 100)}%` }} />
       </div>
       <div class="tk-grid">
-        <label class="tk-cell tk-qty" data-tip="You can lower the quantity, never raise it">
+        <label class="tk-cell tk-qty" data-tip="You can lower the quantity but not raise it">
           <span>Qty (max {t.qty})</span>
           <input
             ref={qtyBox}
@@ -217,7 +217,7 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
         </label>
         <Cell label="Entry limit" value={price(t.entryLimit)} />
         <Cell label="Stop" value={price(t.stop)} tone="bear" />
-        <Cell label="SL-limit" value={price(t.slLimit)} tip="The stop order’s limit: if price gaps past it, the position exits with an aggressive limit" />
+        <Cell label="SL-limit" value={price(t.slLimit)} tip="The limit price on your stop order. If price gaps past it, an aggressive limit order exits the position." />
         <Cell label="Risk if stopped" value={`${rupees(at().riskRs)} · ${at().riskPct.toFixed(2)}% of capital`} tip="What you lose if the stop is hit" wide />
         <Show when={t.regime}>
           {(r) => (
@@ -225,17 +225,17 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
               label="Market regime"
               value={`${regimeWords(r())}${r().fullQty !== null && r().fullQty !== t.qty ? ` (${t.qty} of ${r().fullQty})` : ''}`}
               tone={r().state === 'up' ? 'bull' : r().state === 'down' ? 'bear' : undefined}
-              tip={`Scale risk by market regime is on: in a ${NAME[r().state].toLowerCase()} market the rules sized this ticket at ${Math.round(r().multiplier * 100)}% of their usual size, as Auto mode sizes its own orders. You can still lower it.`}
+              tip={`Scale risk by market regime is on. In a ${NAME[r().state].toLowerCase()} market, the rules sized this ticket at ${Math.round(r().multiplier * 100)}% of its usual size, as Auto mode does for its own orders. You can still lower it.`}
               wide
             />
           )}
         </Show>
-        <Cell label="Notional" value={rupees(at().notional)} tip="What the shares cost at the entry limit" />
+        <Cell label="Notional" value={rupees(at().notional)} tip="Total cost of the shares at the entry limit" />
         <Cell label="RVol" value={t.rvol === null ? '–' : `${t.rvol.toFixed(1)}×`} tone={t.rvol !== null && t.rvol >= 2 ? 'bull' : undefined} />
         <Cell
           label="Product"
           value={t.product === 'mtf' ? 'MTF' : 'MIS'}
-          tip={t.product === 'mtf' ? 'A swing stock on the MTF list: bought as MTF and held overnight' : 'Intraday: reviewed at 15:00, carried to MTF or squared off by 15:15'}
+          tip={t.product === 'mtf' ? 'This swing stock is on the MTF list, so it is bought with MTF and held overnight' : 'Intraday trade. It is reviewed at 15:00, then moved to MTF or squared off by 15:15.'}
         />
       </div>
       <Show when={t.reason}>
@@ -275,9 +275,9 @@ function Cell(props: { label: string; value: string; tone?: string; tip?: string
 
 const KINDS: { id: OrderKind; label: string; tip: string }[] = [
   { id: 'limit', label: 'Limit', tip: 'Buy or sell at this price or better' },
-  { id: 'market', label: 'Market', tip: 'At the best price now' },
-  { id: 'sl', label: 'SL', tip: 'Stop-limit: once price reaches the trigger, a limit order is placed' },
-  { id: 'slm', label: 'SL-M', tip: 'Stop-market: once price reaches the trigger, a market order is placed' },
+  { id: 'market', label: 'Market', tip: 'Buy or sell now at the best available price' },
+  { id: 'sl', label: 'SL', tip: 'Stop-limit: places a limit order once price reaches the trigger' },
+  { id: 'slm', label: 'SL-M', tip: 'Stop-market: places a market order once price reaches the trigger' },
 ];
 
 /** NSE stocks from the catalog, read once. */
@@ -450,7 +450,7 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
         <div class="tk-row">
           <Seg items={[['buy', 'Buy'], ['sell', 'Sell']]} value={side()} onChange={setSide} tone />
           <Seg items={KINDS.map((k) => [k.id, k.label, k.tip])} value={kind()} onChange={setKind} />
-          <Seg items={[['intraday', 'MIS', 'Intraday: squared off by 15:15 unless carried'], ['mtf', 'MTF', 'Margin trading facility: carried overnight with broker funding']]} value={product()} onChange={setProduct} />
+          <Seg items={[['intraday', 'MIS', 'Intraday: squared off by 15:15 unless moved to MTF'], ['mtf', 'MTF', 'Margin trading facility: held overnight, partly funded by the broker']]} value={product()} onChange={setProduct} />
         </div>
         <div class="tk-row">
           <Show when={kind() === 'limit' || kind() === 'sl'}>
@@ -468,13 +468,13 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
               setStopTyped(true);
               setStop(v);
             }}
-            tip="Needed for a buy: a stop order is placed there once filled. Filled in with the rule stop (the farthest of today’s low, 1% and 0.5 × daily ATR below the entry); you can change it."
+            tip="Required for a buy. A stop order is placed here once the buy fills. It starts at the stop from your trading rules: by default, the lowest of today’s low, 1% below entry and 0.5 × daily ATR below entry. You can change it."
           />
           </Show>
         </div>
         <div class="tk-row">
           <Num label="Quantity" value={qty()} onInput={setQty} step={1} />
-          <button class="tk-btn tk-size" onClick={useSize} data-tip="Shares so that hitting the stop loses your risk per trade (Settings → Trading rules), capped by the largest position">
+          <button class="tk-btn tk-size" onClick={useSize} data-tip="Set the quantity so that a stop-out loses your risk per trade (Settings → Trading rules). It is capped by your largest position size.">
             Size by risk
           </button>
         </div>

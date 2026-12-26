@@ -67,12 +67,12 @@ export function mtfOf(list: MtfList | null | undefined, market: string): { on: b
 export function mtfChip(state: { on: boolean; leverage: number | null }, list: MtfList): { on: boolean; text: string; tip: string } {
   const from = list.source === 'dhan' ? 'Dhan’s MTF list' : 'the uploaded MTF list';
   const day = list.asOf ? ` of ${list.asOf}` : '';
-  if (!state.on) return { on: false, text: 'MTF ✗', tip: `Not on ${from}${day}: buy it with cash only (delivery), no margin funding` };
+  if (!state.on) return { on: false, text: 'MTF ✗', tip: `This stock is not on ${from}${day}. You can buy it for delivery with cash, but without margin funding.` };
   const lev = state.leverage;
   return {
     on: true,
     text: lev ? `MTF ✓ ${leverageText(lev)}` : 'MTF ✓',
-    tip: `On ${from}${day}: the broker can fund a delivery buy (margin trading facility)${lev ? ` up to ${leverageText(lev)} — about ${marginPct(lev)}% of the value as margin` : ''}. Interest is charged daily on the funded part`,
+    tip: `This stock is on ${from}${day}. The broker can fund part of a delivery buy${lev ? ` at up to ${leverageText(lev)}, so you pay about ${marginPct(lev)}% of the value` : ''}. You pay interest daily on the funded part.`,
   };
 }
 

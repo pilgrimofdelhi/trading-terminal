@@ -81,9 +81,9 @@ const DRAG_PX = 4;
 
 /** The views, each its own shape: groups apart, a flag, plain rows (not the columns button's table or Add a section's header). */
 const VIEWS: readonly { id: WatchView; icon: 'viewSections' | 'flag' | 'viewFlat'; tip: string }[] = [
-  { id: 'sections', icon: 'viewSections', tip: 'Sections: the list as you laid it out' },
-  { id: 'flag', icon: 'flag', tip: 'By flag: grouped by flag colour, then the unflagged' },
-  { id: 'flat', icon: 'viewFlat', tip: 'Flat: one list, no sections' },
+  { id: 'sections', icon: 'viewSections', tip: 'Sections: show the list as you arranged it' },
+  { id: 'flag', icon: 'flag', tip: 'By flag: group by flag colour, with unflagged symbols last' },
+  { id: 'flat', icon: 'viewFlat', tip: 'Flat: show one list without sections' },
 ];
 
 const SORT_NAME: Record<SortCol, string> = { sym: 'Symbol', spark: '1M', last: 'Last', chg: 'Chg%', vol: 'Vol/RS' };
@@ -403,7 +403,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   };
   const slotTip = (item: string) => {
     const c = flags()[item];
-    return c ? `${tl('Flag')}: ${flagName(c)} · ${tl('click to unflag, right-click for the colours')}` : `${tlf('Flag {0}', flagName(lastFlag()))} · ${tl('right-click for the colours')}`;
+    return c ? `${tl('Flag')}: ${flagName(c)}. ${tl('Click to remove it, or right-click to choose a colour.')}` : `${tlf('Flag {0}', flagName(lastFlag()))}. ${tl('Right-click to choose another colour.')}`;
   };
 
   /** Markets out of the list; a flag colour's list unflags them. */
@@ -712,7 +712,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     return [
       `${symbolOf(item)} · ${venueLabel(item)}`,
       ...(flags()[item] ? [`${tl('Flag')}: ${flagName(flags()[item]!)}`] : []),
-      ...(h ? [`RS ${h.rs ?? '–'}`, `${((1 - h.close / h.high52) * 100).toFixed(1)}% under the 52-week high`] : []),
+      ...(h ? [`RS ${h.rs ?? '–'}`, `${((1 - h.close / h.high52) * 100).toFixed(1)}% below its 52-week high`] : []),
       ...(tagsOf(item)?.length ? [`Top Pick: ${tagsOf(item)!.join(', ')}`] : []),
     ].join(' · ');
   };
@@ -835,7 +835,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
       class={`wl-sh ${cls}`}
       classList={{ on: sort()?.col === col }}
       aria-sort={sort()?.col === col ? (sort()!.dir === 1 ? 'ascending' : 'descending') : 'none'}
-      data-tip={`${tip} — ${tl('click to sort: largest first, smallest first, then your own order')}`}
+      data-tip={`${tip}. ${tl('Click to sort by largest first, again for smallest first, and again for your own order.')}`}
       onClick={() => patchPanel(id, { sort: nextSort(sort(), col) })}
     >
       {label}
@@ -873,7 +873,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           class="wl-listbtn"
           classList={{ on: !!picker() }}
           aria-haspopup="listbox"
-          data-tip="Pick a list, make, rename, copy or delete one, import or export"
+          data-tip="Open, create, rename, copy or delete a list, or import and export one"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => setPicker(picker() ? null : popAt(e.currentTarget, 240))}
         >
@@ -892,13 +892,13 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
             )}
           </For>
         </div>
-        <button class="iconbtn" classList={{ on: chips() || filter().length > 0 }} aria-pressed={chips() || filter().length > 0} data-tip="Show only some flag colours" aria-label={tl('Flag filter')} onClick={() => setChips(!chips())}>
+        <button class="iconbtn" classList={{ on: chips() || filter().length > 0 }} aria-pressed={chips() || filter().length > 0} data-tip="Show only the flag colours you choose" aria-label={tl('Flag filter')} onClick={() => setChips(!chips())}>
           <Icon name="filter" size={12} />
         </button>
         <button
           class="iconbtn"
           classList={{ on: !!setup() }}
-          data-tip="Columns and rows per section"
+          data-tip="Choose which columns to show and how many rows each section shows"
           aria-label={tl('Columns and rows per section')}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
@@ -922,14 +922,14 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
         <div class="wl-chips" role="group" aria-label={tl('Flag filter')}>
           <For each={FLAGS.filter((c) => counts()[c] || filter().includes(c))}>
             {(c) => (
-              <button class="wl-chip" classList={{ on: filter().includes(c) }} aria-pressed={filter().includes(c)} data-tip={tlf('Only {0}', flagName(c))} onClick={() => toggleFilter(c)}>
+              <button class="wl-chip" classList={{ on: filter().includes(c) }} aria-pressed={filter().includes(c)} data-tip={tlf('Show only {0}', flagName(c))} onClick={() => toggleFilter(c)}>
                 <i class="wl-dot" style={{ '--flag': FLAG_COLORS[c] }} />
                 <span class="wl-chipname">{flagName(c)}</span>
                 <span class="num">{counts()[c] ?? 0}</span>
               </button>
             )}
           </For>
-          <button class="wl-chip" classList={{ on: filter().includes(UNFLAGGED) }} aria-pressed={filter().includes(UNFLAGGED)} data-tip="Only symbols with no flag" onClick={() => toggleFilter(UNFLAGGED)}>
+          <button class="wl-chip" classList={{ on: filter().includes(UNFLAGGED) }} aria-pressed={filter().includes(UNFLAGGED)} data-tip="Show only symbols with no flag" onClick={() => toggleFilter(UNFLAGGED)}>
             <i class="wl-dot none" />
             <span class="wl-chipname">{tl('Unflagged')}</span>
             <span class="num">{counts()[UNFLAGGED] ?? 0}</span>
@@ -939,7 +939,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
               {tl('All')}
             </button>
           </Show>
-          <button class="iconbtn wl-namesbtn" data-tip="Name the flag colours: Red = PDH tomorrow…" aria-label={tl('Name the flag colours')} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => setNaming(naming() ? null : popAt(e.currentTarget, 240))}>
+          <button class="iconbtn wl-namesbtn" data-tip="Give each flag colour your own name, such as Red = PDH tomorrow" aria-label={tl('Name the flag colours')} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => setNaming(naming() ? null : popAt(e.currentTarget, 240))}>
             <Icon name="pencil" size={11} />
           </button>
         </div>
@@ -947,10 +947,10 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
       <div class="scroll wl-list" ref={list} onContextMenu={(e) => openMenu(e, null)}>
         <div class="wl-head">
           {sortHead('sym', tl('Symbol'), 'l', tl('Symbol'))}
-          <Show when={has('spark')}>{sortHead('spark', '1M', 'r spark-h', tl('Indian stocks and indices: the last month’s daily closes'))}</Show>
+          <Show when={has('spark')}>{sortHead('spark', '1M', 'r spark-h', tl('Daily closes over the last month, for Indian stocks and indices'))}</Show>
           <Show when={has('last')}>{sortHead('last', tl('Last'), 'r', tl('Last price'))}</Show>
           <Show when={has('chg')}>{sortHead('chg', tl('Chg%'), 'r chg', tl("Change since the day's open, 00:00 UTC"))}</Show>
-          <Show when={has('vol')}>{sortHead('vol', `${tl('Vol')}/RS`, 'r vol', tl('Crypto: volume since 00:00 UTC, in the base coin. Indian stocks: RS rating, 1–99 (80 and up leads)'))}</Show>
+          <Show when={has('vol')}>{sortHead('vol', `${tl('Vol')}/RS`, 'r vol', tl('Crypto shows volume since 00:00 UTC in the base coin. Indian stocks show their RS rating from 1 to 99, where 80 and above are leaders'))}</Show>
         </div>
         <For each={groups()}>
           {(g) => (
@@ -985,10 +985,10 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           <span>{tlf('{0} picked', sel().size)}</span>
           <span class="spacer" />
           <For each={FLAGS}>{(c) => <button class="wl-swatch" style={{ '--flag': FLAG_COLORS[c] }} data-tip={tlf('Flag {0}', flagName(c))} aria-label={tlf('Flag {0}', flagName(c))} onClick={() => flagRows(targets(), c)} />}</For>
-          <button class="iconbtn" data-tip="Unflag (0)" aria-label={tl('Unflag')} onClick={() => flagRows(targets(), null)}>
+          <button class="iconbtn" data-tip="Remove the flag (0)" aria-label={tl('Unflag')} onClick={() => flagRows(targets(), null)}>
             <Icon name="eraser" size={12} />
           </button>
-          <button class="iconbtn" data-tip={flagColor() ? 'Unflag them (Del)' : 'Remove them (Del)'} aria-label={tl('Remove')} onClick={() => removeMarkets(targets())}>
+          <button class="iconbtn" data-tip={flagColor() ? 'Remove the flag from the selected symbols (Del)' : 'Remove the selected symbols from this list (Del)'} aria-label={tl('Remove')} onClick={() => removeMarkets(targets())}>
             <Icon name="trash" size={12} />
           </button>
           <button class="iconbtn" data-tip="Clear the selection (Esc)" aria-label={tl('Clear the selection')} onClick={() => setSel(new Set<string>())}>
@@ -1061,7 +1061,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                     }}
                     onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
                   />
-                  <span class="dim num" data-tip="Its key in a focused watchlist">
+                  <span class="dim num" data-tip="Press this key in a focused watchlist to set this flag">
                     {i() + 1}
                   </span>
                 </label>
@@ -1341,7 +1341,7 @@ function ListPicker(props: { at: { x: number; y: number }; panel: WatchlistPanel
         <button disabled={!own()} onClick={duplicate}>
           {tl('Duplicate')}
         </button>
-        <button disabled={!own() || doc.watch.lists.length <= 1} data-tip={doc.watch.lists.length <= 1 ? 'The last list stays' : undefined} onClick={remove}>
+        <button disabled={!own() || doc.watch.lists.length <= 1} data-tip={doc.watch.lists.length <= 1 ? 'You cannot delete your only list' : undefined} onClick={remove}>
           {tl('Delete')}
         </button>
       </div>

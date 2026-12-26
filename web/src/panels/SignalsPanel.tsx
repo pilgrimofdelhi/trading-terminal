@@ -337,7 +337,7 @@ export function SignalsPanel(props: { panel: SignalsPanelState }) {
                 <Show when={s.entry !== null || s.limit}>
                   <span
                     class="sig-limit num"
-                    data-tip={`${s.entry !== null ? `${tlf('Entry: the close the scan read when Stochastic RSI turned, the trade the record counts{0}.', s.levels ? ` · ${levelsText(s.levels)}` : '')} ` : ''}${s.limit ? tlf('Limit: {0}', tl(LIMIT)) : ''}`}
+                    data-tip={`${s.entry !== null ? `${tlf('Entry price: the close when Stochastic RSI turned. The track record uses this price{0}.', s.levels ? ` · ${levelsText(s.levels)}` : '')} ` : ''}${s.limit ? tlf('Limit: {0}', tl(LIMIT)) : ''}`}
                   >
                     <Show when={s.entry}>
                       {(entry) => (

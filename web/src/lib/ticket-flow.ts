@@ -229,7 +229,7 @@ export function rewardOf(side: Side, entry: number | null, stop: number | null, 
 
 /** Product chips' short names, with the long ones in their tips. */
 export const PRODUCT_CHIPS = [
-  { id: 'intraday', label: 'MIS', tip: 'Intraday (MIS): squared off by the day’s square-off' },
-  { id: 'delivery', label: 'CNC', tip: 'Delivery (CNC): kept as shares, paid in full' },
-  { id: 'mtf', label: 'MTF', tip: 'Margin trading facility: kept overnight, the broker funding part of it' },
+  { id: 'intraday', label: 'MIS', tip: 'Intraday (MIS): squared off by the day’s square-off time' },
+  { id: 'delivery', label: 'CNC', tip: 'Delivery (CNC): bought with full payment and held as shares' },
+  { id: 'mtf', label: 'MTF', tip: 'Margin trading facility (MTF): held overnight, partly funded by the broker' },
 ] as const;

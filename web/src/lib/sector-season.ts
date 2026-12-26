@@ -418,23 +418,23 @@ export function cellTip(name: string, col: Col, cell: Cell, rank: number | null,
   const head = `${name} · ${colName(col)}`;
   const word = col.kind === 'avg' ? periodWord(col.unit, col.slot) : '';
   if (cell.v === null) {
-    if (cell.now) return `${head}\n${name}: ${nowText(cell.now)}; no whole ${word} yet to average`;
-    return `${head}\nNo figure: the series had not started yet (or began part way through)`;
+    if (cell.now) return `${head}\n${name}: ${nowText(cell.now)}. There is no full ${word} to average yet.`;
+    return `${head}\nNo figure, because the data starts later or partway through this period`;
   }
   const lines = [head];
   if (col.kind === 'avg') {
     const n = cell.n ?? 0;
-    if (cell.now) lines.push(`${name}: ${nowText(cell.now)}; ${word}’s average ${signed(cell.v)}, up in ${cell.up} of ${n} year${n === 1 ? '' : 's'}`);
-    lines.push(`Average ${signed(cell.v, 2)} a ${col.unit === 'month' ? 'month' : 'quarter'} over ${n} year${n === 1 ? '' : 's'} (${cell.from}–${cell.to})${cell.now ? ', this one left out until it ends' : ''}`);
+    if (cell.now) lines.push(`${name}: ${nowText(cell.now)}. The ${word} average is ${signed(cell.v)}, up in ${cell.up} of ${n} year${n === 1 ? '' : 's'}.`);
+    lines.push(`Average ${signed(cell.v, 2)} a ${col.unit === 'month' ? 'month' : 'quarter'} over ${n} year${n === 1 ? '' : 's'} (${cell.from}–${cell.to})${cell.now ? ', without the current one until it ends' : ''}`);
     lines.push(`Up in ${cell.up} of ${n} years (${Math.round(((cell.up ?? 0) / (n || 1)) * 100)}% of the time)`);
-    if (cell.old) lines.push(`${cell.old} of the ${n} years from Dhan’s daily bars, before NSE’s own files`);
+    if (cell.old) lines.push(`${cell.old} of the ${n} years use Dhan’s daily bars, from before NSE’s own files start`);
   } else if (cell.p) {
     const p = cell.p;
     lines.push(`Price return ${signed(cell.v, 2)}`);
-    lines.push(`From ${p.first ? 'its first close' : 'the close'} of ${dayText(p.baseT)} to ${dayText(p.lastT)}${col.partial ? ' (still running)' : ''}`);
-    if (cell.old) lines.push('From Dhan’s daily bars: before NSE’s own files start');
-    if (p.gap) lines.push('No closes in the period before: this runs from the last close there was, and is left out of the averages');
+    lines.push(`From ${p.first ? 'the first close,' : 'the close of'} ${dayText(p.baseT)} to ${dayText(p.lastT)}${col.partial ? ' (still in progress)' : ''}`);
+    if (cell.old) lines.push('Uses Dhan’s daily bars, from before NSE’s own files start');
+    if (p.gap) lines.push('There is no price data for the period before, so this starts from the last available close. It is left out of the averages.');
   }
-  if (rank !== null) lines.push(`${ordinal(rank)} of ${count} shown${hidden ? ` (${hidden} hidden, not ranked)` : ''}`);
+  if (rank !== null) lines.push(`Ranked ${ordinal(rank)} of ${count} shown${hidden ? ` (${hidden} hidden and not ranked)` : ''}`);
   return lines.join('\n');
 }

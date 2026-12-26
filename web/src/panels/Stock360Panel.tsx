@@ -209,7 +209,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
           </Show>
           <Show when={parts().circuit && h() && circuit(bandClose(h()!, !!health.live()?.open), h()!.band)}>
             {(c) => (
-              <div class="s3-band" data-tip={`${health.live()?.open ? 'Today’s' : 'Tomorrow’s'} circuit: the price cannot trade outside it`}>
+              <div class="s3-band" data-tip={`${health.live()?.open ? 'Today’s' : 'Tomorrow’s'} circuit limits. Price cannot trade outside this band.`}>
                 <span class="num bear">{c().lower.toFixed(2)}</span>
                 <div class="s3-bar">
                   <i style={{ left: '50%' }} />
@@ -251,7 +251,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                     return (
                       <Show when={name}>
                         <span>{name}</span>
-                        <b class="num" data-tip="Today · 3 months against NIFTY">
+                        <b class="num" data-tip="Change today, then the 3-month return minus NIFTY’s">
                           <span classList={{ bull: (g()?.change ?? 0) > 0, bear: (g()?.change ?? 0) < 0 }}>{signed(g()?.change, 2)}</span> · <span classList={{ bull: (g()?.vs_nifty3m ?? 0) > 0, bear: (g()?.vs_nifty3m ?? 0) < 0 }}>{g()?.vs_nifty3m == null ? '–' : `${g()!.vs_nifty3m! > 0 ? '+' : ''}${g()!.vs_nifty3m!.toFixed(1)} pts`}</span>
                         </b>
                       </Show>
@@ -263,7 +263,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
             <section class="pl-card pl-wide">
               <h4>
                 {tl('Key facts')}
-                <button ref={fieldsBtn} class="tb s3-fields" data-tip="Which facts show, and in what order: the same choice as the chart’s info box" aria-haspopup="dialog" onClick={() => setFieldsOpen(true)}>
+                <button ref={fieldsBtn} class="tb s3-fields" data-tip="Choose which facts to show and their order. The chart’s info box uses the same choice." aria-haspopup="dialog" onClick={() => setFieldsOpen(true)}>
                   {tl('Fields…')}
                 </button>
               </h4>
@@ -318,7 +318,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
               <Show when={reactions().length} fallback={<p class="dim">{tl('No results days known yet.')}</p>}>
                 <For each={reactions()}>
                   {(e) => (
-                    <div class="pl-row" data-tip={e.estimated ? tl('Estimated: no announced results day is kept for this quarter, so the day of its largest volume spike in the results window is shown. Not an announced date.') : e.quarter ? `${e.quarter} ${tl('quarter')}` : undefined}>
+                    <div class="pl-row" data-tip={e.estimated ? tl('Estimated date. No results announcement is on record for this quarter, so this is the day with the largest volume spike in the results window.') : e.quarter ? `Results for the ${e.quarter} ${tl('quarter')}` : undefined}>
                       <span class="pl-name">
                         {day(e.at)}
                         <Show when={e.estimated}>
@@ -427,7 +427,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                         </a>
                       </Show>
                       <Show when={f.source === 'screener'}>
-                        <span class="dim" data-tip="Read from the company’s page on screener.in">screener.in</span>
+                        <span class="dim" data-tip="From the company’s page on screener.in">screener.in</span>
                       </Show>
                     </div>
                   )}

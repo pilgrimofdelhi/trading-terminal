@@ -169,7 +169,7 @@ export default function ColorPopover(props: ColorPopoverProps) {
   };
 
   // Its tooltip is its name too (lib/tooltip names a bare button by it).
-  const said = (p: { colour: string; saved?: boolean }) => (p.saved ? tlf('{0}, saved: right-click or Delete removes it', p.colour) : p.colour);
+  const said = (p: { colour: string; saved?: boolean }) => (p.saved ? tlf('{0} (saved). Right-click or press Delete to remove it.', p.colour) : p.colour);
   const Swatch = (p: { colour: string; index: number; saved?: boolean }) => (
     <button
       type="button"

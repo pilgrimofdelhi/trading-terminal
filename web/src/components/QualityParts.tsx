@@ -12,7 +12,7 @@ import './quality.css';
 /** A row's Quality: a bar and the figure; a dash where the stock is not scored. */
 export function QualityCell(props: { row: QualityRow | undefined; base: number | null }) {
   return (
-    <Show when={props.row} fallback={<span class="q-cell q-none" data-tip="No Quality for this stock: too thinly traded to score (under ₹10 cr a day), too new, or on the screen only past its first 200">–</span>}>
+    <Show when={props.row} fallback={<span class="q-cell q-none" data-tip="No Quality score. The stock trades under ₹10 cr a day, is too new, or falls outside this screen's first 200.">–</span>}>
       {(r) => (
         <span class={`q-cell q-${toneOf(r().q, props.base)}`} data-tip={`${tipOf(r().q, props.base)}${r().line ? ` Why: ${r().line}.` : ''}${r().against.length ? ` Against: ${againstLine(r())}.` : ''}`}>
           <i class="q-bar" aria-hidden="true">

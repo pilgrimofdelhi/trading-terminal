@@ -26,11 +26,11 @@ export interface Section {
  * trade journal: the chart-drawn journal it replaced is retired.
  */
 export const SECTIONS: readonly Section[] = [
-  { type: 'tradeplan', label: 'NSE Paper', icon: 'flag', tip: "Trade Plan: NSE paper trading, today's shortlist, the paper positions, the risk limits and the 15:00 review", code: 'KeyP' },
-  { type: 'account', label: 'Account', icon: 'user', tip: 'Account (Dhan): positions with live P&L, holdings, orders, trades and funds', code: 'KeyA' },
-  { type: 'journal', label: 'Journal', icon: 'pencil', tip: 'Trade Journal: every paper and Dhan trade written down by itself, with its stats', code: 'KeyJ' },
-  { type: 'screener', label: 'Screener', icon: 'filter', tip: "Screener: the day's premade stock screens", code: 'KeyS' },
-  { type: 'pulse', label: 'Pulse', icon: 'linechart', tip: "Market Pulse: the market's morning look — indices, breadth, sectors, top picks", code: 'KeyM' },
+  { type: 'tradeplan', label: 'NSE Paper', icon: 'flag', tip: 'Trade Plan: today\'s NSE shortlist, paper positions, risk limits and the 15:00 review', code: 'KeyP' },
+  { type: 'account', label: 'Account', icon: 'user', tip: 'Account (Dhan): your live P&L, holdings, orders, trades and funds', code: 'KeyA' },
+  { type: 'journal', label: 'Journal', icon: 'pencil', tip: 'Trade Journal: an automatic record of every paper and Dhan trade, with your stats', code: 'KeyJ' },
+  { type: 'screener', label: 'Screener', icon: 'filter', tip: 'Screener: ready-made stock screens, updated for the day', code: 'KeyS' },
+  { type: 'pulse', label: 'Pulse', icon: 'linechart', tip: 'Market Pulse: the morning view of indices, breadth, sectors and top picks', code: 'KeyM' },
 ];
 
 /** The rest of the India sections, in the bar's More menu. */

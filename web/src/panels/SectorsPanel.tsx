@@ -27,10 +27,10 @@ const SectorSeason = lazy(() => import('./SectorSeason'));
 
 type Metric = SectorsPanelState['metric'];
 const METRICS: { id: Metric; label: string; tip: string; scale: number }[] = [
-  { id: 'change', label: '1D', tip: 'The day’s average change, each stock weighed alike', scale: 3 },
-  { id: 'ret1m', label: '1M', tip: 'The average return over a month', scale: 12 },
-  { id: 'vs_nifty3m', label: '3M vs NIFTY', tip: 'The average 3-month return less NIFTY 50’s, in points', scale: 20 },
-  { id: 'above50', label: '>50D', tip: 'The share of its stocks above their 50-day average (50% is neutral)', scale: 50 },
+  { id: 'change', label: '1D', tip: 'The group’s average change today, with every stock weighted equally', scale: 3 },
+  { id: 'ret1m', label: '1M', tip: 'The group’s average return over 1 month', scale: 12 },
+  { id: 'vs_nifty3m', label: '3M vs NIFTY', tip: 'The group’s average 3-month return minus NIFTY 50’s, in percentage points', scale: 20 },
+  { id: 'above50', label: '>50D', tip: 'Share of the group’s stocks above their 50-day average. 50% is neutral.', scale: 50 },
 ];
 
 const valueOf = (g: Group, m: Metric): number | null => (m === 'above50' ? (g.above50 === null ? null : g.above50 - 50) : g[m]);
@@ -79,9 +79,9 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
         <Show when={!props.panel.season}>
         <Segmented
           items={[
-            { id: 'sector', label: tl('Sectors'), tip: 'NSE’s 22 sectors' },
-            { id: 'industry', label: tl('Industries'), tip: 'The industries of the Screener and StockEdge lists' },
-            { id: 'theme', label: tl('Themes'), tip: '37 themes across sectors: Defence, Railways, Renewables, PSU, Banks, Capital Markets, EMS, Electrification, Infrastructure, Housing, EV, Hospitals, FMCG, Sugar & Ethanol and more (assets/sectors/themes.csv)' },
+            { id: 'sector', label: tl('Sectors'), tip: 'Show NSE’s 22 sectors' },
+            { id: 'industry', label: tl('Industries'), tip: 'Show the industries used in the Screener and StockEdge lists' },
+            { id: 'theme', label: tl('Themes'), tip: 'Show 37 themes that cut across sectors, such as Defence, Railways, Renewables, PSU, Capital Markets, EMS, EV, Hospitals and FMCG' },
           ]}
           value={props.panel.view}
           onChange={(view) => patchPanel(props.panel.id, { view, chosen: '' })}
@@ -90,10 +90,10 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
         <Show when={!props.panel.rotation && !props.panel.season}>
           <Segmented items={METRICS.map((m) => ({ id: m.id, label: m.label, tip: m.tip }))} value={props.panel.metric} onChange={(metric) => patchPanel(props.panel.id, { metric })} />
         </Show>
-        <button class="tb" classList={{ on: !!props.panel.rotation }} data-tip="Sector rotation: which groups are leading, weakening, lagging or improving against NIFTY, with their last 6 weeks’ path" onClick={() => patchPanel(props.panel.id, { rotation: !props.panel.rotation || undefined, season: undefined })}>
+        <button class="tb" classList={{ on: !!props.panel.rotation }} data-tip="See which groups are leading, weakening, lagging or improving against NIFTY, with their path over the last 6 weeks" onClick={() => patchPanel(props.panel.id, { rotation: !props.panel.rotation || undefined, season: undefined })}>
           {tl('Rotation')}
         </button>
-        <button class="tb" classList={{ on: !!props.panel.season }} data-tip="Seasonality: how each sector, industry, theme or NSE sector index did every year, quarter and month, ranked against the others, NIFTY 50 underneath" onClick={() => patchPanel(props.panel.id, { season: !props.panel.season || undefined, rotation: undefined })}>
+        <button class="tb" classList={{ on: !!props.panel.season }} data-tip="See how each sector, industry, theme or NSE sector index did by year, quarter and month. Groups are ranked against each other, with NIFTY 50 for reference." onClick={() => patchPanel(props.panel.id, { season: !props.panel.season || undefined, rotation: undefined })}>
           {tl('Seasonality')}
         </button>
         <span class="spacer" />
@@ -102,7 +102,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
         </Show>
         <button
           class="iconbtn"
-          data-tip="Ask the server again"
+          data-tip="Refresh these figures"
           aria-label={tl('Refresh')}
           onClick={() => {
             groups.refresh();
@@ -129,7 +129,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
             <div class="sx-grid">
               <KeyedFor each={tiles()} by={(g) => g.name}>
                 {(g) => (
-                  <button class="sx-tile" classList={{ on: chosen()?.name === g().name }} style={{ '--tile': tint(valueOf(g(), props.panel.metric), metric().scale) }} onClick={() => patchPanel(props.panel.id, { chosen: chosen()?.name === g().name ? '' : g().name })} onDblClick={() => open(groupIndexOf(g().kind as 'sector' | 'theme' | 'industry', g().name))} data-tip={`Double-click: chart its index · ${g().name}${g().sector ? ` · ${g().sector}` : ''} · ${g().markets.length} stocks · ${g().advancing} up, ${g().declining} down · 1M ${pct(g().ret1m)} · 3M vs NIFTY ${g().vs_nifty3m === null ? '–' : `${g().vs_nifty3m!.toFixed(1)} pts`} · ${g().above50 === null ? '–' : g().above50!.toFixed(0)}% above the 50-day · median RS ${g().rs ?? '–'}`}>
+                  <button class="sx-tile" classList={{ on: chosen()?.name === g().name }} style={{ '--tile': tint(valueOf(g(), props.panel.metric), metric().scale) }} onClick={() => patchPanel(props.panel.id, { chosen: chosen()?.name === g().name ? '' : g().name })} onDblClick={() => open(groupIndexOf(g().kind as 'sector' | 'theme' | 'industry', g().name))} data-tip={`${g().name}${g().sector ? ` · ${g().sector}` : ''} · ${g().markets.length} stocks · ${g().advancing} up, ${g().declining} down · 1M ${pct(g().ret1m)} · 3M vs NIFTY ${g().vs_nifty3m === null ? '–' : `${g().vs_nifty3m!.toFixed(1)} pts`} · ${g().above50 === null ? '–' : g().above50!.toFixed(0)}% above the 50-day average · median RS ${g().rs ?? '–'} · Double-click to chart its index`}>
                     <span class="sx-name">{g().name}</span>
                     <b class="sx-val">{fmt(g(), props.panel.metric)}</b>
                     <span class="sx-sub">
@@ -148,7 +148,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
                     </span>
                     <SmoothFilterButton hidden={members().length - stocks().length} />
                     <Show when={g().name}>
-                      <button class="tb" data-tip="Chart this group's equal-weight index since 2018 on the linked chart (or double-click its tile); vs NIFTY there shows its strength against the market" onClick={() => open(groupIndexOf(g().kind as 'sector' | 'theme' | 'industry', g().name))}>
+                      <button class="tb" data-tip="Open this group's equal-weight index, from 2018 on, on the linked chart. Turn on vs NIFTY there to see its strength against the market." onClick={() => open(groupIndexOf(g().kind as 'sector' | 'theme' | 'industry', g().name))}>
                         <Icon name="path" size={12} />
                         <span>{tl('Chart its index')}</span>
                       </button>
@@ -160,7 +160,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
                     <span>1M</span>
                     <span>3M</span>
                     <span>RS</span>
-                    <span data-tip="Smoothness, 0 to 100: how cleanly it got here on the daily chart, bottom to top. 100 is a clean grind, 0 whips up and down; ↓ after a stock that fell">{tl('Smooth')}</span>
+                    <span data-tip="Smoothness from 0 to 100, based on the daily chart. 100 is a clean, steady trend and 0 whips up and down. ↓ means the stock fell.">{tl('Smooth')}</span>
                     <span>{tl('Trend')}</span>
                   </div>
                   <KeyedFor each={stocks()} by={(h) => h.market}>

@@ -63,8 +63,8 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
   const failed = feed.failed;
   /** Today so far, in the live answer: its counts still grow. */
   const isToday = (day: number) => feed.live()?.day === day * DAY_MS && istDay(market.clock()) === day;
-  const soFar = () => (feed.live() ? '. Today so far is counted in' : '');
-  const todayTip = () => (feed.live()?.open ? 'Today so far: its counts are still building' : 'Today, from Dhan’s last prices: the official close replaces it');
+  const soFar = () => (feed.live() ? '. Today’s partial count is included.' : '');
+  const todayTip = () => (feed.live()?.open ? 'Today’s counts are partial and still building' : 'Today’s counts use Dhan’s last prices until the official close replaces them');
   const [span, setSpan] = createSignal<'30' | '60' | '250'>('60');
   /** The charts dragged back, in days; the table keeps to the newest. */
   const [back, setBack] = createSignal(0);
@@ -87,17 +87,17 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
       <div class="toolbar">
         <Segmented
           items={[
-            { id: 'nse', label: 'NSE', tip: 'NSE stocks' },
-            { id: 'bse', label: 'BSE', tip: 'BSE stocks' },
+            { id: 'nse', label: 'NSE', tip: 'Show NSE stocks' },
+            { id: 'bse', label: 'BSE', tip: 'Show BSE stocks' },
           ]}
           value={props.panel.exchange}
           onChange={(exchange) => patchPanel(props.panel.id, { exchange })}
         />
         <Segmented
           items={[
-            { id: '30', label: '30D', tip: 'The last 30 trading days' },
-            { id: '60', label: '60D', tip: 'The last 60 trading days' },
-            { id: '250', label: '1Y', tip: 'The last year of trading days' },
+            { id: '30', label: '30D', tip: 'Show the last 30 trading days' },
+            { id: '60', label: '60D', tip: 'Show the last 60 trading days' },
+            { id: '250', label: '1Y', tip: 'Show the last year of trading days' },
           ]}
           value={span()}
           onChange={setSpan}
@@ -105,12 +105,12 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
         <RegimePill />
         <span class="spacer" />
         <MarketNote feed={feed} exchange={props.panel.exchange} />
-        <span class="br-note" data-tip="Only stocks closing at ₹20 or more with ₹50 lakh traded a day count">
+        <span class="br-note" data-tip="Count only stocks closing at ₹20 or more, with at least ₹50 lakh traded that day">
           {tl('Liquid stocks')}
         </span>
         <button
           class="iconbtn"
-          data-tip="Ask the server again"
+          data-tip="Refresh these figures"
           aria-label={tl('Refresh')}
           onClick={() => {
             feed.refresh();
@@ -127,20 +127,20 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
               <thead>
                 <tr>
                   <th>{tl('Date')}</th>
-                  <th data-tip="Liquid stocks traded that day">{tl('Stocks')}</th>
-                  <th data-tip="Up 4% or more on the day">↑4%</th>
-                  <th data-tip="Down 4% or more on the day">↓4%</th>
-                  <th data-tip={`Up 4% days over down 4% days, the last 5 days${soFar()}`}>5D</th>
-                  <th data-tip={`Up 4% days over down 4% days, the last 10 days${soFar()}`}>10D</th>
-                  <th data-tip="Up 25% or more in a quarter (65 trading days)">↑25%Q</th>
-                  <th data-tip="Down 25% or more in a quarter (65 trading days)">↓25%Q</th>
-                  <th data-tip="Up 13% or more in 34 trading days">↑13%</th>
-                  <th data-tip="Down 13% or more in 34 trading days">↓13%</th>
-                  <th data-tip="Share above their 50-day average">&gt;50D</th>
-                  <th data-tip="Share above their 200-day average">&gt;200D</th>
-                  <th data-tip="New 52-week highs">{tl('NH')}</th>
-                  <th data-tip="New 52-week lows">{tl('NL')}</th>
-                  <th data-tip="Advancing / declining">A/D</th>
+                  <th data-tip="Number of liquid stocks traded that day">{tl('Stocks')}</th>
+                  <th data-tip="Stocks up 4% or more on the day">↑4%</th>
+                  <th data-tip="Stocks down 4% or more on the day">↓4%</th>
+                  <th data-tip={`5-day ratio of stocks up 4% or more to stocks down 4% or more${soFar()}`}>5D</th>
+                  <th data-tip={`10-day ratio of stocks up 4% or more to stocks down 4% or more${soFar()}`}>10D</th>
+                  <th data-tip="Stocks up 25% or more over a quarter (65 trading days)">↑25%Q</th>
+                  <th data-tip="Stocks down 25% or more over a quarter (65 trading days)">↓25%Q</th>
+                  <th data-tip="Stocks up 13% or more over 34 trading days">↑13%</th>
+                  <th data-tip="Stocks down 13% or more over 34 trading days">↓13%</th>
+                  <th data-tip="Share of stocks above their 50-day average">&gt;50D</th>
+                  <th data-tip="Share of stocks above their 200-day average">&gt;200D</th>
+                  <th data-tip="Stocks at a new 52-week high">{tl('NH')}</th>
+                  <th data-tip="Stocks at a new 52-week low">{tl('NL')}</th>
+                  <th data-tip="Stocks up and stocks down on the day">A/D</th>
                 </tr>
               </thead>
               <tbody>

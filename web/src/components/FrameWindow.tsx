@@ -253,7 +253,7 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
           <div class="fr-own">
             <ColorField alpha={false} title={tl('Background colour')} value={choice().plain} onChange={(v) => setChoice({ on: true, bg: 'plain', plain: v.slice(0, 7) })} />
             <input ref={file} type="file" accept="image/*" hidden aria-label={tl('Background image')} onChange={(e) => void take(e.currentTarget.files?.[0])} />
-            <button class="btn" data-tip="Kept in this browser only, never sent anywhere. Up to 20 MB" onClick={() => file.click()}>
+            <button class="btn" data-tip="Saved only in this browser and never sent anywhere. Up to 20 MB." onClick={() => file.click()}>
               {image() ? tl('Another image…') : tl('My image…')}
             </button>
             <Show when={image()}>
@@ -281,14 +281,14 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
               </For>
             </div>
             <h3 class="set-sub">{tl('Padding')}</h3>
-            <Slide k="padY" label="Top and bottom" tip="How much background shows over and under the picture. In a fixed shape the sides may grow with it, to keep the shape" max={PAD_MAX} />
-            <Slide k="pad" label="Left and right" tip="How much background shows at the picture's sides. In a fixed shape the top and bottom may grow with it, to keep the shape" max={PAD_MAX} />
+            <Slide k="padY" label="Top and bottom" tip="Set the space above and below the picture. With a fixed shape, the sides may grow too." max={PAD_MAX} />
+            <Slide k="pad" label="Left and right" tip="Set the space at the left and right of the picture. With a fixed shape, the top and bottom may grow too." max={PAD_MAX} />
             <h3 class="set-sub">{tl('Card')}</h3>
-            <Slide k="radius" label="Corners" tip="How round the picture's corners are" max={100} />
-            <Slide k="shadow" label="Shadow" tip="How far the picture stands off its background" max={100} />
-            <Flip k="bar" label="Window bar" tip="A bar with three round buttons over the picture, as a window on a Mac has" />
+            <Slide k="radius" label="Corners" tip="Round the corners of the picture" max={100} />
+            <Slide k="shadow" label="Shadow" tip="Set how strongly the picture stands out from its background" max={100} />
+            <Flip k="bar" label="Window bar" tip="Add a Mac-style window bar with 3 round buttons above the picture" />
             <h3 class="set-sub">{tl('Words')}</h3>
-            <Flip k="title" label="Title" tip="Over the picture: the symbol, timeframe and exchange of a chart, or your own words" />
+            <Flip k="title" label="Title" tip="Add a title above the picture: the chart's symbol, timeframe and exchange, or your own text" />
             <Show when={choice().title}>
               <input
                 class="box fr-words"
@@ -300,7 +300,7 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
               />
               <p class="fr-note dim">{chart() ? tlf('Left empty: the symbol. Your words stay with {0}; another stock’s picture has its own symbol.', props.of.symbol) : titleOf(choice(), props.of) ? tl('Kept for the next picture of the workspace.') : tl('Write something, or there is no title.')}</p>
             </Show>
-            <Flip k="name" label="Your name" tip="Under the picture: your name or handle, the same one the Screener's pictures have" />
+            <Flip k="name" label="Your name" tip="Add your name or handle below the picture. The Screener's pictures use the same one." />
             <Show when={choice().name}>
               <input class="box fr-words" maxLength={40} aria-label={tl('Your name')} placeholder="@yourname" value={handle()} onChange={(e) => setHandle(e.currentTarget.value)} />
             </Show>
@@ -312,7 +312,7 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
           <Show when={size()}>{(s) => <>{tlf('{0} × {1} pixels', s().w, s().h)}{s().less ? `. ${tl('Made smaller: the whole would be past what a browser can draw.')}` : ''}</>}</Show>
           <span>{choice().on ? tl('Your camera buttons use this frame from now on.') : tl('Your camera buttons take the picture alone.')}</span>
         </span>
-        <button class="btn" data-tip="The frame as it came: your words, name and image stay" disabled={!choice().on} onClick={resetChoice}>
+        <button class="btn" data-tip="Reset the frame to its defaults. Your text, name and image stay." disabled={!choice().on} onClick={resetChoice}>
           {tl('Reset')}
         </button>
         <button class="btn" disabled={!picture()} aria-busy={busy()} onClick={() => void download()}>

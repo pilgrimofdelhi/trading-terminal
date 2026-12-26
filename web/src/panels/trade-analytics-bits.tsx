@@ -25,9 +25,9 @@ export function Card(props: { label: string; value: string; sub?: string; tone?:
 /** A stock's name, a button to its chart where there is one here. */
 export function Stock(props: { symbol: string; market: string | null; open(market: string): void }) {
   return (
-    <Show when={props.market} fallback={<span data-tip="This stock has no chart here">{props.symbol}</span>}>
+    <Show when={props.market} fallback={<span data-tip="No chart is available for this stock">{props.symbol}</span>}>
       {(m) => (
-        <button class="jr-sym" data-tip="Show on the chart, with your buys and sales marked" onClick={(e) => (e.stopPropagation(), props.open(m()))}>
+        <button class="jr-sym" data-tip="Open the chart with your buys and sells marked" onClick={(e) => (e.stopPropagation(), props.open(m()))}>
           {props.symbol}
         </button>
       )}

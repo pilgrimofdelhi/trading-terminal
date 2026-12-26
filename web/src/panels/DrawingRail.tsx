@@ -69,8 +69,8 @@ export const TOOLS: { kind: string; icon: IconName; title: string }[] = [
   { kind: 'timecycles', icon: 'timecycles', title: 'Time cycles — click where a cycle starts, then where it ends; arcs across the chart, as tall as the second point stands' },
   { kind: 'sine', icon: 'sine', title: 'Sine line — click a crest, then the next trough; the wave runs across the chart' },
   { kind: 'text', icon: 'text', title: 'Note — click where it goes, then type it' },
-  { kind: 'ruler', icon: 'measure', title: 'Measure — drag, or click from and then to; the move, percent, bars and time between, shown until the next click and never saved. Shift + drag measures too, with no tool armed' },
-  { kind: 'measure', icon: 'dprange', title: 'Date and price range — click from and to; a saved box reporting the move, percent and bars' },
+  { kind: 'ruler', icon: 'measure', title: 'Measure — drag, or click twice, to see the move, percent, bars and time between two points. It clears on your next click and is never saved. Shift + drag also works without picking this tool.' },
+  { kind: 'measure', icon: 'dprange', title: 'Date and price range — click twice to save a box showing the move, percent and bars' },
   { kind: 'forecast', icon: 'forecast', title: 'Forecast — click where it starts, then the target; shows the move, percent and bars' },
   { kind: 'barspattern', icon: 'barspattern', title: 'Bars pattern — click the first bar, the last, then where to lay the copy' },
   { kind: 'pricerange', icon: 'pricerange', title: 'Price range — click from and to; reports the move and percent' },
@@ -79,8 +79,8 @@ export const TOOLS: { kind: string; icon: IconName; title: string }[] = [
   { kind: 'short', icon: 'short', title: 'Short position — click the entry; drag its handles to set stop, target and width' },
   { kind: 'brush', icon: 'brush', title: 'Brush — drag to draw freehand' },
   { kind: 'highlighter', icon: 'highlighter', title: 'Highlighter — drag to mark over the candles, wide and see-through' },
-  { kind: 'arrow', icon: 'arrowline', title: 'Arrow — a trendline with an arrow at its end: click where it starts, then where it points' },
-  { kind: 'marker', icon: 'marker', title: 'Arrow marker — click where it starts, then where it points; the longer, the wider. Double-click it to write on it' },
+  { kind: 'arrow', icon: 'arrowline', title: 'Arrow — click where the arrow starts, then where it points' },
+  { kind: 'marker', icon: 'marker', title: 'Arrow marker — click where it starts, then where it points. A longer arrow is also wider. Double-click it to add text.' },
   { kind: 'markup', icon: 'markup', title: 'Arrow mark up — click under a bar' },
   { kind: 'markdown', icon: 'markdown', title: 'Arrow mark down — click over a bar' },
   { kind: 'callout', icon: 'callout', title: 'Callout — click what it is about, then where the note goes, then type it' },
@@ -131,9 +131,9 @@ export const showFavsOnChart = (on: boolean) => {
 };
 
 export const MAGNET_TIP: Record<MagnetMode, string> = {
-  off: 'Magnet off (Alt+Shift+G) — click for a weak magnet, or hold Ctrl while drawing for one',
-  weak: 'Weak magnet (Alt+Shift+G) — anchors near a bar take its open, high, low or close; elsewhere a whole tick. Click for strong',
-  strong: 'Strong magnet (Alt+Shift+G) — anchors always take the nearest open, high, low or close. Click to turn it off',
+  off: 'Magnet is off (Alt+Shift+G). Click for a weak magnet, or hold Ctrl while drawing to use it briefly.',
+  weak: 'Weak magnet (Alt+Shift+G). Points near a bar snap to its open, high, low or close, and others snap to a whole tick. Click for a strong magnet.',
+  strong: 'Strong magnet (Alt+Shift+G). Points always snap to the nearest open, high, low or close. Click to turn it off.',
 };
 
 /** `target`: the chart the undo, delete and clear act on — its own, or the one in use. */
@@ -387,7 +387,7 @@ export function FavBar() {
           </button>
         )}
       </For>
-      <button class="fx" aria-label={tl('Hide the favourites bar')} data-tip="Hide the favourites bar — the star in the toolbar shows it again" onClick={() => showFavsOnChart(false)}>
+      <button class="fx" aria-label={tl('Hide the favourites bar')} data-tip="Hide the favourites bar. Use the star in the toolbar to show it again." onClick={() => showFavsOnChart(false)}>
         <Icon name="close" size={11} />
       </button>
     </div>

@@ -82,12 +82,12 @@ function Own(props: { x: Exits; active: string; open(market: string): void; mark
     const of = (o: Outcome) => (real ? o.rs : o.pct);
     const text = (v: number) => (real ? money(v) : signedPct(v));
     return [
-      { key: 'symbol', label: 'Stock', tip: 'Click a stock for its chart', text: true, value: (p) => p.symbol, cell: (p) => <Stock symbol={p.symbol} market={props.marketOf(p)} open={props.open} /> },
-      { key: 'entry', label: 'Bought', tip: 'The first buy of the position', value: (p) => p.entry, cell: (p) => dayText(p.entry) },
-      { key: 'his', label: 'Yours', tip: 'What you did; what you still hold at its latest close', value: (p) => of(p.his), cell: (p) => text(of(p.his)), tone: (p) => tone(of(p.his)) },
-      { key: 'its', label: 'Under the rule', tip: 'What the rule picked would have made', value: (p) => of(p.its), cell: (p) => text(of(p.its)), tone: (p) => tone(of(p.its)) },
-      { key: 'gap', label: 'Difference', tip: 'The rule less yours', value: (p) => of(p.its) - of(p.his), cell: (p) => (real ? money(of(p.its) - of(p.his)) : points(of(p.its) - of(p.his))), tone: (p) => tone(of(p.its) - of(p.his)) },
-      { key: 'left', label: 'You left', tip: 'The day of your last sale; empty while you hold it', hide: 'md', value: (p) => p.his.sold, cell: (p) => (p.his.sold ? dayText(p.his.sold) : <span class="dim">{tl('held')}</span>) },
+      { key: 'symbol', label: 'Stock', tip: 'Click a stock to open its chart', text: true, value: (p) => p.symbol, cell: (p) => <Stock symbol={p.symbol} market={props.marketOf(p)} open={props.open} /> },
+      { key: 'entry', label: 'Bought', tip: 'The date of your first buy', value: (p) => p.entry, cell: (p) => dayText(p.entry) },
+      { key: 'his', label: 'Yours', tip: 'Your actual result. Shares you still hold are valued at the latest close.', value: (p) => of(p.his), cell: (p) => text(of(p.his)), tone: (p) => tone(of(p.his)) },
+      { key: 'its', label: 'Under the rule', tip: 'What the selected rule would have made', value: (p) => of(p.its), cell: (p) => text(of(p.its)), tone: (p) => tone(of(p.its)) },
+      { key: 'gap', label: 'Difference', tip: 'The rule’s result minus yours', value: (p) => of(p.its) - of(p.his), cell: (p) => (real ? money(of(p.its) - of(p.his)) : points(of(p.its) - of(p.his))), tone: (p) => tone(of(p.its) - of(p.his)) },
+      { key: 'left', label: 'You left', tip: 'The date of your last sale. Empty if you still hold the stock.', hide: 'md', value: (p) => p.his.sold, cell: (p) => (p.his.sold ? dayText(p.his.sold) : <span class="dim">{tl('held')}</span>) },
       { key: 'sold', label: 'Rule sold', tip: 'The day the rule would have sold at the open, and why', hide: true, value: (p) => p.its.sold, cell: (p) => (p.its.sold ? `${dayText(p.its.sold)}${p.its.why ? ` · ${tl(WHY[p.its.why])}` : ''}` : <span class="dim">{p.its.asked ? tl('at the next open') : tl('held')}</span>) },
     ];
   });
@@ -116,8 +116,8 @@ function Own(props: { x: Exits; active: string; open(market: string): void; mark
       <div class="ta-span">
         <Segmented
           items={[
-            { id: 'equal' as const, label: tl('Your picks, equal money'), tip: 'One buy on your first day, no adding: every position counts alike' },
-            { id: 'real' as const, label: tl('Your real money'), tip: 'Your own lots, in rupees. Lots you bought after a rule’s exit are left out' },
+            { id: 'equal' as const, label: tl('Your picks, equal money'), tip: 'Test each position as one buy on your first day, with no adding. Every position counts equally.' },
+            { id: 'real' as const, label: tl('Your real money'), tip: 'Test the lots you actually bought, in rupees. Lots bought after a rule’s exit are left out.' },
           ]}
           value={reading()}
           onChange={(v) => (setReading(v), writePref(READING, v))}
@@ -130,17 +130,17 @@ function Own(props: { x: Exits; active: string; open(market: string): void; mark
             <table class="jr-table ta-table ta-exits">
               <thead>
                 <tr>
-                  <Head tip="The exits, always in this order: never by how they did">{tl('Exit')}</Head>
-                  <Head tip="The average result, every position counting alike">{tl('Average')}</Head>
-                  <Head tip="The middle one: as many did better as worse" hide>{tl('Middle')}</Head>
-                  <Head tip="How many of every 100 positions made money">{tl('Won')}</Head>
-                  <Head tip="The average of those that made money, and of those that did not" hide>{tl('Gain / loss')}</Head>
-                  <Head tip="The worst single position" hide="md">{tl('Worst')}</Head>
-                  <Head tip="Calendar days held, on average. A shorter hold leaves the money free for something else: that is not counted here" hide>{tl('Days')}</Head>
-                  <Head tip="The average less NIFTY 50’s over the same days, in percentage points" hide="md">{tl('Ahead of NIFTY')}</Head>
-                  <Head tip="Of the positions its stop sold, how many later closed 25% or more above your first buy price: winners the stop shook you out of" hide>{tl('Shaken out')}</Head>
-                  <Head tip="The average difference from what you did, position by position, in percentage points">{tl('Against yours')}</Head>
-                  <Head tip="Whether that difference is more than chance would give, all the exits tried counted, the same way in both halves of your buys and not the work of three positions">{tl('Verdict')}</Head>
+                  <Head tip="The exits stay in this order and are not ranked by result">{tl('Exit')}</Head>
+                  <Head tip="The average result, with every position counted equally">{tl('Average')}</Head>
+                  <Head tip="The median result. Half the positions did better and half did worse." hide>{tl('Middle')}</Head>
+                  <Head tip="Share of positions that made money">{tl('Won')}</Head>
+                  <Head tip="The average winning position and the average losing one" hide>{tl('Gain / loss')}</Head>
+                  <Head tip="The worst result from a single position" hide="md">{tl('Worst')}</Head>
+                  <Head tip="Average calendar days held. A shorter hold frees up money for other trades, but that benefit is not counted here." hide>{tl('Days')}</Head>
+                  <Head tip="The average result minus NIFTY 50’s over the same days, in percentage points" hide="md">{tl('Ahead of NIFTY')}</Head>
+                  <Head tip="Of the positions this rule’s stop sold, how many later closed 25% or more above your first buy price" hide>{tl('Shaken out')}</Head>
+                  <Head tip="The average difference from your own results, in percentage points per position">{tl('Against yours')}</Head>
+                  <Head tip="Says whether the difference looks real rather than luck. It must hold after allowing for every exit tested, in both halves of your buys, and without relying on 3 positions.">{tl('Verdict')}</Head>
                 </tr>
               </thead>
               <tbody>
@@ -156,7 +156,7 @@ function Own(props: { x: Exits; active: string; open(market: string): void; mark
                       <td class="jr-hide-sm">{Math.round(q.days)}</td>
                       <td class="ta-hide-md">{points(q.ahead)}</td>
                       <td class="jr-hide-sm">{q.shaken === null ? '–' : tlf('{0} of {1}', q.shaken, q.byStop)}</td>
-                      <td data-tip={q.ci90 ? tlf('In keeping with anything from {0} to {1} points (90 times in 100)', points(q.ci90[0]), points(q.ci90[1])) : undefined}>{points(q.gap)}</td>
+                      <td data-tip={q.ci90 ? tlf('90% confidence range: {0} to {1} points', points(q.ci90[0]), points(q.ci90[1])) : undefined}>{points(q.gap)}</td>
                       <td class={INK[q.verdict] ?? ''}>{q.verdict ? tl(VERDICT[q.verdict]) : '–'}</td>
                     </tr>
                   )}
@@ -170,14 +170,14 @@ function Own(props: { x: Exits; active: string; open(market: string): void; mark
           <table class="jr-table ta-table ta-exits">
             <thead>
               <tr>
-                <Head tip="The exits, always in this order: never by how they did">{tl('Exit')}</Head>
-                <Head tip="All made or lost, in rupees, on the lots bought before the exit">{tl('Result')}</Head>
+                <Head tip="The exits stay in this order and are not ranked by result">{tl('Exit')}</Head>
+                <Head tip="Total profit or loss in rupees, on lots bought before the rule’s exit">{tl('Result')}</Head>
                 <Head tip="What those lots cost" hide>{tl('Money in')}</Head>
-                <Head tip="The result in percent of the money in">{tl('Of money in')}</Head>
-                <Head tip="What you paid for lots bought on or after the day the rule had sold: they are in no figure of it, good or bad" hide="md">{tl('Later buys left out')}</Head>
-                <Head tip="Of your five best winners in rupees, how many the rule sold before you did">{tl('Best 5 sold early')}</Head>
-                <Head tip="What the rule made of those five, in percent of what you made">{tl('Kept of them')}</Head>
-                <Head tip={`Your positions that ended down by half or more (${r().disasters}): how many did not under the rule`} hide>{tl('−50% avoided')}</Head>
+                <Head tip="Profit or loss as a percent of the money invested">{tl('Of money in')}</Head>
+                <Head tip="The cost of lots you bought on or after the day the rule sold. They are left out of all its results." hide="md">{tl('Later buys left out')}</Head>
+                <Head tip="Of your 5 biggest winners in rupees, how many the rule sold before you did">{tl('Best 5 sold early')}</Head>
+                <Head tip="What the rule made on those 5 winners, as a percent of what you made">{tl('Kept of them')}</Head>
+                <Head tip={`Of your ${r().disasters} positions that ended down 50% or more, how many would have avoided that under the rule`} hide>{tl('−50% avoided')}</Head>
               </tr>
             </thead>
             <tbody>
@@ -205,11 +205,11 @@ function Own(props: { x: Exits; active: string; open(market: string): void; mark
         <table class="jr-table ta-table ta-steady">
           <thead>
             <tr>
-              <Head tip="As above">{tl('Exit')}</Head>
-              <Head tip="Without the rule’s own three largest losses">{tl('Without 3 worst')}</Head>
-              <Head tip="Without the rule’s own three largest gains">{tl('Without 3 best')}</Head>
-              <Head tip="The positions you bought first; in brackets the difference from yours">{tl('First half')}</Head>
-              <Head tip="Those you bought later; in brackets the difference from yours">{tl('Second half')}</Head>
+              <Head tip="The same exits as in the table above">{tl('Exit')}</Head>
+              <Head tip="The rule’s result without its 3 largest losses">{tl('Without 3 worst')}</Head>
+              <Head tip="The rule’s result without its 3 largest gains">{tl('Without 3 best')}</Head>
+              <Head tip="Result on the earlier half of your positions, with the difference from yours in brackets">{tl('First half')}</Head>
+              <Head tip="Result on the later half of your positions, with the difference from yours in brackets">{tl('Second half')}</Head>
             </tr>
           </thead>
           <tbody>
@@ -319,20 +319,20 @@ function Weekly(props: { s: RsiStudy; own: Exits | null; active: string; open(ma
       </section>
       <div class="ta-span">
         <span>{tl('What followed over')}</span>
-        <Segmented items={SPANS.map((w, i) => ({ id: String(i), label: tlf('{0} weeks', w), tip: `From the open after that week’s close, ${w * 5} trading days` }))} value={String(span())} onChange={(v) => setSpan(Number(v))} />
+        <Segmented items={SPANS.map((w, i) => ({ id: String(i), label: tlf('{0} weeks', w), tip: `The ${w * 5} trading days starting at the next open after that week’s close` }))} value={String(span())} onChange={(v) => setSpan(Number(v))} />
       </div>
       <div class="jr-scroll">
         <table class="jr-table ta-table ta-weekly">
           <thead>
             <tr>
-              <Head tip="Each week’s close is known on its last day; what followed is from the next day’s open">{tl('After')}</Head>
-              <Head tip="How many times, of those old enough for the span">{tl('Times')}</Head>
-              <Head tip="The average move">{tl('Average')}</Head>
-              <Head tip="The middle one; none for the strong stocks, whose weeks are averages already" hide>{tl('Middle')}</Head>
-              <Head tip="Less NIFTY 50 over the same days, percentage points">{tl('Over NIFTY')}</Head>
-              <Head tip="How many of every 100 were up" hide>{tl('Up')}</Head>
-              <Head tip="The highest close inside the span, on average, in hindsight" hide="md">{tl('Highest')}</Head>
-              <Head tip="The lowest close inside the span, on average, in hindsight" hide="md">{tl('Lowest')}</Head>
+              <Head tip="Time since the signal week closed, measured from the next day’s open">{tl('After')}</Head>
+              <Head tip="How many cases are old enough to measure over this span">{tl('Times')}</Head>
+              <Head tip="The average price move">{tl('Average')}</Head>
+              <Head tip="The median move. Not shown for strong stocks, whose weekly figures are already averages." hide>{tl('Middle')}</Head>
+              <Head tip="The average move minus NIFTY 50’s over the same days, in percentage points">{tl('Over NIFTY')}</Head>
+              <Head tip="Share of cases that ended higher" hide>{tl('Up')}</Head>
+              <Head tip="The average highest close within the span, known only in hindsight" hide="md">{tl('Highest')}</Head>
+              <Head tip="The average lowest close within the span, known only in hindsight" hide="md">{tl('Lowest')}</Head>
             </tr>
           </thead>
           <tbody>
@@ -345,12 +345,12 @@ function Weekly(props: { s: RsiStudy; own: Exits | null; active: string; open(ma
         <table class="jr-table ta-table ta-stall">
           <thead>
             <tr>
-              <Head tip="Below nothing: it did worse than what it is set against">{tl('Set against')}</Head>
-              <Head tip="Times compared">{tl('Times')}</Head>
-              <Head tip="The average difference over NIFTY, percentage points">{tl('Difference')}</Head>
-              <Head tip="What the difference is in keeping with, 90 times in 100, weeks near each other drawn together" hide>{tl('Range')}</Head>
-              <Head tip={`The latest 30% of the time alone${props.s.split ? `, from ${dayText(props.s.split)}` : ''}: it has to agree`}>{tl('Latest part')}</Head>
-              <Head tip="Clearly worse only if chance would rarely give it, all the tests made here counted, and the latest part agrees">{tl('Verdict')}</Head>
+              <Head tip="What the second time is compared with. A negative difference means it did worse.">{tl('Set against')}</Head>
+              <Head tip="How many cases were compared">{tl('Times')}</Head>
+              <Head tip="The average difference in performance over NIFTY, in percentage points">{tl('Difference')}</Head>
+              <Head tip="90% confidence range for the difference. Weeks close together are treated as a group." hide>{tl('Range')}</Head>
+              <Head tip={`The most recent 30% of the period on its own${props.s.split ? `, from ${dayText(props.s.split)}` : ''}. It must agree with the full result.`}>{tl('Latest part')}</Head>
+              <Head tip="“Clearly worse” needs a result that luck would rarely produce, allowing for every test here, and agreement from the latest part">{tl('Verdict')}</Head>
             </tr>
           </thead>
           <tbody>
@@ -371,10 +371,10 @@ function Weekly(props: { s: RsiStudy; own: Exits | null; active: string; open(ma
             <thead>
               <tr>
                 <Head tip="The year of the second time">{tl('Year')}</Head>
-                <Head tip="Of those old enough for the span">{tl('Times')}</Head>
-                <Head tip="Their average over NIFTY, percentage points">{tl('Second time')}</Head>
-                <Head tip="Strong stocks of the same weeks, over NIFTY">{tl('Strong stocks')}</Head>
-                <Head tip="First times of that year, over NIFTY">{tl('First times')}</Head>
+                <Head tip="How many cases are old enough to measure over this span">{tl('Times')}</Head>
+                <Head tip="Average result minus NIFTY 50’s, in percentage points">{tl('Second time')}</Head>
+                <Head tip="Average for strong stocks in the same weeks, minus NIFTY 50">{tl('Strong stocks')}</Head>
+                <Head tip="Average for first times in that year, minus NIFTY 50">{tl('First times')}</Head>
               </tr>
             </thead>
             <tbody>
@@ -402,11 +402,11 @@ function Weekly(props: { s: RsiStudy; own: Exits | null; active: string; open(ma
           <table class="jr-table ta-table ta-episodes">
             <thead>
               <tr>
-                <Head tip="Click a stock for its weekly chart">{tl('Stock')}</Head>
-                <Head tip="The week of the first time and its RSI">{tl('First time')}</Head>
-                <Head tip="The week of the second time and its RSI">{tl('Second time')}</Head>
-                <Head tip="What the price did from the first to the second">{tl('Between')}</Head>
-                <Head tip="From the open after the second, over the span picked above; empty while it is not over">{tl('After it')}</Head>
+                <Head tip="Click a stock to open its weekly chart">{tl('Stock')}</Head>
+                <Head tip="The week of the first time, with its RSI">{tl('First time')}</Head>
+                <Head tip="The week of the second time, with its RSI">{tl('Second time')}</Head>
+                <Head tip="How much price moved between the first time and the second">{tl('Between')}</Head>
+                <Head tip="The move from the next open after the second time, over the span selected above. Empty until that span is over.">{tl('After it')}</Head>
               </tr>
             </thead>
             <tbody>
@@ -414,7 +414,7 @@ function Weekly(props: { s: RsiStudy; own: Exits | null; active: string; open(ma
                 {(e) => (
                   <tr class="pick" onClick={() => look(e.symbol)}>
                     <th scope="row">
-                      <button class="jr-sym" data-tip="Show on the chart, a week a bar" onClick={(ev) => (ev.stopPropagation(), look(e.symbol))}>
+                      <button class="jr-sym" data-tip="Show this stock on a weekly chart" onClick={(ev) => (ev.stopPropagation(), look(e.symbol))}>
                         {e.symbol.replace(/_NS$/, '')}
                       </button>
                     </th>

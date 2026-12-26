@@ -274,7 +274,7 @@ export function DrawingSettings(props: {
             <WordsField text={label() ?? ''} runs={runsOf(style(), label() ?? '')} ink={wordsLook(kind, style()).ink} back={wordsLook(kind, style()).back} rows={4} onEdit={setWords} onInk={(c) => setStyle({ ...withRuns(style(), undefined), textColor: c })} />
             <SettingRow label="Width">
               <Show when={flag('wrap')} fallback={<span class="dnote">{tl('Click it on the chart, then drag a side')}</span>}>
-                <button class="dbtn" data-tip="As long as it is written, broken only where you started a new line. On the chart, drag a side to set its width" onClick={() => set('wrap', false)}>
+                <button class="dbtn" data-tip="Make the text as wide as its longest line, breaking only where you started a new one. Drag a side on the chart to set a width instead." onClick={() => set('wrap', false)}>
                   {tl('Back to one line')}
                 </button>
               </Show>
@@ -890,7 +890,7 @@ function ExtendChecks(props: { flag(key: string, fallback?: boolean): boolean; s
 /** The font of the words, each named in itself. */
 function FontSelect(props: { value: string; onChange(v: string): void }) {
   return (
-    <select class="dinput dfont" aria-label={tl('Font')} data-tip="The font of the text; Stonky: the chart's own" style={{ 'font-family': wordFont(props.value).stack || undefined }} value={wordFont(props.value).id} onChange={(e) => props.onChange(e.currentTarget.value)}>
+    <select class="dinput dfont" aria-label={tl('Font')} data-tip="Choose the font for this text. Stonky is the chart's own font." style={{ 'font-family': wordFont(props.value).stack || undefined }} value={wordFont(props.value).id} onChange={(e) => props.onChange(e.currentTarget.value)}>
       <For each={WORD_FONTS}>{(f) => <option value={f.id} style={{ 'font-family': f.stack || 'var(--font)' }}>{f.label}</option>}</For>
     </select>
   );

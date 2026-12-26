@@ -61,9 +61,9 @@ const LINE_SOURCES = [
   { value: '6', label: '(O + H + L + C) / 4' },
 ];
 const DENSITIES = [
-  { value: '36', label: 'Dense', tip: 'A price label every 25 to 50 pixels' },
-  { value: '50', label: 'Normal', tip: 'A price label every 35 to 70 pixels, as TradingView spaces them' },
-  { value: '72', label: 'Roomy', tip: 'A price label every 50 to 100 pixels' },
+  { value: '36', label: 'Dense', tip: 'One price label every 25 to 50 pixels' },
+  { value: '50', label: 'Normal', tip: 'One price label every 35 to 70 pixels, the same spacing as TradingView' },
+  { value: '72', label: 'Roomy', tip: 'One price label every 50 to 100 pixels' },
 ];
 const CROSS_STYLES = [
   { value: '0', label: 'Solid' },
@@ -227,8 +227,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
   const bars = () => props.panel.bars === true && !line() && !volCandles();
   const STYLES = [
     { value: 'candles', label: 'Candles' },
-    { value: 'volcandles', label: 'Volume candles', tip: 'Each body as wide as its bar’s volume: wide on heavy days, thin on quiet ones. Plain candles where a market has no volume' },
-    { value: 'bars', label: 'Bars', tip: 'A stem from the low to the high, a tick left at the open and right at the close: lighter than candles where a chart is crowded' },
+    { value: 'volcandles', label: 'Volume candles', tip: 'Wider bodies on high-volume bars, thinner ones on quiet bars. Markets without volume data show plain candles.' },
+    { value: 'bars', label: 'Bars', tip: 'A line from low to high, with ticks for the open (left) and close (right). Easier to read when the chart is crowded.' },
     { value: 'line', label: 'Line' },
   ];
 
@@ -244,39 +244,39 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
             <Row label="Line">
               <Colour k="line" label="Line colour" />
             </Row>
-            <Row label="Price source" tip="What the line goes through">
+            <Row label="Price source" tip="Choose the price the line follows">
               <select class="box" aria-label={tl('Price source')} onChange={(e) => set('lineSource', e.currentTarget.value)}>
                 <For each={LINE_SOURCES}>{(s) => <option value={s.value} selected={get('lineSource') === s.value}>{tl(s.label)}</option>}</For>
               </select>
             </Row>
-            <Row label="Area" tip="The line's colour, faint, down to the foot of the pane">
+            <Row label="Area" tip="Shade the area below the line in a faint version of its colour">
               <Check k="lineArea" label="Fill under the line" />
             </Row>
           </>
         }
       >
         <Show when={bars()}>
-          <Row label="Bar" tip="OHLC: open, high, low and close. HLC: no tick for the open">
+          <Row label="Bar" tip="OHLC shows open, high, low and close. HLC leaves out the open.">
             <Seg label="Bar" value={props.panel.barHlc ? 'hlc' : 'ohlc'} options={[{ value: 'ohlc', label: 'OHLC' }, { value: 'hlc', label: 'HLC' }]} onPick={(v) => pick({ barHlc: v === 'hlc' || undefined })} />
           </Row>
-          <Row label="Volume bars" tip="Each bar as thick as its volume: heavy days thick, quiet ones thin. Plain bars where a market has no volume">
+          <Row label="Volume bars" tip="Thicker bars on high volume, thinner ones on low volume. Markets without volume data show plain bars.">
             <label class="set-check">
               <input type="checkbox" checked={props.panel.barVol === true} onChange={(e) => pick({ barVol: e.currentTarget.checked || undefined })} />
             </label>
           </Row>
         </Show>
         <Show when={volCandles()}>
-          <Row label="Spacing" tip="Side by side: a heavy candle takes more room and none covers another. Overlapping: every candle has the same room, so time runs evenly">
+          <Row label="Spacing" tip="Side by side gives high-volume candles more room, so none overlap. Overlapping gives every candle equal room, so time stays evenly spaced.">
             <Seg label="Spacing" value={apart() ? '0' : '1'} options={VOLUME_SPACING} onPick={(v) => set(VOLUME_CANDLES.overlap, v)} />
           </Row>
         </Show>
         <Show when={volCandles() || (bars() && props.panel.barVol)}>
-          <Row label="Width by" tip="What a body's volume is measured against: a day of typical volume is as wide as a plain candle, a quieter one thinner, a heavier one wider">
+          <Row label="Width by" tip="Choose the typical volume that each bar is compared with. A bar with typical volume is as wide as a plain candle.">
             <Seg label="Width by" value={get(VOLUME_CANDLES.ref) === '0' ? '0' : '50'} options={apart() ? VOLUME_WINDOWS : VOLUME_REFS} onPick={(v) => set(VOLUME_CANDLES.ref, v)} />
           </Row>
           {/* Side by side, a candle fills its room: zooming is its size. */}
           <Show when={!apart()}>
-            <Row label={bars() ? 'Bar size' : 'Candle size'} tip="How big every one is, quiet and heavy alike: 100%, a day of typical volume as wide as a plain candle">
+            <Row label={bars() ? 'Bar size' : 'Candle size'} tip="Scale the width of all candles. At 100%, a bar with typical volume is as wide as a plain candle.">
               <input
                 type="range"
                 aria-label={tl('Candle size')}
@@ -289,7 +289,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
               <span class="dim num">{get(VOLUME_CANDLES.size)}%</span>
             </Row>
           </Show>
-          <Row label="Exaggeration" tip="How much volume changes the width: more makes heavy days much wider and quiet ones thinner, less evens them out">
+          <Row label="Exaggeration" tip="Set how strongly volume changes the width. A higher value makes high-volume bars much wider and quiet ones thinner.">
             <input
               type="range"
               aria-label={tl('Exaggeration')}
@@ -321,11 +321,11 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
         </Row>
         <Part k={CANDLE_PARTS.border} label="Borders" up="borderUp" down="borderDown" fallback="0" />
         <Part k={CANDLE_PARTS.wick} label="Wick" up="wickUp" down="wickDown" fallback="1" />
-        <Row label="Hollow" tip="Rising candles drawn as their outline, falling ones filled">
+        <Row label="Hollow" tip="Show rising candles as outlines and falling candles filled">
           <Check k="hollow" label="Hollow rising candles" />
         </Row>
         </Show>
-        <Row label="Colour by" tip="Up or down against the bar before, not the bar's own open">
+        <Row label="Colour by" tip="Colour each bar by its close against the previous close, not its own open">
           <Check k={CANDLE_PARTS.previous} label="Previous close" />
         </Row>
       </Show>
@@ -351,33 +351,33 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
   }
   const key = (k: string, label: string, tip: string, tab: Tab, row = label, more: Partial<Switch> = {}): Switch => ({ label, tip, on: () => on(k), flip: () => flip(k), tab, row, ...more });
   const inverse = (k: string, label: string, tip: string, tab: Tab): Switch => ({ label, tip, on: () => !on(k), flip: () => flip(k), tab, row: label });
-  const priceLine = key('lastLine', 'Price line', 'The line across the chart at the last price', 'labels');
-  const priceTag = key('lastBadge', 'Price tag', 'The last price’s tag on the scale', 'labels');
-  const countdown = key('countdown', 'Countdown', 'The time left in the bar, under the last price', 'labels');
-  const barFigures = key(LEGEND.bar, 'Bar figures', 'Beside the symbol: the timeframe and exchange, then the bar’s open, high, low, close, change and volume', 'labels');
-  const rows: Switch = { label: 'Indicator rows', tip: 'A row for each indicator under the symbol, or all folded under its arrow. The eye on a row hides that one', on: () => !props.panel.legendShut, flip: flipRows, tab: 'labels', row: 'Indicator rows' };
+  const priceLine = key('lastLine', 'Price line', 'Show a line across the chart at the last price', 'labels');
+  const priceTag = key('lastBadge', 'Price tag', 'Show the last price as a tag on the price scale', 'labels');
+  const countdown = key('countdown', 'Countdown', 'Show the time left in the current bar, below the last price', 'labels');
+  const barFigures = key(LEGEND.bar, 'Bar figures', 'Next to the symbol, show the timeframe, exchange, OHLC, change and volume', 'labels');
+  const rows: Switch = { label: 'Indicator rows', tip: 'Show a row for each indicator below the symbol, or fold them all under the arrow. The eye on a row hides that indicator.', on: () => !props.panel.legendShut, flip: flipRows, tab: 'labels', row: 'Indicator rows' };
   const inputs = key(LEGEND.inputs, 'Indicator settings', 'The figures an indicator is set with, after its name: Stochastics 14 3 3', 'labels');
-  const values = key(LEGEND.values, 'Indicator values', 'Each indicator’s figures at the crosshair, or at the last bar', 'labels');
-  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, in the corner you choose. On an index or a coin, once turned on, how smoothly it moved', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box' };
-  const watermark = key(WATERMARK.on, 'Watermark', 'The market, its exchange and timeframe, faint behind the bars', 'labels');
-  const buttons: Switch = { label: 'Buy/sell buttons', tip: 'On an NSE stock’s chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it', on: () => props.panel.buySell === true, flip: flipButtons, tab: 'trades', row: 'Buy/sell buttons', stocks: true };
-  const events = key('events', 'Event marks', 'The small marks at the foot of a stock’s chart, each on its day', 'events', 'Event marks', { stocks: true });
+  const values = key(LEGEND.values, 'Indicator values', 'Show each indicator\'s value at the crosshair, or at the latest bar', 'labels');
+  const infoBox: Switch = { label: 'Info box', tip: 'Show an Indian stock\'s sector, size, results and more in a corner of the chart. For an index or coin, turn it on to see Smoothness.', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box' };
+  const watermark = key(WATERMARK.on, 'Watermark', 'Show the symbol, exchange and timeframe faintly behind the bars', 'labels');
+  const buttons: Switch = { label: 'Buy/sell buttons', tip: 'Show SELL and BUY below the symbol on NSE stocks, to open the paper order ticket. When hidden, you can still use Shift+S, Shift+B or the right-click menu.', on: () => props.panel.buySell === true, flip: flipButtons, tab: 'trades', row: 'Buy/sell buttons', stocks: true };
+  const events = key('events', 'Event marks', 'Mark company events along the bottom of the chart, each on its date', 'events', 'Event marks', { stocks: true });
   const kinds = [
-    key('evResults', 'Results', 'The day a company’s quarterly results came', 'events', 'Results', { stocks: true }),
-    key('evActions', 'Dividends and splits', 'Dividends, bonus issues, splits and rights', 'events', 'Dividends and splits', { stocks: true }),
-    key('evNews', 'Announcements', 'Orders won and board meetings, as filed', 'events', 'Announcements', { stocks: true }),
-    key('evDeals', 'Bulk and block deals', 'Large trades the exchange publishes, with who bought and sold', 'events', 'Bulk and block deals', { stocks: true }),
+    key('evResults', 'Results', 'Mark the days when quarterly results came out', 'events', 'Results', { stocks: true }),
+    key('evActions', 'Dividends and splits', 'Mark dividends, bonus issues, splits and rights issues', 'events', 'Dividends and splits', { stocks: true }),
+    key('evNews', 'Announcements', 'Mark order wins and board meetings filed with the exchange', 'events', 'Announcements', { stocks: true }),
+    key('evDeals', 'Bulk and block deals', 'Mark the large trades published by the exchange, with the buyer and seller', 'events', 'Bulk and block deals', { stocks: true }),
   ];
-  const grid = key('grid', 'Grid', 'Faint lines at the scales’ labels', 'look');
+  const grid = key('grid', 'Grid', 'Show faint lines at the price and time labels', 'look');
   const separators = inverse('separatorOff', 'Pane separators', 'The line between the price pane and each pane under it', 'look');
-  const crosshair = inverse('crossOff', 'Crosshair', 'The two lines through the pointer. Off, the scales still show its price and time', 'look');
+  const crosshair = inverse('crossOff', 'Crosshair', 'Show two lines through the pointer. When off, the scales still show its price and time.', 'look');
   const GROUPS: [string, Switch[]][] = [
     ['Price', [priceLine, priceTag, countdown]],
     ['Labels', [barFigures, rows, inputs, values, infoBox, watermark]],
     ['My trades', [
-      key(TRADES.on, 'Buy and sell labels', 'B and S on the candles you bought and sold on', 'trades', 'Buy and sell labels', { stocks: true }),
-      key(TRADES.paper, 'Paper trades', 'Your paper trades among the buy and sell labels, outlined only', 'trades', 'Which', { stocks: true }),
-      key(MINE.on, 'My position', 'Of a stock you hold: your average, the stop you plan and what adding would do', 'trades', 'My position', { stocks: true }),
+      key(TRADES.on, 'Buy and sell labels', 'Mark the candles where you bought (B) and sold (S)', 'trades', 'Buy and sell labels', { stocks: true }),
+      key(TRADES.paper, 'Paper trades', 'Include your paper trades in the buy and sell labels, shown as outlines', 'trades', 'Which', { stocks: true }),
+      key(MINE.on, 'My position', 'For stocks you hold, show your average price, planned stop and what adding would do', 'trades', 'My position', { stocks: true }),
       buttons,
     ]],
     ['Studies', [key(TRENDS_ON, 'Trends', 'Where each of the stock’s trends over its 30-week average began and ended, its rests, and the market under the chart', 'trends', 'Trends over the 30-week average', { stocks: true })]],
@@ -416,7 +416,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
                     <span class="dim">{tl('NSE and BSE stocks')}</span>
                   </Show>
                   <span class="spacer" />
-                  <button class="iconbtn" data-tip={tl('More of it')} aria-label={tlf('{0}: more settings', tl(s.label))} onClick={() => go(s.tab, s.row)}>
+                  <button class="iconbtn" data-tip={tl('More settings')} aria-label={tlf('{0}: more settings', tl(s.label))} onClick={() => go(s.tab, s.row)}>
                     <Icon name="chevron" size={14} />
                   </button>
                 </div>
@@ -452,12 +452,12 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
       <Lone s={priceTag} say="Price label on the scale" />
       <Lone s={countdown} say="Time to bar close" />
       <Group label="Info box" tip={infoBox.tip} on={infoOn()} flip={flipInfo}>
-        <Row label="Position" tip="Where on the price pane it stands: one choice for every chart">
+        <Row label="Position" tip="Choose the corner for the info box on every chart">
           <select class="box" aria-label={tl('Info box position')} onChange={(e) => setInfoBox({ ...(doc.infoBox ?? defaultInfoPrefs()), at: e.currentTarget.value === 'tr' ? undefined : (e.currentTarget.value as InfoPlace) })}>
             <For each={INFO_PLACES}>{(p) => <option value={p.value} selected={(doc.infoBox?.at ?? 'tr') === p.value}>{tl(p.label)}</option>}</For>
           </select>
         </Row>
-        <Row label="Fields" tip="Which figures it has and in what order: one choice for every chart">
+        <Row label="Fields" tip="Choose which fields the info box shows, and their order, on every chart">
           <button class="btn" onClick={() => props.infoBox()}>
             {tl('Choose its fields…')}
           </button>
@@ -506,25 +506,25 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
 
   const Scales = () => (
     <>
-      <Row label="Mode" tip="Regular; logarithmic, where equal percentage moves take equal space; or in percent from the first bar in view">
+      <Row label="Mode" tip="Regular spaces prices evenly. Logarithmic gives equal percentage moves equal space. Percent measures change from the first visible bar.">
         <Seg label="Mode" value={scaleMode(props.panel)} options={SCALE_MODES} onPick={(v) => pick(scaleModePatch(v as (typeof SCALE_MODES)[number]['value']))} />
       </Row>
-      <Row label="Auto-fit" tip="The scale follows the bars on screen; dragging it turns this off">
+      <Row label="Auto-fit" tip="Fit the price scale to the visible bars. Dragging the scale turns this off.">
         <label class="set-check">
           <input type="checkbox" checked={props.auto} disabled={props.auto} onChange={() => props.autoScale()} />
           <span>{props.auto ? tl('Follows the bars') : tl('Fit to the bars')}</span>
         </label>
       </Row>
-      <Row label="Invert" tip="The price pane upside down">
+      <Row label="Invert" tip="Flip the price pane upside down">
         <label class="set-check">
           <input type="checkbox" checked={!!props.panel.invert} onChange={() => pick({ invert: !props.panel.invert || undefined })} />
           <span>{tl('Upside down')}</span>
         </label>
       </Row>
-      <Row label="Side" tip="Which edge of the chart the prices stand at">
+      <Row label="Side" tip="Choose which side of the chart shows the price scale">
         <Seg label="Side" value={props.panel.axisLeft ? 'left' : 'right'} options={[{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }]} onPick={(v) => pick({ axisLeft: v === 'left' || undefined })} />
       </Row>
-      <Row label="Price labels" tip="How close together the price labels stand: round steps either way">
+      <Row label="Price labels" tip="Choose how closely the price labels are spaced. They always use round steps.">
         <Seg label="Price labels" value={get('tickGap')} options={DENSITIES} onPick={(v) => set('tickGap', v)} />
       </Row>
       <h3 class="set-sub" data-row="Margins">{tl('Margins')}</h3>
@@ -572,14 +572,14 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
         </Row>
       </Group>
       <h3 class="set-sub">{tl('Scales')}</h3>
-      <Row label="Scale text" tip="The scales' writing, and its size on this chart">
+      <Row label="Scale text" tip="Text colour and size for this chart's scales">
         <Colour k="text" label="Text colour" />
         <Num k={FONT_PX.name} label="Text size" min={8} max={20} unit="px" />
       </Row>
-      <Row label="Scale lines" tip="The scales' borders, and the grid's unless it has its own colour">
+      <Row label="Scale lines" tip="Colour of the scale borders, and of the grid unless you give it its own">
         <Colour k="border" label="Scale lines" />
       </Row>
-      <Row label="Label background" tip="Behind the crosshair's price and time">
+      <Row label="Label background" tip="Background of the crosshair's price and time labels">
         <Colour k="labelBackground" label="Label background" />
       </Row>
       <h3 class="set-sub" data-row="Theme">{tl('Theme')}</h3>
@@ -663,13 +663,13 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
       </Show>
       <footer class="cs-foot">
         <span class="cs-scope">{tl('For this chart only, saved as you go')}</span>
-        <button class="btn" disabled={!changed(tab())} data-tip="This tab's settings back to the workspace's" onClick={() => reset([tab()], false)}>
+        <button class="btn" disabled={!changed(tab())} data-tip="Reset the settings on this tab to the workspace defaults" onClick={() => reset([tab()], false)}>
           {tl('Reset this tab')}
         </button>
-        <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Every setting of this chart back to the workspace's" onClick={() => void resetAll()}>
+        <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Reset every setting on this chart to the workspace defaults" onClick={() => void resetAll()}>
           {tl('Reset all')}
         </button>
-        <button class="btn" aria-expanded={applying()} data-tip="Choose what of this chart the others get: look, indicators, candle type" onClick={() => setApplying(!applying())}>
+        <button class="btn" aria-expanded={applying()} data-tip="Choose which settings to copy to your other charts: look, indicators or candle type" onClick={() => setApplying(!applying())}>
           {tl('Apply to all charts…')}
         </button>
         <button class="btn primary" onClick={() => props.onClose()}>

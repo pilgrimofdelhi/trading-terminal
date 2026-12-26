@@ -60,9 +60,9 @@ import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { toast } from '../lib/toasts';
 
 const MODES: { id: Mode; label: string; tip: string }[] = [
-  { id: 'off', label: 'Off', tip: 'The rules watch but propose nothing' },
-  { id: 'confirm', label: 'One-tap confirm', tip: 'The rules propose each trade as a ticket; nothing is bought until you confirm it' },
-  { id: 'auto', label: 'Auto', tip: 'The rules place paper orders by themselves' },
+  { id: 'off', label: 'Off', tip: 'The rules watch the market but suggest no trades' },
+  { id: 'confirm', label: 'One-tap confirm', tip: 'The rules suggest each trade as a ticket. Nothing is bought until you confirm it.' },
+  { id: 'auto', label: 'Auto', tip: 'The rules place paper orders automatically, without asking you' },
 ];
 
 const CHECK_LABEL: Record<Check, string> = {
@@ -180,7 +180,7 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
   return (
     <div class="panelcol tp">
       <div class="toolbar tp-bar">
-        <b class="tp-date" data-tip="Today in Mumbai">
+        <b class="tp-date" data-tip="Today’s date in India">
           {istDate(now())}
         </b>
         <div class="tp-modes" role="radiogroup" aria-label="Trading mode for today">
@@ -195,10 +195,10 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
         <PaperBadge />
         <Show when={s()}>{(cur) => <PaperResetButton capital={cur().capital} flat={valueOf(risk())?.paper?.flat ?? true} label="Reset paper" disabled={!!blocked()} />}</Show>
         <span class="spacer" />
-        <button class="tp-btn" disabled={!!blocked()} onClick={() => setManualTicket({})} data-tip="A paper order of your own, through the same risk checks">
+        <button class="tp-btn" disabled={!!blocked()} onClick={() => setManualTicket({})} data-tip="Create your own paper order. It goes through the same risk checks.">
           + New order
         </button>
-        <button class="tp-btn tp-kill" disabled={!!blocked()} onClick={kill} data-tip="Exit all paper intraday positions and take no new buys today (exits and stop raises still work)">
+        <button class="tp-btn tp-kill" disabled={!!blocked()} onClick={kill} data-tip="Cancel all paper orders, exit intraday positions and block new buys for today. MTF positions stay open with their stops. You can still exit trades and raise stops.">
           Kill switch
         </button>
       </div>
@@ -269,16 +269,16 @@ function RiskBar() {
               </div>
             </Show>
             <div class="tp-meters">
-              <Bar label="Open risk" value={`${rupees(x().v.open.rs)} · ${pct(x().v.open.pct)} of ${pct(x().v.open.limit, 1)}`} fill={x().v.open.fill} tone={x().v.open.tone} tip="What all open trades lose if every stop is hit, against the open-risk limit. Moving a stop to breakeven frees it; profit does not." />
-              <Bar label="Daily loss" value={`${rupees(x().v.loss.rs)} · ${pct(x().v.loss.pct)} of ${pct(x().v.loss.limit, 1)}`} fill={x().v.loss.fill} tone={x().v.loss.tone} tip="Today’s net booked loss (profits offset losses) plus the worst case at current stops. At the limit, no new entries today." />
-              <Bar label="MTF value" value={`${rupees(x().v.mtf.rs)} · ${x().v.mtf.x.toFixed(2)}× of ${x().v.mtf.cap}×`} fill={x().v.mtf.fill} tone={x().v.mtf.tone} tip="All carried (MTF) positions together, as a multiple of capital, against its cap" />
-              <div class="tp-gap" data-tip="What all positions held overnight lose if the market opens this much lower. Shown, not capped.">
+              <Bar label="Open risk" value={`${rupees(x().v.open.rs)} · ${pct(x().v.open.pct)} of ${pct(x().v.open.limit, 1)}`} fill={x().v.open.fill} tone={x().v.open.tone} tip="Your loss if every open trade hits its stop, compared with your open-risk limit. Moving a stop to breakeven frees up risk, but open profit does not." />
+              <Bar label="Daily loss" value={`${rupees(x().v.loss.rs)} · ${pct(x().v.loss.pct)} of ${pct(x().v.loss.limit, 1)}`} fill={x().v.loss.fill} tone={x().v.loss.tone} tip="Today’s net booked loss, with profits offsetting losses, plus the worst case at your current stops. At the limit, new entries are blocked for today." />
+              <Bar label="MTF value" value={`${rupees(x().v.mtf.rs)} · ${x().v.mtf.x.toFixed(2)}× of ${x().v.mtf.cap}×`} fill={x().v.mtf.fill} tone={x().v.mtf.tone} tip="Total value of carried (MTF) positions as a multiple of your capital, compared with its limit" />
+              <div class="tp-gap" data-tip="Your loss on all overnight positions if the market opens this much lower. This is for information only and has no limit.">
                 <span>Overnight</span>
                 <b>{x().v.gap}</b>
               </div>
               <Show when={x().r.paper}>
                 {(p) => (
-                  <div class="tp-gap" data-tip={`The paper account started with ${rupees(p().capital)}. Cash is that plus booked P&L less MTF interest; equity adds open P&L.`}>
+                  <div class="tp-gap" data-tip={`The paper account started with ${rupees(p().capital)}. Cash is that amount plus booked P&L, minus MTF interest. Equity also includes open P&L.`}>
                     <span>Paper account</span>
                     <b>{paperCashText(p())}</b>
                   </div>
@@ -410,7 +410,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
   /** A stock of the list, trading or on the bench. */
   const row = (i: () => PlanItem) => (
     <div class="tp-row" classList={{ [`tp-st-${i().state.status}`]: true, 'tp-benched': i().benched }}>
-      <button class="tp-sym" onClick={() => props.onOpen(i().market)} data-tip="Open on the chart">
+      <button class="tp-sym" onClick={() => props.onOpen(i().market)} data-tip="Open this stock on the chart">
         {i().symbol}
       </button>
       <Show when={rowOf().get(i().market)} fallback={<span class="num r">–</span>}>
@@ -424,7 +424,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
         )}
       </Show>
       <span>
-        <span class="tp-mtf" classList={{ on: i().mtf.eligible }} data-tip={i().mtf.eligible ? `On the MTF list${i().mtf.leverage ? ` (${i().mtf.leverage}×)` : ''}: can be carried overnight` : 'Not on the MTF list: intraday only'}>
+        <span class="tp-mtf" classList={{ on: i().mtf.eligible }} data-tip={i().mtf.eligible ? `On the MTF list${i().mtf.leverage ? ` (${i().mtf.leverage}×)` : ''}, so it can be carried overnight` : 'Not on the MTF list, so it can only be traded intraday'}>
           {i().mtf.eligible ? '✓' : '✗'}
         </span>
       </span>
@@ -454,10 +454,10 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
       </span>
       </Show>
       <span class="num r">{i().state.entries}</span>
-      <button class="tp-btn tp-bench" aria-label={`${i().benched ? 'Bring back' : 'Bench'} ${i().symbol}`} disabled={saving()} data-tip={i().benched ? 'Bring it back: the rules may enter it again, in the mode it had' : 'Bench it: no new entry, its ticket withdrawn and an unfilled entry of the rules cancelled. An open position goes on as normal'} onClick={() => change(i().market, { benched: !i().benched })}>
+      <button class="tp-btn tp-bench" aria-label={`${i().benched ? 'Bring back' : 'Bench'} ${i().symbol}`} disabled={saving()} data-tip={i().benched ? 'Take it off the bench. The rules can enter it again, using its earlier mode.' : 'Stop new entries in this stock. Any waiting ticket is withdrawn and unfilled entries placed by the rules are cancelled. An open position carries on as normal.'} onClick={() => change(i().market, { benched: !i().benched })}>
         {i().benched ? 'Back' : 'Bench'}
       </button>
-      <button class="tp-x" aria-label={`Remove ${i().symbol}`} data-tip="Remove from this list" disabled={saving()} onClick={() => remove(i().market)}>
+      <button class="tp-x" aria-label={`Remove ${i().symbol}`} data-tip="Remove this stock from the list" disabled={saving()} onClick={() => remove(i().market)}>
         ✕
       </button>
     </div>
@@ -476,7 +476,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
         <div class="tp-modes" role="radiogroup" aria-label="Day this shortlist is for">
           <For each={props.days}>
             {(d) => (
-              <button role="radio" aria-checked={props.date === d} classList={{ on: props.date === d }} disabled={saving()} data-tip={d === istDate(props.now) ? 'The list the rules trade from today' : 'The list for the next trading day: it is there when that day starts'} onClick={() => props.onPick(d)}>
+              <button role="radio" aria-checked={props.date === d} classList={{ on: props.date === d }} disabled={saving()} data-tip={d === istDate(props.now) ? 'The list the rules trade from today' : 'The list for the next trading day. It takes effect when that day starts.'} onClick={() => props.onPick(d)}>
                 {dayLabel(d, props.now)}
               </button>
             )}
@@ -491,10 +491,10 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
         <div class="tp-paste">
           <textarea class="tp-text" rows={3} placeholder={'RELIANCE, M&M, BAJAJ-AUTO\nor one per line, NSE:TCS works too'} value={text()} onInput={(e) => setText(e.currentTarget.value)} />
           <div class="tp-paste-actions">
-            <button class="tp-btn tp-primary" disabled={saving()} onClick={() => void paste(false)} data-tip={`Add these to the list of ${dayLabel(props.date, props.now)}`}>
+            <button class="tp-btn tp-primary" disabled={saving()} onClick={() => void paste(false)} data-tip={`Add these stocks to the list for ${dayLabel(props.date, props.now)}`}>
               {saving() ? 'Saving…' : 'Add'}
             </button>
-            <button class="tp-btn" disabled={saving()} onClick={() => void paste(true)} data-tip={`The list of ${dayLabel(props.date, props.now)} becomes exactly these names`}>
+            <button class="tp-btn" disabled={saving()} onClick={() => void paste(true)} data-tip={`Replace the whole list for ${dayLabel(props.date, props.now)} with these stocks`}>
               Replace list
             </button>
             <Show when={unmatched().length}>
@@ -525,11 +525,11 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
             </For>
           </span>
           <input class="box tp-keep-n" inputmode="numeric" aria-label="Stocks to keep" value={count()} onInput={(e) => setCount(e.currentTarget.value)} />
-          <button class="tp-btn" type="submit" disabled={saving()} data-tip="Ranks the whole list against itself and benches all but the strongest. Benched stocks take no new entry: a ticket waiting for your tap is withdrawn and an unfilled entry of the rules is cancelled. Open positions and their stops go on as normal">
+          <button class="tp-btn" type="submit" disabled={saving()} data-tip="Rank this list by strength and bench all but the strongest. Benched stocks get no new entries, waiting tickets are withdrawn and unfilled entries placed by the rules are cancelled. Open positions and their stops carry on as normal.">
             Keep strongest {keepNumber(count()) ?? '…'}
           </button>
           <Show when={benched().length}>
-            <button class="tp-btn" type="button" disabled={saving()} data-tip="Everyone off the bench, each with its mode and product as they were" onClick={() => void bringAll()}>
+            <button class="tp-btn" type="button" disabled={saving()} data-tip="Take every stock off the bench. Each keeps its earlier mode and product." onClick={() => void bringAll()}>
               Keep all
             </button>
           </Show>
@@ -552,7 +552,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
             <Show when={earlier()}>
               {(l) => (
                 <div class="tp-pad">
-                  <button class="tp-btn" disabled={saving()} data-tip="The same stocks, each with its mode and product as they were, none on the bench" onClick={() => void reuse(l().date)}>
+                  <button class="tp-btn" disabled={saving()} data-tip="Reuse the same stocks with their earlier mode and product, with none on the bench" onClick={() => void reuse(l().date)}>
                     Use the list of {dayLabel(l().date, props.now)} ({l().items.length} stock{l().items.length === 1 ? '' : 's'})
                   </button>
                 </div>
@@ -566,7 +566,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
             <div class="tp-row tp-head">
               <span>Symbol</span>
               <span class="r">
-                <button class="tp-sort" classList={{ on: sort() !== 'list' }} aria-label={`Sort by strength: ${sort() === 'list' ? 'as the list was made' : `${sort()} first`}`} data-tip="How strong each stock is against the others on this list, 0 to 100: the average share of the list it beats over 1 week, 1 month and 3 months, each move divided by the stock's own volatility. ▲ marks a stock far above its 50-day average. Click to sort" onClick={() => setSort(nextSort(sort()))}>
+                <button class="tp-sort" classList={{ on: sort() !== 'list' }} aria-label={`Sort by strength: ${sort() === 'list' ? 'as the list was made' : `${sort()} first`}`} data-tip="How strong each stock is against the rest of this list, from 0 to 100. It averages the share of the list it beats over 1 week, 1 month and 3 months, adjusted for volatility. ▲ marks a stock far above its 50-day average. Click to sort." onClick={() => setSort(nextSort(sort()))}>
                   Strength{sort() === 'strongest' ? '↓' : sort() === 'weakest' ? '↑' : ''}
                 </button>
               </span>
@@ -578,7 +578,7 @@ function Shortlist(props: { items: PlanItem[] | null; date: string; days: string
               <span class="r">To PDH</span>
               <span class="r">RVol</span>
               <span>Status</span>
-              <span class="r" data-tip="Entries today">#</span>
+              <span class="r" data-tip="Number of entries in this stock today">#</span>
               <span />
               <span />
             </div>
@@ -653,9 +653,9 @@ function Positions(props: { rows: Position[]; onOpen(m: string): void; ask(a: As
               <span class="r">LTP</span>
               <span class="r">P&L</span>
               <span class="r">R</span>
-              <span data-tip="Partial booked">Part.</span>
-              <span data-tip="Trailing stop active">Trail</span>
-              <span class="r" data-tip="Worst and best move against / for the trade since entry">MAE / MFE</span>
+              <span data-tip="Whether part of the position has been sold for profit">Part.</span>
+              <span data-tip="Whether the trailing stop is active">Trail</span>
+              <span class="r" data-tip="The furthest price has moved against you (MAE) and in your favour (MFE) since entry">MAE / MFE</span>
               <span />
             </div>
             <Index each={sorted()}>

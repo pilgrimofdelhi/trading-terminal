@@ -365,12 +365,12 @@ export function FormulaEditor(props: { id?: string; seed?: { name: string; sourc
                     <span class="warn fx-error">
                       ▲{' '}
                       <Show when={r.line > 0}>
-                        <button class="fx-at" data-tip="Go to it" onClick={() => jump(r.line, r.col)}>
+                        <button class="fx-at" data-tip="Jump to this line" onClick={() => jump(r.line, r.col)}>
                           {tlf('Line {0}, column {1}:', r.line, r.col)}
                         </button>{' '}
                       </Show>
                       <span class="fx-msg">{r.message}</span>{' '}
-                      <button class="fx-copy" data-tip="Copy the error and its line, for an AI" onClick={() => void copyError(r.line, r.col, r.message)}>
+                      <button class="fx-copy" data-tip="Copy the error and its line so you can paste them into an AI chat" onClick={() => void copyError(r.line, r.col, r.message)}>
                         {tl('Copy')}
                       </button>
                     </span>

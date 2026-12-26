@@ -40,7 +40,7 @@ Deno.test('plain words: tone, tooltip, bar, why it is hidden', () => {
   assertEquals(toneOf(40, 27), 'good');
   assertEquals(toneOf(29, 27), 'mid');
   assertEquals(toneOf(20, 27), 'weak');
-  assertEquals(tipOf(72.4, 27), 'In the past, setups like this reached +2× a normal move before −1× about 72% of the time. The average setup did so 27% of the time.');
+  assertEquals(tipOf(72.4, 27), 'In the past, setups like this rose 2× a normal move before falling 1× about 72% of the time. The average is 27%.');
   assert(!tipOf(50, null).includes('average'));
   assertEquals(barWidth(40), 50);
   assertEquals(barWidth(0), 2);
@@ -72,6 +72,6 @@ Deno.test('quality: Stock 360 tells it all in one tooltip', () => {
   const row = { q: 41, reasons: [], against: ['Stretched'], line: 'Strong RS', rank: 1 };
   const g = { day: 0, lift: false, verdict: 'no-lift', headline: '', baseRate: 28, trainedAt: null, best: row, screens: Array.from({ length: 6 }, (_, i) => ({ ...row, screen: `s${i}` })) } as unknown as MarketQuality;
   const lines = wholeTip(g).split('\n');
-  assertEquals([lines[0], lines[2], lines[3], lines[4]], [UNPROVEN, 'Why: Strong RS.', 'Held back by: Stretched.', 'On 6 screens: s0 41%, s1 41%, s2 41%, s3 41% and 2 more.']);
+  assertEquals([lines[0], lines[2], lines[3], lines[4]], [UNPROVEN, 'Why: Strong RS.', 'Held back by: Stretched.', 'Listed on 6 screens: s0 41%, s1 41%, s2 41%, s3 41% and 2 more.']);
   assertEquals(wholeTip({ ...g, lift: true, best: { ...row, line: '', against: [] }, screens: g.screens.slice(0, 1) }).split('\n').length, 3);
 });

@@ -175,17 +175,17 @@ export function readStudy(raw: unknown): RsiStudy | null {
 
 /** Each rule's name and what it does, in the server's order. */
 export const RULES: Record<RuleId, { name: string; about: string }> = {
-  yours: { name: 'What you did', about: 'Your own sales; what you still hold is at its latest close' },
-  held: { name: 'Held to today', about: 'Never sold: every position at its latest close' },
-  stop8: { name: '8% stop loss', about: 'Sold after a close 8% or more under your first buy price' },
-  stop10: { name: '10% stop loss', about: 'Sold after a close 10% or more under your first buy price' },
-  stop15: { name: '15% stop loss', about: 'Sold after a close 15% or more under your first buy price' },
-  stop20: { name: '20% stop loss', about: 'Sold after a close 20% or more under your first buy price' },
-  trail20: { name: '20% trailing stop', about: 'Sold after a close 20% or more under the highest close since you bought, your price the first high' },
-  avg50: { name: 'Close under the 50-day average', about: 'Sold after a close under the 50-day average, once the stock has closed above it since you bought: a stock bought under its average is not sold at once' },
-  avg50stop15: { name: '50-day average and a 15% stop', about: 'The same, with a 15% stop loss from the start' },
-  rsi2: { name: 'Weekly RSI at 80 a second time', about: 'Sold after the second week at an RSI of 80 or more, within 9 weeks of the first and after a dip under 80 between; with a 15% stop loss from the start' },
-  rsi3: { name: 'Weekly RSI at 80 a third time', about: 'The same, at the third time' },
+  yours: { name: 'What you did', about: 'Your own sales. Shares you still hold are valued at the latest close.' },
+  held: { name: 'Held to today', about: 'Holds every position without selling, valued at the latest close' },
+  stop8: { name: '8% stop loss', about: 'Sells after a close 8% or more below your first buy price' },
+  stop10: { name: '10% stop loss', about: 'Sells after a close 10% or more below your first buy price' },
+  stop15: { name: '15% stop loss', about: 'Sells after a close 15% or more below your first buy price' },
+  stop20: { name: '20% stop loss', about: 'Sells after a close 20% or more below your first buy price' },
+  trail20: { name: '20% trailing stop', about: 'Sells after a close 20% or more below the highest close since you bought, starting from your buy price' },
+  avg50: { name: 'Close under the 50-day average', about: 'Sells after a close below the 50-day average, once the stock has closed above it since you bought. A stock bought below its average is not sold at once.' },
+  avg50stop15: { name: '50-day average and a 15% stop', about: 'Sells after a close below the 50-day average, once the stock has closed above it since you bought. A 15% stop also applies from the start.' },
+  rsi2: { name: 'Weekly RSI at 80 a second time', about: 'Sells after the second week with RSI at 80 or more. It must come within 9 weeks of the first, after a dip below 80. A 15% stop also applies from the start.' },
+  rsi3: { name: 'Weekly RSI at 80 a third time', about: 'Sells after the third week with RSI at 80 or more. It must come within 9 weeks of the first, after another dip below 80. A 15% stop also applies from the start.' },
 };
 export const WHY: Record<Why, string> = { stop: 'stop loss', trail: 'trailing stop', average: 'under the 50-day average', rsi: 'weekly RSI', own: 'your sale' };
 export const VERDICT: Record<Exclude<Report['verdict'], ''>, string> = { better: 'Clearly better', worse: 'Clearly worse', luck: 'Could be luck', few: 'Too few to judge' };
@@ -246,11 +246,11 @@ export function rsiFindings(s: RsiStudy): Finding[] {
 }
 
 export const GROUPS: Record<Group, { name: string; about: string }> = {
-  first: { name: 'First time at 80', about: 'The first weekly close with RSI at 80 or more after at least 13 weeks without one' },
-  second: { name: 'Second time', about: 'After a weekly close back under 80, the next at 80 or more within 9 weeks of the first' },
-  third: { name: 'Third time', about: 'After another dip, within the same 9 weeks' },
-  strong2: { name: 'Strong stocks, weeks of the second times', about: 'Every liquid stock with a weekly RSI of 70 to 80 in the same weeks as the second times, outside such a run of its own' },
-  strong3: { name: 'Strong stocks, weeks of the third times', about: 'The same for the weeks of the third times' },
-  same: { name: 'The first times that had a second', about: 'The same stocks’ own first times. Not a fair comparison: a stock only gets a second time if its price held up after the first, so these look good by how they were picked. Shown, not tested' },
+  first: { name: 'First time at 80', about: 'The first weekly close with RSI at 80 or more, after at least 13 weeks without one' },
+  second: { name: 'Second time', about: 'The next weekly close with RSI at 80 or more, within 9 weeks of the first and after a close back below 80' },
+  third: { name: 'Third time', about: 'The third weekly close with RSI at 80 or more, within the same 9 weeks and after another dip below 80' },
+  strong2: { name: 'Strong stocks, weeks of the second times', about: 'Every liquid stock with a weekly RSI of 70 to 80 in the same weeks as the second times, and not in a run of its own' },
+  strong3: { name: 'Strong stocks, weeks of the third times', about: 'Every liquid stock with a weekly RSI of 70 to 80 in the same weeks as the third times, and not in a run of its own' },
+  same: { name: 'The first times that had a second', about: 'The same stocks’ own first times. This is not a fair comparison, because a stock only gets a second time if its price held up after the first. It is shown for reference and not tested.' },
 };
 export const RSI_VERDICT: Record<RsiTest['verdict'], string> = { worse: 'Clearly worse', luck: 'Could be luck', no: 'Not worse', few: 'Too few to judge' };

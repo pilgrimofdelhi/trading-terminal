@@ -73,11 +73,11 @@ export default function SectionDrawer(props: { type: PanelType; onClose(): void 
 
   return (
     <aside class="sdr" ref={(el) => leaving(el)} style={{ width: `${width()}px` }} role="dialog" aria-label={tl(PANEL_TITLE[props.type])}>
-      <div class="sdr-grip" role="separator" aria-orientation="vertical" data-tip="Drag to widen or narrow" onPointerDown={startResize} />
+      <div class="sdr-grip" role="separator" aria-orientation="vertical" data-tip="Drag to change the width" onPointerDown={startResize} />
       <header class="sdr-head">
         <span class="sdr-title">{tl(PANEL_TITLE[props.type])}</span>
         <span class="grow" />
-        <button class="tb" data-tip="Put it in the layout as a panel, beside the one in use" onClick={pin}>
+        <button class="tb" data-tip="Add this section to your layout as a panel, next to the active one" onClick={pin}>
           {tl('Pin to workspace')}
         </button>
         <button class="iconbtn" aria-label={tl('Close')} data-tip="Close (Esc)" onClick={() => props.onClose()}>

@@ -119,7 +119,7 @@ Deno.test('expenses read against sales: growing slower than sales is better', ()
   ];
   const e = heatTable('quarters', Q, rows)[1]![4]!;
   assert(e.t > 0, 'costs +20% on sales +30%: share of sales 80% → 74%');
-  assert(e.tip.startsWith('Expenses +20% YoY, sales +30% vs Sep 2024: 73.8% of sales from 80% — '), e.tip);
+  assert(e.tip.startsWith('Expenses +20% YoY, sales +30% vs Sep 2024. That is 73.8% of sales, from 80%: '), e.tip);
   const worse = heatTable('quarters', Q, [rows[0]!, { label: 'Expenses', values: [80, 80, 80, 80, 120] }])[1]![4]!;
   assert(worse.t < 0);
 });

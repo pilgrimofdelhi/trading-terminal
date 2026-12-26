@@ -52,7 +52,7 @@ export function RegimeSize(props: { riskRs?: number | null }) {
               </Show>
             </Show>
           </span>
-          <label class="rg-size-switch" data-tip="Scale risk by market regime: smaller trades when the market is choppy or falling. Applies to every trade the rules size: Auto mode's own orders, tickets you confirm and Size by risk.">
+          <label class="rg-size-switch" data-tip="Take smaller trades when the market is choppy or falling. This applies to every trade the rules size: Auto mode's own orders, tickets you confirm and Size by risk.">
             <input type="checkbox" checked={scaleOn()} disabled={saving()} onChange={(e) => void flip(e.currentTarget.checked)} />
             Scale risk by regime
           </label>

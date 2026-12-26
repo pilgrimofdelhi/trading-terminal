@@ -25,24 +25,24 @@ export function MomentumForm(props: { value: MomentumConfig; onChange: (m: Momen
   return (
     <>
       <div class="el-row">
-        <label class="el-check" data-tip="The return from 12 months back to 1 month back (Jegadeesh & Titman): the latest month is skipped">
+        <label class="el-check" data-tip="Rank stocks by their return from 12 months ago to 1 month ago. The latest month is skipped (Jegadeesh & Titman).">
           <input type="checkbox" checked={m().scores.includes('twelveOne')} onChange={(e) => score('twelveOne', e.currentTarget.checked)} /> 12-1 month return
         </label>
-        <label class="el-check" data-tip="The 6- and 12-month returns over the year's volatility, z-scored and averaged (NSE's Nifty200 Momentum 30 way)">
+        <label class="el-check" data-tip="Rank stocks by an average of their 6- and 12-month returns, adjusted for a year of volatility. NSE's Nifty200 Momentum 30 index uses this method.">
           <input type="checkbox" checked={m().scores.includes('volAdjusted')} onChange={(e) => score('volAdjusted', e.currentTarget.checked)} /> Volatility-adjusted 6 & 12 months
         </label>
-        <label class="el-check" data-tip="Also run each score with NIFTY's 200-day average as a switch: under it at a rebalance, everything goes to cash">
+        <label class="el-check" data-tip="Also test each score with a market filter. If NIFTY is below its 200-day average at a rebalance, everything moves to cash.">
           <input type="checkbox" checked={m().regime} onChange={(e) => set({ regime: e.currentTarget.checked })} /> and with the regime filter
         </label>
       </div>
       <div class="el-row">
-        <Num label="Every" tip="Rebalance every this many months, on the month's last session; traded at the next open" value={m().months} lo={1} hi={12} onChange={(v) => set({ months: Math.round(v) })} />
+        <Num label="Every" tip="How many months between rebalances. Stocks are ranked on the month's last session and traded at the next open." value={m().months} lo={1} hi={12} onChange={(v) => set({ months: Math.round(v) })} />
         <span class="el-dim">months</span>
-        <Num label="Universe" tip="The most traded stocks over 6 months at each rebalance, point in time" value={m().universe} lo={20} hi={3000} onChange={(v) => set({ universe: Math.round(v) })} />
-        <Num label="Hold" tip="This many, equal weight when bought" value={m().topN} lo={5} hi={100} onChange={(v) => set({ topN: Math.round(v) })} />
-        <Num label="Keep within ×" tip="A holding stays while it ranks within this multiple of the top: fewer trades" value={m().buffer} lo={1} hi={3} onChange={(v) => set({ buffer: v })} />
-        <Num label="Slippage %" tip="A side, on every order" value={m().slippagePct} lo={0} hi={2} onChange={(v) => set({ slippagePct: v })} />
-        <Num label="Risk-free %" tip="For Sharpe and Sortino, a year" value={m().rfPct} lo={0} hi={20} onChange={(v) => set({ rfPct: v })} />
+        <Num label="Universe" tip="How many of the most traded stocks to choose from. They are picked at each rebalance from the previous 6 months of trading." value={m().universe} lo={20} hi={3000} onChange={(v) => set({ universe: Math.round(v) })} />
+        <Num label="Hold" tip="How many stocks to hold, each bought at equal weight" value={m().topN} lo={5} hi={100} onChange={(v) => set({ topN: Math.round(v) })} />
+        <Num label="Keep within ×" tip="Keep a holding while it ranks within this multiple of the number held. A higher value means fewer trades." value={m().buffer} lo={1} hi={3} onChange={(v) => set({ buffer: v })} />
+        <Num label="Slippage %" tip="Slippage on each side, applied to every order" value={m().slippagePct} lo={0} hi={2} onChange={(v) => set({ slippagePct: v })} />
+        <Num label="Risk-free %" tip="The yearly risk-free rate used in the Sharpe and Sortino ratios" value={m().rfPct} lo={0} hi={20} onChange={(v) => set({ rfPct: v })} />
       </div>
       <div class="el-warn">Survivorship: companies delisted before the store began are missing, and they are mostly past losers, so the history leans optimistic. Dividends are in neither side.</div>
     </>
@@ -84,7 +84,7 @@ function MomentumView(props: { r: MomentumResult }) {
               )}
             </For>
             <tr>
-              <td data-tip="Rebalances; spent in cash by the regime filter; names held on average">Rebalances</td>
+              <td data-tip="Number of rebalances, how many were spent in cash by the market filter, and the average number of stocks held">Rebalances</td>
               <For each={props.r.portfolios}>{(x) => <td>{x.rebalances}{x.regime ? ` · ${x.inCash} in cash` : ''} · {x.avgNames.toFixed(0)} names</td>}</For>
               <For each={props.r.benchmarks}>{() => <td class="el-dim">–</td>}</For>
             </tr>

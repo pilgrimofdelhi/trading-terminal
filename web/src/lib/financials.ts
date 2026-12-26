@@ -73,10 +73,10 @@ export function keyFigures(c: Company): Fact[] {
   const out: Fact[] = [];
   const q = c.tables.quarters;
   const pe = ratio(c, 'Stock P/E');
-  if (pe) out.push({ label: 'P/E', value: pe, tip: 'Price over the last four quarters’ earnings per share (screener.in)' });
+  if (pe) out.push({ label: 'P/E', value: pe, tip: 'Price divided by earnings per share over the last 4 quarters (screener.in)' });
   const roe = ratio(c, 'ROE');
   const roce = ratio(c, 'ROCE');
-  if (roe || roce) out.push({ label: 'ROE · ROCE', value: `${roe ?? '–'} · ${roce ?? '–'}`, tip: 'Return on equity and on capital employed, last year: above 15% is a good business' });
+  if (roe || roce) out.push({ label: 'ROE · ROCE', value: `${roe ?? '–'} · ${roce ?? '–'}`, tip: 'Return on equity and return on capital employed for the last year. Above 15% suggests a good business.' });
   // The latest quarter against the same quarter a year before.
   // How many columns back that quarter is, found by its date (a quarter missing from the page shifts no figure).
   const n = q?.columns.length ?? 0;
@@ -86,16 +86,16 @@ export function keyFigures(c: Company): Fact[] {
   const sales = growth(last(salesLine), then(salesLine));
   const profit = growth(last(line(q, 'Net Profit')), then(line(q, 'Net Profit')));
   if (sales !== null || profit !== null)
-    out.push({ label: 'Qtr YoY', value: `Sales ${sales === null ? '–' : pct(sales)} · Profit ${profit === null ? '–' : pct(profit)}`, tip: `${q?.columns[q.columns.length - 1] ?? 'The latest quarter'} against the same quarter a year before`, tone: (profit ?? 0) >= 20 && (sales ?? 0) >= 10 ? 'up' : (profit ?? 0) < 0 ? 'down' : undefined });
+    out.push({ label: 'Qtr YoY', value: `Sales ${sales === null ? '–' : pct(sales)} · Profit ${profit === null ? '–' : pct(profit)}`, tip: `Growth in ${q?.columns[q.columns.length - 1] ?? 'the latest quarter'} compared with the same quarter a year earlier`, tone: (profit ?? 0) >= 20 && (sales ?? 0) >= 10 ? 'up' : (profit ?? 0) < 0 ? 'down' : undefined });
   const bs = c.tables['balance-sheet'];
   const debt = last(line(bs, 'Borrowings'));
   const equity = (last(line(bs, 'Equity Capital')) ?? 0) + (last(line(bs, 'Reserves')) ?? 0);
-  if (debt !== null && equity > 0) out.push({ label: 'Debt/Equity', value: (debt / equity).toFixed(2), tip: 'Borrowings over shareholders’ equity, latest balance sheet: under 0.5 is light', tone: debt / equity > 1 ? 'down' : undefined });
+  if (debt !== null && equity > 0) out.push({ label: 'Debt/Equity', value: (debt / equity).toFixed(2), tip: 'Borrowings divided by shareholders’ equity, from the latest balance sheet. Below 0.5 means light debt.', tone: debt / equity > 1 ? 'down' : undefined });
   const promoters = line(c.tables.shareholding, 'Promoters');
   const p = last(promoters);
   if (p !== null) {
     const change = p - (last(promoters, 1) ?? p);
-    out.push({ label: 'Promoters', value: `${p.toFixed(1)}%${Math.abs(change) >= 0.01 ? ` (${change > 0 ? '+' : ''}${change.toFixed(2)})` : ''}`, tip: 'Promoters’ holding, and its change since the quarter before', tone: change > 0.1 ? 'up' : change < -0.5 ? 'down' : undefined });
+    out.push({ label: 'Promoters', value: `${p.toFixed(1)}%${Math.abs(change) >= 0.01 ? ` (${change > 0 ? '+' : ''}${change.toFixed(2)})` : ''}`, tip: 'How much of the company the promoters own, and the change since the previous quarter', tone: change > 0.1 ? 'up' : change < -0.5 ? 'down' : undefined });
   }
   return out;
 }

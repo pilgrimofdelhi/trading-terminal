@@ -19,7 +19,7 @@ export default function RegimePill() {
       {(t) => (
         <button
           class={`rg-pill rg-${TONE[t().state]}`}
-          data-tip={`Market regime: ${NAME[t().state]} is ${pctText(t().probs[t().state])} likely ${feed.live()?.open ? 'on today’s prices so far' : 'today'}, from NIFTY 50 and how many stocks are rising. Market score ${t().score}/100. Click for what it means.`}
+          data-tip={`Market regime: ${NAME[t().state]} is ${pctText(t().probs[t().state])} likely ${feed.live()?.open ? 'on today’s prices so far' : 'today'}, based on NIFTY 50 and how many stocks are rising. Market score ${t().score}/100. Click for details.`}
           aria-label={`${pillText(t())}. Open the Market Regime panel`}
           onClick={() => openSection('regime')}
         >

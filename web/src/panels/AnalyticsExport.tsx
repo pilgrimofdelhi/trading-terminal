@@ -104,7 +104,7 @@ export function AnalyticsExport(props: { since: string; today: string; onClose()
             <button class="dbtn" onClick={() => props.onClose()}>
               {tl('Cancel')}
             </button>
-            <button ref={go} class="dbtn primary" disabled={waiting()} data-tip={tlf('Saves {0}', exportName(props.today))} onClick={download}>
+            <button ref={go} class="dbtn primary" disabled={waiting()} data-tip={tlf('Save the file as {0}', exportName(props.today))} onClick={download}>
               {tl('Download')}
             </button>
           </div>

@@ -44,8 +44,8 @@ const neutral = (what: string, note: string): Rule => r('neutral', 'rel', 1, 0, 
 
 /** A bank's lines that read otherwise than a company's: its interest and borrowings are its raw material. */
 const BANK: [RegExp, Rule][] = [
-  [/^interest\b/i, neutral('Interest', 'A bank’s interest is what it pays on deposits and borrowings: it grows with its book, so not coloured.')],
-  [/^borrowings?\b/i, neutral('Borrowings', 'A bank borrows to lend: its borrowings grow with its book, so not coloured.')],
+  [/^interest\b/i, neutral('Interest', 'A bank’s interest cost is what it pays on deposits and borrowings, so it grows with the business.')],
+  [/^borrowings?\b/i, neutral('Borrowings', 'A bank borrows in order to lend, so its borrowings grow with the business.')],
 ];
 
 /**
@@ -57,49 +57,49 @@ export const RULES: [RegExp, Rule][] = [
   [/growth/i, r('value', 'rel', 40, 2, 'Growth', 'growing', 'shrinking')],
   // Quarterly results and profit & loss.
   [/^(sales|revenue)\b/i, r('up', 'rel', 40, 2, 'Sales', 'sales growing', 'sales falling')],
-  [/^expenses\b/i, r('vs-sales', 'pts', 5, 0.3, 'Expenses', 'costs rising faster than sales', 'costs rising slower than sales', { note: 'Read as a share of sales: costs growing with the business are fine.' })],
+  [/^expenses\b/i, r('vs-sales', 'pts', 5, 0.3, 'Expenses', 'costs rising faster than sales', 'costs rising slower than sales', { note: 'Costs can grow as long as sales grow faster.' })],
   [/^(operating profit|financing profit|ebitda)\b/i, r('up', 'rel', 60, 2, 'Operating profit', 'operating profit growing', 'operating profit falling')],
   [/^(opm|financing margin|operating margin|ebitda margin)/i, r('up', 'pts', 5, 0.3, 'Margin', 'margin widening', 'margin narrowing')],
-  [/^other income/i, neutral('Other income', 'Income from outside the business (treasury, one-offs): not coloured; a big rise can flatter profit, so the tooltip warns when it is a large part of profit before tax.')],
+  [/^other income/i, neutral('Other income', 'This income comes from outside the business, such as treasury gains or one-offs. It can flatter profit, and you will see a warning when it is a large part of profit before tax.')],
   [/^interest coverage/i, r('up', 'rel', 30, 3, 'Interest coverage', 'more profit per rupee of interest', 'less profit per rupee of interest')],
   [/^interest\b/i, r('down', 'rel', 40, 3, 'Interest', 'more interest to pay', 'less interest to pay')],
-  [/^depreciation/i, neutral('Depreciation', 'Rises with new plant and machinery: neither good nor bad by itself.')],
+  [/^depreciation/i, neutral('Depreciation', 'This rises with new plant and machinery, which is neither good nor bad by itself.')],
   [/^profit before tax/i, r('up', 'rel', 60, 2, 'Profit before tax', 'profit growing', 'profit falling')],
   [/^tax\b/i, neutral('Tax rate', 'A change in the tax rate is rarely good or bad by itself.')],
   [/^(net profit|profit after tax|pat)\b/i, r('up', 'rel', 60, 2, 'Net profit', 'profit growing', 'profit falling')],
   [/^eps/i, r('up', 'rel', 60, 2, 'EPS', 'earnings per share growing', 'earnings per share falling')],
-  [/^dividend payout/i, neutral('Dividend payout', 'How much of profit is paid out: a choice, neither good nor bad by itself.')],
-  [/^(exceptional|extraordinary|profit from assoc|minority)/i, neutral('One-off line', 'One-off or not the company’s own business: not coloured.')],
+  [/^dividend payout/i, neutral('Dividend payout', 'How much profit to pay out is a company’s choice, and is neither good nor bad by itself.')],
+  [/^(exceptional|extraordinary|profit from assoc|minority)/i, neutral('One-off line', 'This is a one-off item or comes from outside the company’s main business.')],
   [/npa/i, r('down', 'pts', 1, 0.05, 'NPA', 'bad loans rising', 'bad loans falling')],
   // Balance sheet.
-  [/^(equity( share)? capital|share capital)/i, r('down', 'rel', 10, 0.5, 'Equity capital', 'new shares issued (dilution)', 'shares bought back', { soft: true, note: 'A rise is usually new shares (dilution); a bonus issue or a split raises it too without diluting anyone.' })],
-  [/^(no\.? of (equity )?shares|number of shares|shares outstanding)/i, r('down', 'rel', 10, 0.5, 'Number of shares', 'more shares (dilution)', 'fewer shares (buyback)', { soft: true, note: 'A split or bonus multiplies the count without diluting anyone.' })],
+  [/^(equity( share)? capital|share capital)/i, r('down', 'rel', 10, 0.5, 'Equity capital', 'new shares issued (dilution)', 'shares bought back', { soft: true, note: 'A rise usually means new shares, which dilute existing holders. A bonus issue or split also raises it, but without dilution.' })],
+  [/^(no\.? of (equity )?shares|number of shares|shares outstanding)/i, r('down', 'rel', 10, 0.5, 'Number of shares', 'more shares (dilution)', 'fewer shares (buyback)', { soft: true, note: 'A split or bonus multiplies the share count without diluting anyone.' })],
   [/^reserves/i, r('up', 'rel', 30, 2, 'Reserves', 'retained profit building up', 'reserves shrinking')],
   [/^borrowings?\b|^(total )?debt\b/i, r('down', 'rel', 40, 3, 'Borrowings', 'more debt', 'debt paid down')],
   [/^deposits/i, r('up', 'rel', 30, 2, 'Deposits', 'the bank’s deposits growing', 'deposits shrinking')],
-  [/^(other liabilities|total liabilities|fixed assets|net block|gross block|cwip|capital work|investments|other assets|total assets)/i, neutral('Balance-sheet line', 'Grows with the business: neither good nor bad by itself.')],
+  [/^(other liabilities|total liabilities|fixed assets|net block|gross block|cwip|capital work|investments|other assets|total assets)/i, neutral('Balance-sheet line', 'This grows with the business and is neither good nor bad by itself.')],
   // Cash flow.
   [/operating activit/i, r('up', 'rel', 60, 2, 'Cash from operations', 'more cash from the business', 'less cash from the business')],
-  [/investing activit/i, neutral('Cash from investing', 'Usually negative: money put into plant and investments. Neither good nor bad by itself.')],
-  [/financing activit/i, neutral('Cash from financing', 'Negative can be debt repaid (good) or dividends; positive can be new debt or shares: not coloured.')],
+  [/investing activit/i, neutral('Cash from investing', 'This is usually negative because the company is investing in plant and other assets. It is neither good nor bad by itself.')],
+  [/financing activit/i, neutral('Cash from financing', 'A negative figure can mean debt was repaid or dividends were paid. A positive figure can mean new debt or new shares.')],
   [/^free cash flow/i, r('up', 'rel', 60, 2, 'Free cash flow', 'more cash left after capex', 'less cash left after capex')],
-  [/^net cash flow/i, neutral('Net cash flow', 'The year’s change in cash, after every use of it: not coloured.')],
+  [/^net cash flow/i, neutral('Net cash flow', 'This is the year’s change in cash after all spending.')],
   [/^cfo\s*\/|^cash from operations?\s*\//i, r('up', 'pts', 20, 2, 'Cash conversion', 'more of profit turning into cash', 'less of profit turning into cash')],
   // Ratios.
   [/cash conversion cycle/i, r('down', 'days', 30, 3, 'Cash conversion cycle', 'cash tied up longer', 'cash tied up for less time')],
   [/debtor days|receivable days/i, r('down', 'days', 30, 3, 'Debtor days', 'customers paying slower', 'customers paying faster')],
   [/inventory days/i, r('down', 'days', 30, 3, 'Inventory days', 'stock sitting longer', 'stock moving faster')],
-  [/days payable|payable days/i, neutral('Days payable', 'Paying suppliers later frees cash but can mean strain: not coloured.')],
+  [/days payable|payable days/i, neutral('Days payable', 'Paying suppliers later frees up cash, but it can also be a sign of strain.')],
   [/working capital days/i, r('down', 'days', 30, 3, 'Working capital days', 'more cash tied up in working capital', 'less cash tied up in working capital')],
   [/^(roce|roe|roa|return on)/i, r('up', 'pts', 5, 0.3, 'Return ratio', 'returns improving', 'returns falling')],
   [/^(debt\s*\/\s*equity|debt to equity)/i, r('down', 'rel', 40, 3, 'Debt to equity', 'more leverage', 'less leverage')],
   // Shareholding.
   [/pledg/i, r('down', 'pts', 3, 0.05, 'Pledged shares', 'more of the promoters’ shares pledged', 'fewer pledged')],
   [/^promoters?/i, r('up', 'pts', 3, 0.05, 'Promoter holding', 'promoters buying', 'promoters selling', { soft: true })],
-  [/^fiis?\b|^foreign/i, r('up', 'pts', 3, 0.05, 'FII holding', 'foreign institutions buying', 'foreign institutions selling', { soft: true, note: 'Institutions buying is usually read as support for the stock, a softer signal than the promoters’.' })],
-  [/^diis?\b|^domestic/i, r('up', 'pts', 3, 0.05, 'DII holding', 'mutual funds and insurers buying', 'mutual funds and insurers selling', { soft: true, note: 'Institutions buying is usually read as support for the stock, a softer signal than the promoters’.' })],
-  [/^(public|retail|government|others)/i, neutral('Holding', 'Moves as the promoters and institutions buy or sell: not coloured.')],
-  [/no\.? of shareholders/i, neutral('Shareholders', 'More shareholders can be interest or retail froth: not coloured.')],
+  [/^fiis?\b|^foreign/i, r('up', 'pts', 3, 0.05, 'FII holding', 'foreign institutions buying', 'foreign institutions selling', { soft: true, note: 'Buying by institutions is usually seen as support for the stock, though it is a weaker signal than buying by promoters.' })],
+  [/^diis?\b|^domestic/i, r('up', 'pts', 3, 0.05, 'DII holding', 'mutual funds and insurers buying', 'mutual funds and insurers selling', { soft: true, note: 'Buying by institutions is usually seen as support for the stock, though it is a weaker signal than buying by promoters.' })],
+  [/^(public|retail|government|others)/i, neutral('Holding', 'This moves as promoters and institutions buy or sell.')],
+  [/no\.? of shareholders/i, neutral('Shareholders', 'More shareholders can mean real interest or just retail froth.')],
 ];
 
 /** A line's rule, a bank's where it reads otherwise; an unknown line is neutral. */
@@ -107,7 +107,7 @@ export function ruleOf(label: string, bank = false): Rule {
   const name = label.trim();
   if (bank) for (const [re, rule] of BANK) if (re.test(name)) return rule;
   for (const [re, rule] of RULES) if (re.test(name)) return rule;
-  return neutral(name, 'Not coloured.');
+  return neutral(name, 'This line has no clear good or bad direction.');
 }
 
 /** A bank's or NBFC's table: Screener shows them with revenue, financing profit and margin, deposits, NPAs. */
@@ -168,7 +168,7 @@ export function heatLine(section: string, columns: readonly string[], label: str
       // Other income: no colour, but a caution where it is a large part of profit.
       const pbt = ctx.pbt?.[i];
       if (/^other income/i.test(label.trim()) && pbt != null && pbt > 0 && v > 0 && v / pbt >= 0.25) {
-        return { t: 0, warn: true, tip: `Other income is ${num((v / pbt) * 100)}% of profit before tax: a large part of profit is not from the business — check it is not a one-off.` };
+        return { t: 0, warn: true, tip: `Other income is ${num((v / pbt) * 100)}% of profit before tax, so much of the profit is not from the main business. Check whether it is a one-off.` };
       }
       return null;
     }
@@ -181,7 +181,7 @@ export function heatLine(section: string, columns: readonly string[], label: str
       const before = (then / s0) * 100;
       const t = strength(share - before, rule, -1);
       const grew = then > 0 ? `${signed((v / then - 1) * 100)} ${basis.label}, sales ${signed((s / s0 - 1) * 100)}` : `${basis.label}`;
-      return { t, tip: `${what} ${grew}${vs}: ${num(share, 1)}% of sales from ${num(before, 1)}% — ${verdict(t, rule)}${t ? ` (${t > 0 ? rule.falling : rule.rising})` : ''}` };
+      return { t, tip: `${what} ${grew}${vs}. That is ${num(share, 1)}% of sales, from ${num(before, 1)}%: ${verdict(t, rule)}${t ? ` (${t > 0 ? rule.falling : rule.rising})` : ''}` };
     }
     const sign = rule.good === 'up' ? 1 : -1;
     if (rule.measure === 'pts') {

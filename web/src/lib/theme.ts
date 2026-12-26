@@ -101,17 +101,17 @@ export const VOLUME_CANDLES = { ref: 'volRef', size: 'volSize', exag: 'volExag',
 /** How volume candles stand (owner, 2026-12-23): `0` side by side, each taking the room its volume asks for, as
  *  Zerodha's; `1` evenly spaced, a heavy one over its neighbours. */
 export const VOLUME_SPACING = [
-  { value: '0', label: 'Side by side', tip: 'Heavy bars take more room, quiet ones less: none covers another. Volume columns stand under their candles' },
-  { value: '1', label: 'Overlapping', tip: 'Every bar gets the same room: time runs evenly, and a heavy candle reaches over its neighbours' },
+  { value: '0', label: 'Side by side', tip: 'High-volume candles get more room and quiet ones less, so none overlap. Volume columns line up below their candles.' },
+  { value: '1', label: 'Overlapping', tip: 'Every candle gets equal room, so time stays evenly spaced. High-volume candles overlap their neighbours.' },
 ];
 /** Side by side, a width cannot go by the bars on screen: it would change as the chart is scrolled. */
 export const VOLUME_WINDOWS = [
-  { value: '0', label: 'Last 100 bars', tip: 'Each bar against the typical volume of the 100 bars up to it' },
-  { value: '50', label: 'Last 50 bars', tip: 'Each bar against the typical volume of the 50 bars up to it: quicker to take a busier market as usual' },
+  { value: '0', label: 'Last 100 bars', tip: 'Compare each bar with the typical volume of the 100 bars up to it' },
+  { value: '50', label: 'Last 50 bars', tip: 'Compare each bar with the typical volume of the 50 bars up to it. This adapts faster when volume picks up.' },
 ];
 export const VOLUME_REFS = [
-  { value: '0', label: 'Visible range', tip: 'Every body against the typical volume of the bars on the chart: the widest are the heaviest days on screen' },
-  { value: '50', label: 'Rolling 50 bars', tip: 'Each body against the typical volume of the 50 bars up to it: a bar keeps its width however the chart is scrolled' },
+  { value: '0', label: 'Visible range', tip: 'Compare every bar with the typical volume of the bars on screen, so the widest are the highest-volume bars you can see' },
+  { value: '50', label: 'Rolling 50 bars', tip: 'Compare each bar with the typical volume of the 50 bars up to it, so its width does not change as you scroll' },
 ];
 
 /** What widens by volume, and how: volume candles' bodies and volume bars' stems alike. */

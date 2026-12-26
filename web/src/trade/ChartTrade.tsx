@@ -185,16 +185,16 @@ export function QuickTrade(props: { market: string; last: number | null; onOpen(
   };
   return (
     <div class="ct-quick" onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}>
-      <button class="ct-q ct-q-sell" data-tip={`Sell ${symbolOfMarket(props.market)} on paper (Shift+S): opens the order ticket`} aria-label="Sell" onClick={() => props.onOpen('sell', bid())}>
+      <button class="ct-q ct-q-sell" data-tip={`Open a paper order ticket to sell ${symbolOfMarket(props.market)} (Shift+S)`} aria-label="Sell" onClick={() => props.onOpen('sell', bid())}>
         <span class="ct-q-word">SELL</span>
         <span class="num">{inr(bid())}</span>
       </button>
       <Show when={spread() !== null}>
-        <span class="ct-q-spread num" data-tip="The spread: best ask less best bid, from NSE’s book">
+        <span class="ct-q-spread num" data-tip="Spread between the best bid and best ask in NSE’s order book">
           {inr(spread())}
         </span>
       </Show>
-      <button class="ct-q ct-q-buy" data-tip={`Buy ${symbolOfMarket(props.market)} on paper (Shift+B): opens the order ticket`} aria-label="Buy" onClick={() => props.onOpen('buy', ask())}>
+      <button class="ct-q ct-q-buy" data-tip={`Open a paper order ticket to buy ${symbolOfMarket(props.market)} (Shift+B)`} aria-label="Buy" onClick={() => props.onOpen('buy', ask())}>
         <span class="ct-q-word">BUY</span>
         <span class="num">{inr(ask())}</span>
       </button>
@@ -207,15 +207,15 @@ export function QuickTrade(props: { market: string; last: number | null; onOpen(
 /** What a line's × cancels: the order, one rung of a ladder, a breakout, or an older ladder's unfilled rungs. */
 const xWords = (s: Record<string, string | number | boolean>): string =>
   s.pkind !== 'entry'
-    ? /^Leg \d+ · buy /.test(String(s.tip ?? '')) ? `${s.tip}: × cancels this leg only (the other legs and their stops stay)` : 'Cancel this paper order'
-    : String(s.eid).startsWith('b') ? 'Cancel this paper breakout' : 'Cancel the ladder’s unfilled legs (the shares bought keep their stop)';
+    ? /^Leg \d+ · buy /.test(String(s.tip ?? '')) ? `${s.tip}. Click × to cancel this leg only. Other legs and their stops stay in place.` : 'Cancel this paper order'
+    : String(s.eid).startsWith('b') ? 'Cancel this paper breakout' : 'Cancel the ladder’s unfilled legs. Shares already bought keep their stop.';
 
 /** A working paper order's ×, beside its line's label at the right; a line with only a tip (a ladder's stop orders) shows an ⓘ with it. */
 export function PaperLineX(props: { style: Record<string, string | number | boolean>; label: string | null; y: number; right: number; onEnter(): void; onLeave(): void }) {
   return (
     <div class="ct-x" style={{ top: `${props.y + 3}px`, right: `${props.right}px` }} onPointerEnter={props.onEnter} onPointerLeave={props.onLeave} onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}>
       {props.style.cancel ? (
-        <button aria-label={xWords(props.style)} data-tip={`${xWords(props.style)}${props.style.oid ? ' (drag its line to move it)' : ''}`} onClick={() => void cancelLine(props.style, props.label)}>
+        <button aria-label={xWords(props.style)} data-tip={`${xWords(props.style)}${props.style.oid ? `${xWords(props.style).endsWith('.') ? '' : '.'} Drag its line to change the price.` : ''}`} onClick={() => void cancelLine(props.style, props.label)}>
           ×
         </button>
       ) : (
@@ -230,42 +230,42 @@ export function PaperLineX(props: { style: Record<string, string | number | bool
 // ---------------------------------------------------------------- the ticket
 
 const TYPES: { id: OrderType; label: string; tip: string }[] = [
-  { id: 'market', label: 'Market', tip: 'At the best price now' },
-  { id: 'limit', label: 'Limit', tip: 'At this price or better' },
-  { id: 'stop', label: 'Stop', tip: 'A market order once the trigger trades (SL-M)' },
-  { id: 'stopLimit', label: 'Stop-limit', tip: 'A limit order once the trigger trades (SL)' },
+  { id: 'market', label: 'Market', tip: 'Buy or sell now at the best available price' },
+  { id: 'limit', label: 'Limit', tip: 'Buy or sell at this price or better' },
+  { id: 'stop', label: 'Stop', tip: 'Places a market order once price reaches the trigger (SL-M)' },
+  { id: 'stopLimit', label: 'Stop-limit', tip: 'Places a limit order once price reaches the trigger (SL)' },
 ];
 /** Breakout and ladder: order types too, after the four in the one flat list of the type's select (paper buys only). */
 const ENTRIES: { id: EntryMode; label: string; tip: string }[] = [
-  { id: 'breakout', label: 'Breakout', tip: 'Breakout: buys when the price crosses a level — on touch, or on a 5-min close above it' },
-  { id: 'ladder', label: 'Ladder', tip: 'Ladder: limit buys a gap apart going down, each its own trade with its own stop' },
+  { id: 'breakout', label: 'Breakout', tip: 'Breakout: buys when price crosses your level, either on touch or on a 5-min close above it' },
+  { id: 'ladder', label: 'Ladder', tip: 'Ladder: spreads limit buys at lower and lower prices. Each leg is a separate trade with its own stop.' },
 ];
 const BREAKOUT_ON: { id: 'touch' | 'close5m'; label: string; tip: string }[] = [
-  { id: 'touch', label: 'On touch', tip: 'A stop-limit at the broker: it buys as the price trades through the level' },
-  { id: 'close5m', label: '5-min close', tip: 'Stonky waits for a completed 5-minute bar closing above the level, then places a limit' },
+  { id: 'touch', label: 'On touch', tip: 'Buys as price trades through the level, using a stop-limit order at the broker' },
+  { id: 'close5m', label: '5-min close', tip: 'Waits for a 5-min bar to close above the level, then places a limit order' },
 ];
 const VALIDITIES: { id: 'day' | 'gtc'; label: string; tip: string }[] = [
-  { id: 'day', label: 'Today', tip: 'Waits until the day’s end' },
-  { id: 'gtc', label: 'Until cancelled', tip: 'Placed again each session until it buys or you cancel it' },
+  { id: 'day', label: 'Today', tip: 'Stays active until the end of the day' },
+  { id: 'gtc', label: 'Until cancelled', tip: 'Placed again each session until it fills or you cancel it' },
 ];
 const LAD_INPUTS: { id: LadderInput; label: string; tip: string }[] = [
-  { id: 'gap', label: 'Gap', tip: 'A start price, a gap between legs and a count: legs going down from the start' },
-  { id: 'range', label: 'Range', tip: 'Two prices and a count: legs evenly spaced between them' },
+  { id: 'gap', label: 'Gap', tip: 'Set a start price, the gap between legs and the number of legs. Each leg sits below the one before.' },
+  { id: 'range', label: 'Range', tip: 'Set two prices and the number of legs. The legs are spaced evenly between them.' },
 ];
 const GAP_UNITS: { id: GapUnit; label: string; tip: string }[] = [
-  { id: 'pct', label: '%', tip: 'The gap as a percent of the start price' },
-  { id: 'rs', label: '₹', tip: 'The gap in rupees' },
+  { id: 'pct', label: '%', tip: 'Set the gap as a percent of the start price' },
+  { id: 'rs', label: '₹', tip: 'Set the gap in rupees' },
 ];
 const STOP_MODES: { id: LevelMode; label: string; tip: string }[] = [
-  { id: 'pct', label: '%', tip: 'Each leg’s stop a percent below its own buy' },
-  { id: 'rs', label: '₹', tip: 'Each leg’s stop rupees below its own buy' },
-  { id: 'same', label: 'Same', tip: 'One stop price for every leg' },
+  { id: 'pct', label: '%', tip: 'Set each leg’s stop as a percent below its own buy price' },
+  { id: 'rs', label: '₹', tip: 'Set each leg’s stop in rupees below its own buy price' },
+  { id: 'same', label: 'Same', tip: 'Use one stop price for every leg' },
 ];
 const TARGET_MODES: { id: LevelMode | 'none'; label: string; tip: string }[] = [
-  { id: 'none', label: 'None', tip: 'No target: each leg exits on its stop, your exit or the square-off' },
-  { id: 'pct', label: '%', tip: 'Each leg’s target a percent above its own buy: it sells that leg’s shares' },
-  { id: 'rs', label: '₹', tip: 'Each leg’s target rupees above its own buy' },
-  { id: 'same', label: 'Same', tip: 'One target price for every leg' },
+  { id: 'none', label: 'None', tip: 'Set no target. Each leg exits at its stop, when you close it or at the square-off.' },
+  { id: 'pct', label: '%', tip: 'Set each leg’s target as a percent above its own buy price. It sells only that leg’s shares.' },
+  { id: 'rs', label: '₹', tip: 'Set each leg’s target in rupees above its own buy price' },
+  { id: 'same', label: 'Same', tip: 'Use one target price for every leg' },
 ];
 /** The ticket opens as the quick popover from the BUY/SELL buttons until "Expand" is chosen; then as the panel. */
 const FULL_KEY = 'tradoor:ticket-full';
@@ -962,8 +962,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     const by = stopBy();
     const r = stopRules();
     const words = by === 'dayLow' ? 'today’s low' : by === 'atr' ? `${r.atrStopMult} × daily ATR` : `${r.minStopPct}% below the entry`;
-    const sl = t().stopLoss !== null ? ` At the broker it is a stop-limit, its limit ${rules()?.slLimitGapPct ?? 0.5}% lower (₹${inr(onTick(t().stopLoss! * (1 - (rules()?.slLimitGapPct ?? 0.5) / 100), tick(), 'down'))}).` : '';
-    return `The rulebook’s stop: the farthest of today’s low, ${r.minStopPct}% and ${r.atrStopMult} × daily ATR — here ${words}${day() ? '' : ' (today’s low and ATR come from Trade Plan; this stock is not on it)'}. It follows the entry until you move it.${sl}`;
+    const sl = t().stopLoss !== null ? ` At the broker this is a stop-limit order with its limit ${rules()?.slLimitGapPct ?? 0.5}% lower (₹${inr(onTick(t().stopLoss! * (1 - (rules()?.slLimitGapPct ?? 0.5) / 100), tick(), 'down'))}).` : '';
+    return `Set by your trading rules: the lowest of today’s low, ${r.minStopPct}% below entry and ${r.atrStopMult} × daily ATR below entry. Here it is ${words}${day() ? '' : ' (today’s low and ATR are not available, as this stock is not in the Trade Plan)'}. It moves with the entry until you change it.${sl}`;
   };
 
   const reward = () => {
@@ -980,7 +980,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   /** The exit area's toggle: what it folds to, a caret, and the area below it open or not. */
   const ExitToggle = (p: { text: string }) => (
     <Show when={exitable()} fallback={<span>{p.text}</span>}>
-      <button class="ct-exit-toggle" aria-expanded={exitOpen()} aria-controls="ct-exitbox" data-tip="Exit plan: all at the target, Thirds, the Rulebook, or your own targets; breakeven, a trail, a time exit" onClick={() => setExitOpen(!exitOpen())}>
+      <button class="ct-exit-toggle" aria-expanded={exitOpen()} aria-controls="ct-exitbox" data-tip="Choose how to exit: everything at the target, Thirds, Rulebook or your own targets. You can add a breakeven stop, a trailing stop or a time exit." onClick={() => setExitOpen(!exitOpen())}>
         <span aria-hidden="true">{exitOpen() ? '▾' : '▸'}</span>
         <span class="ct-exit-text">{p.text}</span>
       </button>
@@ -998,10 +998,10 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     return ` · exits: ${[...parts, ...(d.breakeven ? ['breakeven after TP1'] : []), ...extra].join(', ')}`;
   };
   const TRAIL_KINDS: { id: TrailKind; label: string; tip: string; step: number }[] = [
-    { id: 'emaAtr', label: 'EMA − ATR', tip: 'Trail: the 5-min EMA less k × ATR(14), the rulebook’s trail', step: 0.1 },
-    { id: 'atr', label: 'ATR', tip: 'Trail: the best 5-min bar less k × ATR(14)', step: 0.1 },
-    { id: 'pct', label: '%', tip: 'Trail: a percent under the best price since it started', step: 0.1 },
-    { id: 'points', label: '₹', tip: 'Trail: rupees under the best price since it started', step: 0.5 },
+    { id: 'emaAtr', label: 'EMA − ATR', tip: 'Trail the stop k × ATR(14) below the 5-min EMA, as in your trading rules', step: 0.1 },
+    { id: 'atr', label: 'ATR', tip: 'Trail the stop k × ATR(14) below the best 5-min bar', step: 0.1 },
+    { id: 'pct', label: '%', tip: 'Trail the stop a set percent below the highest price since the trail started', step: 0.1 },
+    { id: 'points', label: '₹', tip: 'Trail the stop a set number of rupees below the highest price since the trail started', step: 0.5 },
   ];
   /** The exit area opened: the presets, a plan's targets as a small table, then breakeven, a trail and a time exit. */
   const ExitBox = () => {
@@ -1027,7 +1027,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             <thead>
               <tr>
                 <th scope="col" aria-label="Target" />
-                <th scope="col" data-tip="A price, an R multiple of the stop’s distance (1.5r) or a move (4%)">At</th>
+                <th scope="col" data-tip="Enter a price, a multiple of your stop distance (1.5r) or a percent move (4%)">At</th>
                 <th scope="col">%</th>
                 <th scope="col">Shares</th>
                 <th scope="col">Reward</th>
@@ -1044,7 +1044,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                         class="ct-tp-in"
                         inputMode="decimal"
                         aria-label={`Target ${i() + 1}: a price, R (1.5r) or a move (4%)`}
-                        title={trOf(i()) ? `₹${inr(trOf(i())!.price)}` : 'Merged into the target before: too few shares'}
+                        title={trOf(i()) ? `₹${inr(trOf(i())!.price)}` : 'Merged with the target before it, because there are too few shares to split'}
                         value={atText(r.at)}
                         onFocus={(e) => e.currentTarget.select()}
                         onChange={(e) => {
@@ -1108,13 +1108,13 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         </Show>
         <div class="ct-opts">
           <Show when={planned()}>
-            <label class="ct-check" data-tip="When the first target sells, the stop goes to the entry">
+            <label class="ct-check" data-tip="Move the stop to your entry price once the first target sells">
               <input type="checkbox" checked={exit().breakeven} onChange={(e) => editExit({ breakeven: e.currentTarget.checked })} />
               <span>Breakeven after TP1</span>
             </label>
           </Show>
           <div class="ct-opt ct-opt-trail">
-            <label class="ct-check" data-tip={planned() && exit().rows.length ? 'The stop follows the price up once the first target sells' : 'The stop follows the price up from the fill'}>
+            <label class="ct-check" data-tip={planned() && exit().rows.length ? 'Raise the stop as price rises, starting once the first target sells' : 'Raise the stop as price rises, starting from the fill'}>
               <input type="checkbox" checked={!!exit().trail} onChange={(e) => editExit({ trail: e.currentTarget.checked ? trailFor('emaAtr') : null })} />
               <span>Trail</span>
             </label>
@@ -1128,7 +1128,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             </Show>
           </div>
           <div class="ct-opt ct-opt-time">
-            <label class="ct-check" data-tip={`Everything out at this time${t().product === 'intraday' ? `, before the ${rules()?.squareOff ?? '15:15'} square-off` : ''}`}>
+            <label class="ct-check" data-tip={`Sell everything left at this time${t().product === 'intraday' ? `, before the ${rules()?.squareOff ?? '15:15'} square-off` : ''}`}>
               <input type="checkbox" checked={!!exit().timeAt} onChange={(e) => editExit({ timeAt: e.currentTarget.checked ? '15:00' : null })} />
               <span>Time exit</span>
             </label>
@@ -1177,7 +1177,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           valueText={p.value !== null ? priceText(p.label, p.value, last()) : `${p.label}: not set`}
           ticks={priceTicks(centre()!, range())}
           onInput={(v) => p.onSet(onTick(v, tick()))}
-          box={{ text: p.value === null ? '' : inr(p.value), pre: '₹', label: p.label, hint: 'A price', parse, onTyped: (v) => p.onSet(v) }}
+          box={{ text: p.value === null ? '' : inr(p.value), pre: '₹', label: p.label, hint: 'Enter a price', parse, onTyped: (v) => p.onSet(v) }}
           out={
             <>
               <span>{vsLastWords(p.value, last())}</span>
@@ -1198,7 +1198,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     >
       <Show when={t().type === 'market'}>
         <Row label="Price" field="price" sub={`≈ ₹${inr(last())}`}>
-          <span class="ct-market" data-tip="A market order fills at the best price now">
+          <span class="ct-market" data-tip="A market order fills at the best available price">
             Market
           </span>
         </Row>
@@ -1237,7 +1237,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         valueText={`${riskText(pct(), rs())}${eff() !== null ? `; after the market regime ${Number(eff()!.toFixed(2))} percent` : ''}`}
         ticks={RISK_TICKS.filter((x) => x <= range().max).map((x) => ({ at: x, label: x >= 1 && Number.isInteger(x) ? `${x}%` : String(x) }))}
         onInput={take}
-        box={{ text: pct().toFixed(2), post: '%', label: 'Risk, percent of capital', hint: 'A percent of capital (0.5), or rupees with ₹ (₹5000)', parse: (s) => parseRisk(s, capital(), range()), onTyped: take }}
+        box={{ text: pct().toFixed(2), post: '%', label: 'Risk, percent of capital', hint: 'Enter a percent of capital (0.5) or an amount in rupees (₹5000)', parse: (s) => parseRisk(s, capital(), range()), onTyped: take }}
         out={
           <Show
             when={eff() !== null}
@@ -1283,9 +1283,9 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       return v && e() !== null && t().stopLoss !== null ? stopVerdict(e()!, t().stopLoss!, v, side()) : null;
     };
     const units = () => [
-      { id: 'pct' as StopUnit, label: '%', tip: 'The stop’s distance as a percent of the entry' },
-      { id: 'rs' as StopUnit, label: '₹', tip: 'The stop’s distance in rupees a share' },
-      ...(sigma() ? [{ id: 'sigma' as StopUnit, label: '× move', tip: 'The stop’s distance in normal days’ moves (this stock’s volatility forecast): under 1× is noise' }] : []),
+      { id: 'pct' as StopUnit, label: '%', tip: 'Set the stop as a percent from the entry' },
+      { id: 'rs' as StopUnit, label: '₹', tip: 'Set the stop as rupees per share from the entry' },
+      ...(sigma() ? [{ id: 'sigma' as StopUnit, label: '× move', tip: 'Set the stop in normal days’ moves, based on this stock’s volatility forecast. A stop closer than 1× is within normal noise.' }] : []),
     ];
     return (
       <Show
@@ -1320,7 +1320,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             pre: u() === 'rs' ? '₹' : undefined,
             post: u() === 'pct' ? '%' : u() === 'sigma' ? '×' : undefined,
             label: u() === 'pct' ? 'Stop, percent from the entry' : u() === 'rs' ? 'Stop, rupees a share from the entry' : 'Stop, normal days’ moves from the entry',
-            hint: 'In this unit (2), with its mark (2% or 1.5×), or the stop’s price (₹1462)',
+            hint: 'Enter a distance in this unit (2, 2% or 1.5×) or a stop price (₹1462)',
             parse: (s) => parseStop(s, { side: side(), entry: e(), unit: u(), sigmaPct: sigma(), tick: tick(), max: range().max }),
             onTyped: (price) => typed('stopLoss', price),
           }}
@@ -1331,7 +1331,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   <>
                     at <b>₹{inr(t().stopLoss)}</b>
                     {d() !== null ? ` · ${distanceText(e(), t().stopLoss)} · ₹${inr(d())}/sh` : ''}
-                    <Show when={stopBy()} fallback={!stopRequired() ? <button class="ct-x-mini ct-sl-x" aria-label="Remove the stop-loss" data-tip="No stop-loss" onClick={() => set({ stopOn: false })}>×</button> : undefined}>
+                    <Show when={stopBy()} fallback={!stopRequired() ? <button class="ct-x-mini ct-sl-x" aria-label="Remove the stop-loss" data-tip="Remove the stop-loss" onClick={() => set({ stopOn: false })}>×</button> : undefined}>
                       {' '}
                       <span class="ct-rule" tabIndex={0} data-tip={stopRuleTip()}>
                         rule
@@ -1360,7 +1360,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       <Show
         when={!planned()}
         fallback={
-          <Leg kind="target" label="Exit plan" field="target" help={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)} max${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : words().hint} helpTip="Made if every target is hit (the trailed rest not counted), and that over the risk">
+          <Leg kind="target" label="Exit plan" field="target" help={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)} max${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : words().hint} helpTip="Your profit if every target is hit, and that profit as a multiple of your risk. Shares left on the trail are not counted.">
             <span class="ct-box ct-box-static ct-exit-what">
               <ExitToggle text={words().line} />
             </span>
@@ -1371,7 +1371,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           when={t().targetOn}
           fallback={
             <Row label="Target" field="target" sub="optional: it sells all the shares there">
-              <button class="ct-add" data-tip="An optional target, at 2R: then slide it" onClick={() => (setTargetR(2), set({ targetOn: true }))}>
+              <button class="ct-add" data-tip="Add an optional target at 2R, then drag the slider to adjust it" onClick={() => (setTargetR(2), set({ targetOn: true }))}>
                 + Add target
               </button>
             </Row>
@@ -1387,11 +1387,11 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             ticks={R_TICKS.map((x) => ({ at: x, label: `${x}R` }))}
             onInput={(v) => setTargetR(v)}
             head={
-              <button class="ct-x-mini" aria-label="Remove the target" data-tip="No target" onClick={() => set({ targetOn: false })}>
+              <button class="ct-x-mini" aria-label="Remove the target" data-tip="Remove the target" onClick={() => set({ targetOn: false })}>
                 ×
               </button>
             }
-            box={{ text: r() === null ? '' : r()!.toFixed(1), post: 'R', label: 'Target, R multiples of the stop’s distance', hint: 'R (2 or 2R), or the target’s price (₹1650)', parse: (s) => parseTargetR(s, { side: side(), entry: e(), stop: stop() }), onTyped: (v) => setTargetR(Math.round(v * 100) / 100) }}
+            box={{ text: r() === null ? '' : r()!.toFixed(1), post: 'R', label: 'Target, R multiples of the stop’s distance', hint: 'Enter an R-multiple (2 or 2R) or a target price (₹1650)', parse: (s) => parseTargetR(s, { side: side(), entry: e(), stop: stop() }), onTyped: (v) => setTargetR(Math.round(v * 100) / 100) }}
             out={
               <>
                 <span>
@@ -1438,7 +1438,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             fallback={
               <Show when={sellable()} fallback={riskRs() !== null ? `₹${inr(riskRs(), 0)} risk${mode() === 'ladder' ? ' if all fill' : ''}${riskPct() !== null ? ` · ${riskPct()!.toFixed(2)}%` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}>
                 {(f) => (
-                  <span data-tip={f().managed ? 'The managed position is exited from Positions' : 'Paper sells close what is held'}>
+                  <span data-tip={f().managed ? 'Exit this managed position from the Positions table' : 'A paper sell can only close shares you hold'}>
                     Sellable {f().sellable.cnc} CNC · {f().sellable.intraday} MIS · {f().sellable.mtf} MTF
                   </span>
                 )}
@@ -1462,7 +1462,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             </Show>
           </Show>
         </span>
-        <Show when={!(gapIn() && !ed().sameQty)} fallback={<span class="ct-box ct-box-static num" data-tip="The legs’ shares, typed in the Ladder preview">{(t().qty ?? 0).toLocaleString('en-IN')}</span>}>
+        <Show when={!(gapIn() && !ed().sameQty)} fallback={<span class="ct-box ct-box-static num" data-tip="Total shares across the legs, entered in the Ladder preview">{(t().qty ?? 0).toLocaleString('en-IN')}</span>}>
           <Stepper pm label={gapIn() ? 'Shares per leg' : 'Quantity'} value={gapIn() ? ed().rungQty : t().qty} step={gapIn() ? lot() : Math.max(1, lot())} whole onChange={nudge} />
         </Show>
         <Err text={err('qty')} />
@@ -1556,7 +1556,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         sub={`${rows().length || ed().rungs} orders · ${gapLine()}`}
         aside={
           <Show when={!editable() && rows().length > FEW}>
-            <button class="ct-icon ct-lt-all" aria-pressed={allRungs()} aria-label={allRungs() ? 'Show the first ten legs' : 'Show every leg'} data-tip={allRungs() ? 'Show the first ten' : 'Show every leg'} onClick={() => setAllRungs(!allRungs())}>
+            <button class="ct-icon ct-lt-all" aria-pressed={allRungs()} aria-label={allRungs() ? 'Show the first ten legs' : 'Show every leg'} data-tip={allRungs() ? 'Show only the first 10 legs' : 'Show every leg'} onClick={() => setAllRungs(!allRungs())}>
               <I n={allRungs() ? 'shrink' : 'expand'} />
             </button>
           </Show>
@@ -1569,14 +1569,14 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                 <tr>
                   <th scope="col">#</th>
                   <th scope="col">Buy price</th>
-                  <th scope="col" data-tip={editable() ? 'Each leg’s shares: type them here' : 'Each leg’s shares (Same qty: one quantity for all)'}>
+                  <th scope="col" data-tip={editable() ? 'Enter the number of shares for each leg' : 'Shares in each leg. In a gap ladder, turn off Same quantity per leg to enter them yourself.'}>
                     Qty
                   </th>
-                  <th scope="col" data-tip="Each leg’s own stop-loss, from its own buy: it goes in when that leg fills, for its shares only">
+                  <th scope="col" data-tip="Each leg’s stop, measured from its own buy price. It is placed when that leg fills and covers only its shares.">
                     Stop
                   </th>
                   <Show when={tlevel()}>
-                    <th scope="col" data-tip="Each leg’s own target, from its own buy: it sells that leg’s shares only">
+                    <th scope="col" data-tip="Each leg’s target, measured from its own buy price. It sells only that leg’s shares.">
                       Target
                     </th>
                   </Show>
@@ -1592,7 +1592,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                         <th scope="row">{i() + 1}</th>
                         <td>{editable() ? cell(i(), 'price', r.base) : inr(r.price)}</td>
                         <td>{editable() ? cell(i(), 'qty', ed().rungQty) : r.qty ? r.qty.toLocaleString('en-IN') : '–'}</td>
-                        <td class="ct-rl-sl" data-tip={stop() !== null && r.qty > 0 ? `Risk ₹${inr((r.price - stop()!) * r.qty, 0)} on this leg${tAll() ? ` · its target ₹${inr(rungTarget(r.price, tAll()!, tick()))}` : ''}` : undefined}>
+                        <td class="ct-rl-sl" data-tip={stop() !== null && r.qty > 0 ? `You risk ₹${inr((r.price - stop()!) * r.qty, 0)} on this leg${tAll() ? `. Its target is ₹${inr(rungTarget(r.price, tAll()!, tick()))}.` : ''}` : undefined}>
                           {stop() !== null ? inr(stop()) : '–'}
                         </td>
                         <Show when={tlevel()}>
@@ -1662,7 +1662,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         <Show
           when={riskRs() !== null || side() === 'buy'}
           fallback={
-            <div data-tip="The order’s value: price × quantity">
+            <div data-tip="Total order value: price × quantity">
               <dt>
                 <I n="wallet" /> Order value
               </dt>
@@ -1670,7 +1670,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             </div>
           }
         >
-          <div data-tip={`Lost if ${mode() === 'ladder' ? 'every leg fills and each hits its own stop' : 'the stop-loss is hit'}${riskPct() !== null ? `: ${riskPct()!.toFixed(2)}% of capital` : ''}${capNote() ? ' (the size is capped by the largest position)' : ''}`}>
+          <div data-tip={`Your loss if ${mode() === 'ladder' ? 'every leg fills and hits its own stop' : 'the stop-loss is hit'}${riskPct() !== null ? `: ${riskPct()!.toFixed(2)}% of capital` : ''}${capNote() ? ' (quantity is capped by your largest position size)' : ''}`}>
             <dt>
               <I n="shield" /> Max risk{riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}
             </dt>
@@ -1678,13 +1678,13 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           </div>
         </Show>
         <Show when={bracketable()}>
-          <div data-tip={planned() ? 'Made if every target is hit (the trailed rest not counted)' : mode() === 'ladder' ? 'Made if every leg fills and each sells at its own target' : 'Made if the target is hit: all the shares are sold there'}>
+          <div data-tip={planned() ? 'Your profit if every target is hit. Shares left on the trail are not counted.' : mode() === 'ladder' ? 'Your profit if every leg fills and sells at its own target' : 'Your profit if the target is hit and all shares are sold there'}>
             <dt>
               <I n="target" /> {planned() && tranches().length > 1 ? 'Max reward' : 'Potential reward'}
             </dt>
             <dd class="ct-good">{reward() ? `₹${inr(reward()!.rs, 0)}` : '–'}</dd>
           </div>
-          <div data-tip="Risk : reward, to the target">
+          <div data-tip="Your potential loss compared with your potential profit at the target">
             <dt>
               <I n="scale" /> Risk : Reward
             </dt>
@@ -1695,14 +1695,14 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             </dd>
           </div>
         </Show>
-        <div data-tip={`${t().product === 'intraday' ? `Intraday at ${facts()?.misLeverage ?? 5}×` : t().product === 'mtf' ? `MTF at ${mtf().leverage ?? 4}×` : 'Delivery: paid in full'} · value ₹${inr(notional(), 0)} · the paper account’s free money ${risk()?.paper ? `₹${inr(risk()!.paper!.available, 0)}` : '–'}`}>
+        <div data-tip={`${t().product === 'intraday' ? `Intraday margin at ${facts()?.misLeverage ?? 5}×` : t().product === 'mtf' ? `MTF margin at ${mtf().leverage ?? 4}×` : 'Delivery, paid in full'} · order value ₹${inr(notional(), 0)} · available in the paper account ${risk()?.paper ? `₹${inr(risk()!.paper!.available, 0)}` : '–'}`}>
           <dt>
             <I n="wallet" /> Est. margin <I n="info" />
           </dt>
           <dd>₹{inr(margin(), 0)}</dd>
         </div>
         <Show when={!compact()}>
-          <div data-tip={`This order: brokerage ₹${inr(charges().brokerage)}, STT ₹${inr(charges().stt)}, exchange ₹${inr(charges().exchange)}, GST ₹${inr(charges().gst)}, stamp ₹${inr(charges().stamp)} (the journal's estimate)`}>
+          <div data-tip={`Estimated charges for this order: brokerage ₹${inr(charges().brokerage)}, STT ₹${inr(charges().stt)}, exchange ₹${inr(charges().exchange)}, GST ₹${inr(charges().gst)}, stamp duty ₹${inr(charges().stamp)}`}>
             <dt>
               <I n="coins" /> Est. charges <I n="info" />
             </dt>
@@ -1801,7 +1801,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     >
       <header class="ct-head" onPointerDown={startDrag} onDblClick={(e) => !(e.target as HTMLElement).closest('button') && moveTo(null)}>
         <Show when={!(props.narrow && !compact())}>
-          <button class="ct-icon ct-grip" aria-label="Move the ticket: arrow keys, Home docks it back" data-tip="Drag the header to move it · double-click it to dock it back" onKeyDown={keyMove}>
+          <button class="ct-icon ct-grip" aria-label="Move the ticket: arrow keys, Home docks it back" data-tip="Drag the header to move the ticket. Double-click it to dock the ticket again." onKeyDown={keyMove}>
             ⠿
           </button>
         </Show>
@@ -1825,7 +1825,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             ₹{inr(last())}
           </span>
           <Show when={change() !== null}>
-            <span class="ct-chg num" classList={{ down: change()! < 0 }} data-tip="Today’s change">
+            <span class="ct-chg num" classList={{ down: change()! < 0 }} data-tip="Today’s price change">
               {pctText(change()!)}
             </span>
           </Show>
@@ -1834,17 +1834,17 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           <Show
             when={compact()}
             fallback={
-              <button class="ct-icon" aria-label="Quick order: the small ticket" data-tip="Quick order: the small ticket, by the BUY/SELL buttons" onClick={shrink}>
+              <button class="ct-icon" aria-label="Quick order: the small ticket" data-tip="Switch to the small quick-order ticket beside the BUY and SELL buttons" onClick={shrink}>
                 <I n="shrink" />
               </button>
             }
           >
-            <button class="ct-icon" aria-label="Expand to the full ticket" data-tip="The full ticket: product, target, advanced (opens so from then on)" onClick={expand}>
+            <button class="ct-icon" aria-label="Expand to the full ticket" data-tip="Open the full ticket with product, target and advanced options. New tickets will then open this way." onClick={expand}>
               <I n="expand" />
             </button>
           </Show>
           <Show when={!(props.narrow && !compact()) && (!compact() || floating())}>
-            <button class="ct-icon ct-pin" classList={{ on: !floating() }} aria-label={floating() ? 'Dock the ticket back' : 'Float the ticket'} data-tip={floating() ? 'Dock it back to the chart (or double-click the header)' : 'Float it: then drag the header anywhere'} onClick={pin}>
+            <button class="ct-icon ct-pin" classList={{ on: !floating() }} aria-label={floating() ? 'Dock the ticket back' : 'Float the ticket'} data-tip={floating() ? 'Dock the ticket to the chart. Double-clicking the header does the same.' : 'Undock the ticket so you can drag it anywhere by its header'} onClick={pin}>
               <I n="pin" />
             </button>
           </Show>
@@ -1876,7 +1876,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                 class="ct-broker"
                 icon="doc"
                 warn={t().broker === 'paper'}
-                items={BROKERS.map((b) => ({ id: b.id, label: b.label, tip: b.enabled ? 'Broker: Stonky’s paper broker — no real order, no money moves' : `Broker: ${b.why} Picked, it shows its own fields.` }))}
+                items={BROKERS.map((b) => ({ id: b.id, label: b.label, tip: b.enabled ? 'Broker: Stonky’s paper broker. No real orders are placed and no money moves.' : `Broker: ${b.why} You can still select it to see its fields.` }))}
                 value={t().broker}
                 onPick={(b) => set({ broker: b })}
               />
@@ -1888,7 +1888,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   id: p.id,
                   label: p.id === 'mtf' && mtf().eligible && mtf().leverage ? `MTF ${Math.round(mtf().leverage! * 10) / 10}×` : p.label,
                   disabled: p.id === 'mtf' && !mtf().eligible,
-                  tip: p.id === 'mtf' && !mtf().eligible ? 'Not on the MTF list' : `${p.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].product[p.id]}` : ''}`,
+                  tip: p.id === 'mtf' && !mtf().eligible ? 'This stock is not on the MTF list' : `${p.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].product[p.id]}` : ''}`,
                 }))}
                 value={t().product}
                 onPick={pickProduct}
@@ -1957,15 +1957,15 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                     </Show>
                   }
                   sub={breakoutLimit(ed(), tick()) !== null ? `buys up to ₹${inr(breakoutLimit(ed(), tick()))}` : ''}
-                  subTip="The most the buy pays: the level and the buffer. Sized by risk on this price."
+                  subTip="The most you will pay per share: the level plus the buffer. Your risk-based quantity uses this price."
                 >
-                  <Stepper pre="₹" label="Buffer, rupees over the level" value={bufferOf(ed(), tick())} step={tick()} tip="Rupees over the level the limit may pay (default: 3 ticks or 0.1%)" onChange={(v) => editEd({ buffer: v ?? 0 })} />
+                  <Stepper pre="₹" label="Buffer, rupees over the level" value={bufferOf(ed(), tick())} step={tick()} tip="How far above the level the limit price may go, in rupees. The default is 3 ticks or 0.1%." onChange={(v) => editEd({ buffer: v ?? 0 })} />
                 </Row>
               </Card>
             </Show>
 
             <Show when={mode() === 'ladder'}>
-              <Card title="Ladder" help={ed().input === 'gap' ? 'Orders at a fixed gap' : 'Orders between two prices'}>
+              <Card title="Ladder" help={ed().input === 'gap' ? 'Space the orders by a fixed gap' : 'Spread the orders between two prices'}>
                 <Show
                   when={ed().input === 'gap'}
                   fallback={
@@ -2034,7 +2034,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                       <input type="checkbox" checked={ed().sameQty} onChange={(e) => pickSame(e.currentTarget.checked)} />
                       <span>Same quantity per leg</span>
                     </label>
-                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: one quantity for the legs, split by the slider, set under Quantity. Off: type each leg’s shares in the Ladder preview." data-tip="On: one quantity for the legs (split by the Split slider), set under Quantity or sized by risk. Off: type each leg’s shares in the Ladder preview table.">
+                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: one quantity for the legs, split by the slider, set under Quantity. Off: type each leg’s shares in the Ladder preview." data-tip="When on, every leg uses the quantity you set under Quantity or by risk, divided by the Split slider. When off, enter each leg’s shares in the Ladder preview.">
                       <I n="info" />
                     </span>
                   </div>
@@ -2044,7 +2044,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                 </Show>
               </Card>
               <Card title="Bracket (per leg)" help="Each leg its own">
-                  <Leg kind="stop" label="Stop-loss" field="stopLoss" error={err('stopLoss')} help={ed().stopMode === 'pct' ? `${ed().stopValue ?? '–'}% under each buy` : ed().stopMode === 'rs' ? `₹${inr(ed().stopValue)} under each buy` : 'one price for every leg'} helpTip={`Each leg’s own stop goes in when that leg fills, for its shares only, figured from its own limit price${ladSpan('stop') ? `: ${ladSpan('stop')}` : ''}. Every leg’s is in the Ladder preview.`}>
+                  <Leg kind="stop" label="Stop-loss" field="stopLoss" error={err('stopLoss')} help={ed().stopMode === 'pct' ? `${ed().stopValue ?? '–'}% under each buy` : ed().stopMode === 'rs' ? `₹${inr(ed().stopValue)} under each buy` : 'one price for every leg'} helpTip={`Each leg gets its own stop when it fills, covering only its shares and measured from its own limit price${ladSpan('stop') ? `: ${ladSpan('stop')}` : ''}. The Ladder preview shows them all.`}>
                     <Stepper
                       pre={ed().stopMode === 'pct' ? undefined : '₹'}
                       label={ed().stopMode === 'pct' ? 'Stop, percent below each leg’s buy' : ed().stopMode === 'rs' ? 'Stop, rupees below each leg’s buy' : 'Stop price for every leg'}
@@ -2061,7 +2061,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                       field="target"
                       error={err('target')}
                       help={ed().targetMode === 'none' ? 'none: each leg exits on its stop, your exit or 15:15' : <span class="ct-reward">{ed().targetMode === 'pct' ? `${ed().targetValue}% over each buy` : ed().targetMode === 'rs' ? `₹${inr(ed().targetValue)} over each buy` : 'one price for every leg'}</span>}
-                      helpTip={`A leg’s own target sells that leg’s shares only, and takes its stop with it${ladSpan('target') ? `: ${ladSpan('target')}` : ''}. Every leg’s is in the Ladder preview.`}
+                      helpTip={`Each leg’s target sells only its own shares and cancels that leg’s stop${ladSpan('target') ? `: ${ladSpan('target')}` : ''}. The Ladder preview shows them all.`}
                     >
                       <Show
                         when={ed().targetMode !== 'none'}
@@ -2151,17 +2151,17 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                       <Seg
                         label="Validity"
                         items={[
-                          { id: 'day', label: 'Day', tip: 'Works until the day’s close' },
-                          { id: 'ioc', label: 'IOC', disabled: needsTrigger(t().type), tip: 'Immediate or cancel: what does not fill at once is cancelled (market and limit orders)' },
+                          { id: 'day', label: 'Day', tip: 'Stays active until the market closes today' },
+                          { id: 'ioc', label: 'IOC', disabled: needsTrigger(t().type), tip: 'Immediate or cancel: anything not filled at once is cancelled. For market and limit orders only.' },
                         ]}
                         value={t().validity}
                         onPick={(v) => set({ validity: v as 'day' | 'ioc' })}
                       />
                     </Row>
                     <Row label="Disclosed qty" field="advanced" error={err('advanced')}>
-                      <Stepper label="Disclosed qty" value={t().disclosedQty} step={1} whole tip={`Shown in the book; at least ${caps().minDisclosedPct}% of the qty${t().broker === 'paper' ? ' (the paper broker has no book: checked only)' : ''}`} onChange={(v) => set({ disclosedQty: v || null })} />
+                      <Stepper label="Disclosed qty" value={t().disclosedQty} step={1} whole tip={`How many shares the order book shows, at least ${caps().minDisclosedPct}% of your quantity${t().broker === 'paper' ? '. The paper broker has no order book, so it only checks this minimum.' : ''}`} onChange={(v) => set({ disclosedQty: v || null })} />
                     </Row>
-                    <label class="ct-check" data-tip={caps().amo ? 'After-market order: sent at the next open' : 'The paper broker takes orders in the session only'}>
+                    <label class="ct-check" data-tip={caps().amo ? 'After-market order: sent when the market next opens' : 'The paper broker accepts orders only during market hours'}>
                       <input type="checkbox" checked={t().amo} disabled={!caps().amo} onChange={(e) => set({ amo: e.currentTarget.checked })} />
                       <span>After-market order (AMO)</span>
                     </label>
@@ -2194,7 +2194,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                           <Stepper label="TTL minutes" value={t().extras.kite.validityTtl ?? null} step={1} whole onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, validityTtl: v || undefined } } })} />
                         </Row>
                         <Row label="Market protection %">
-                          <Stepper label="Market protection %" value={t().extras.kite.marketProtection ?? null} step={1} whole tip="-1: automatic" onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, marketProtection: v ?? undefined } } })} />
+                          <Stepper label="Market protection %" value={t().extras.kite.marketProtection ?? null} step={1} whole tip="Enter -1 to set this automatically" onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, marketProtection: v ?? undefined } } })} />
                         </Row>
                       </div>
                     </Show>
@@ -2218,14 +2218,14 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         <For each={(shown().general ?? []).filter((p) => p !== caps().why)}>{(p) => <p class="ct-error">{p}</p>}</For>
         <Show when={stage() === 'edit' && sendError()}>{(e) => <p class="ct-error">{e()}</p>}</Show>
         <div class="ct-acts" classList={{ review: stage() === 'review' }}>
-          <button class="ct-reset" aria-label="Reset the ticket" data-tip="Reset: the ticket as it opened" disabled={busy()} onClick={reset}>
+          <button class="ct-reset" aria-label="Reset the ticket" data-tip="Reset the ticket to how it first opened" disabled={busy()} onClick={reset}>
             <I n="reset" />
             <span class="ct-reset-word">Reset</span>
           </button>
           <Show
             when={stage() === 'review'}
             fallback={
-              <button class="ct-go" classList={{ sell: side() === 'sell' }} disabled={!caps().enabled || busy()} onClick={review} data-tip="Review, then place (Enter, Enter)">
+              <button class="ct-go" classList={{ sell: side() === 'sell' }} disabled={!caps().enabled || busy()} onClick={review} data-tip="Review the order before placing it. Press Enter to review, then Enter again to place.">
                 <I n="play" />
                 <span class="ct-go-what">{(mode() === 'single' ? goLabel(t(), symbol()) : entryGoLabel(ed(), t().qty ?? 0, symbol(), lad())).replace(' · ', ' · ')}</span>
                 <Show when={caps().enabled && t().broker === 'paper'}>

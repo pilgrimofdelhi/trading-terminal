@@ -101,10 +101,10 @@ export default function VolHint(props: {
               const q = () => props.qtyAt(s());
               return (
                 <div class="ct-vol-line ct-vol-sug">
-                  <button type="button" class="ct-add" data-tip="Puts the stop-loss this many normal days’ moves from the entry. Your stop is not changed until you press it" onClick={() => props.onStop(s())}>
+                  <button type="button" class="ct-add" data-tip="Set the stop this many normal days’ moves from the entry. Your stop only changes when you click this." onClick={() => props.onStop(s())}>
                     Suggest stop
                   </button>
-                  <label class="ct-vol-k" data-tip="How many normal days’ moves away: 1.5 leaves room for an ordinary day">
+                  <label class="ct-vol-k" data-tip="How many normal days’ moves to allow. 1.5 leaves room for an ordinary day.">
                     <input
                       type="number"
                       min="0.5"

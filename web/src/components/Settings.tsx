@@ -251,7 +251,7 @@ function IndicatorInks() {
                   <Show when={own()}>
                     <button
                       class="dim"
-                      data-tip="Back to the theme's own: worked out from its candles and background"
+                      data-tip="Go back to the theme's own colour, based on its candles and background"
                       aria-label={tl('Back to the theme colour')}
                       onClick={(e) => {
                         e.preventDefault();
@@ -950,7 +950,7 @@ function ExportSection() {
       <p class="lead">{tl('The Screener’s pictures (Export, in its toolbar) show your picture and handle at the top right. Leave both empty for none. Kept in this browser.')}</p>
       <h3 class="set-sub">{tl('Picture and handle')}</h3>
       <div class="set-card exp-id">
-        <Row label="Picture" tip="Cropped to a square from its middle and made small: it shows round, 40 pixels across">
+        <Row label="Picture" tip="Your picture is cropped to a square from the middle and shown as a 40-pixel circle">
           <div class="set-inline">
             <Show when={avatar()} fallback={<span class="exp-avatar empty" aria-hidden="true" />}>
               {(src) => <img class="exp-avatar" src={src()} alt={tl('Your picture')} width={32} height={32} />}
@@ -972,7 +972,7 @@ function ExportSection() {
         <Show when={problem()}>
           <p class="exp-problem">{problem()}</p>
         </Show>
-        <Row label="Handle" tip="Your name on X (Twitter) or anywhere else, up to 40 letters; a bare name gets its @">
+        <Row label="Handle" tip="Your name on X (Twitter) or elsewhere, up to 40 letters. An @ is added if you leave it out.">
           <input class="box wide" maxLength={40} placeholder="@yourname" value={handle()} aria-label={tl('Handle')} onChange={(e) => setHandle(e.currentTarget.value)} />
         </Row>
         <Show when={avatar() || handle()}>
@@ -1469,12 +1469,12 @@ function MtfSection() {
       <h3 class="set-sub">{tl('MTF list')}</h3>
       <p class="lead">{tl('MTF (margin trading facility) lets the broker fund part of a delivery buy. Stocks on the list show “MTF ✓” with their leverage in the chart’s info box and in Stock 360; others show “MTF ✗”. The server reads Dhan’s list every morning (a stock counts when Dhan funds it above 1×).')}</p>
       <div class="set-card mtf-set">
-        <Row label="MTF list" tip="What the server holds now: the latest list, kept one file a day">
+        <Row label="MTF list" tip="The latest MTF list the server has. It keeps one file per day.">
           <span class="num">
             {list.loading ? '…' : list.error ? errorText(list.error) : list()?.asOf ? tlf('{0} stocks, as of {1}', list()!.count, list()!.asOf!) + ` · ${from(list()!.source)}` : tl('None yet')}
           </span>
         </Row>
-        <Row label="Upload" tip="A CSV with a Symbol (or Trading Symbol, Stock, ISIN, company name) column and, if it has one, a Leverage or Margin % column; or a plain list of NSE symbols, one a line. It replaces today’s list; Dhan’s is read again tomorrow morning">
+        <Row label="Upload" tip="Upload a CSV with a column for Symbol, Trading Symbol, Stock, ISIN or company name, and optionally Leverage or Margin %. A plain list of NSE symbols, one per line, also works. It replaces today’s list until Dhan’s is read again tomorrow morning.">
           <div class="set-actions">
             <button class="btn" disabled={busy()} onClick={() => file.click()}>
               {busy() ? tl('Uploading…') : tl('Upload CSV')}
@@ -1489,7 +1489,7 @@ function MtfSection() {
             <>
               <div class="dim">{tlf('Saved: {0} stocks matched NSE symbols, {1} did not.', d().matched, d().unmatchedCount)}</div>
               <Show when={d().unmatched.length}>
-                <div class="dim mtf-misses" data-tip="Rows that are no NSE stock the server knows: check their spelling, or that the list is NSE’s">
+                <div class="dim mtf-misses" data-tip="These rows do not match any NSE stock the server knows. Check the spelling, and that the list is for NSE.">
                   {tl('Not matched:')} {d().unmatched.join(', ')}
                   {d().unmatchedCount > d().unmatched.length ? ' …' : ''}
                 </div>

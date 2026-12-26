@@ -55,25 +55,25 @@ export function eodNote(p: Provisional | null | undefined): string {
 /** The tip under it. */
 export function eodTip(p: Provisional | null | undefined): string {
   return p
-    ? "Built from Dhan's quotes after the close. NSE's evening file replaces this day when it comes: its close, and delivery %, which only NSE publishes."
-    : "Built from NSE's end-of-day file (Bhavcopy).";
+    ? 'Built from Dhan\'s quotes after the close. NSE\'s evening file will replace it with the official close and add delivery %.'
+    : 'Built from NSE\'s end-of-day file (Bhavcopy).';
 }
 
 /** Why there are no live figures, in plain words; null when nothing is known. */
 export function whyNotLive(s: MarketStatus | null | undefined): string | null {
   switch (s?.state) {
     case 'starting':
-      return 'Live figures are being worked out: they show here by themselves in a moment.';
+      return 'Live figures are loading and will appear here shortly.';
     case 'closed':
-      return 'The market is closed: live figures come back when it opens.';
+      return 'The market is closed. Live figures return when it opens.';
     case 'off':
-      return 'Live figures need Dhan: connect it in Settings.';
+      return 'Live figures need Dhan. Connect it in Settings.';
     case 'token-refused':
-      return 'No live figures: Dhan did not accept its access token, which runs out every day. Renew it in Settings.';
+      return 'There are no live figures because Dhan rejected the access token, which expires every day. Renew it in Settings.';
     case 'no-session':
-      return s.message ?? 'No live figures yet: too few stocks have traded today.';
+      return s.message ?? 'There are no live figures yet because too few stocks have traded today.';
     case 'failed':
-      return `No live figures: ${s.message ?? 'Dhan’s prices could not be read.'} It is tried again by itself.`;
+      return `There are no live figures. ${s.message ?? 'Dhan’s prices could not be read.'} Stonky will try again automatically.`;
     default:
       return null;
   }
@@ -103,14 +103,14 @@ export interface MarketNote {
 
 /** What a panel says of its figures: `Live 11:42`, `Dhan 15:30 · close pending`, or whose close they are. */
 export function marketNote(a: { live: Live | null; provisional: Provisional | null; status?: MarketStatus | null; now: number; error?: string | null }): MarketNote {
-  const trouble = a.error ? ` The last refresh failed (${a.error}): these are the figures before it.` : '';
+  const trouble = a.error ? ` The last refresh failed (${a.error}), so these figures are from the one before.` : '';
   if (a.live) {
     const at = istHm(a.live.at);
-    if (!a.live.open) return { text: `Dhan ${at} · close pending`, tip: `${a.live.whole === false ? `Worked out from Dhan's prices at ${at}, before the close: the day's last ones are not in.` : "Worked out from Dhan's last prices of the day."} The day's official close replaces them when it comes.${trouble}`, dot: null };
+    if (!a.live.open) return { text: `Dhan ${at} · close pending`, tip: `${a.live.whole === false ? `Based on Dhan's prices at ${at}. The final prices before the close are missing.` : "Based on Dhan's last prices of the day."} The official close will replace them.${trouble}`, dot: null };
     const old = a.now - a.live.at > OLD_MS;
     return {
       text: `Live ${at}`,
-      tip: `Worked out from Dhan's live prices of ${a.live.stocks.toLocaleString('en-IN')} stocks at ${at}, today so far included. ${old ? 'Nothing newer has come for more than 3 minutes.' : 'Refreshed every minute.'}${trouble}`,
+      tip: `Based on Dhan's live prices for ${a.live.stocks.toLocaleString('en-IN')} stocks at ${at}, including today so far. ${old ? 'There has been no update for more than 3 minutes.' : 'Updates every minute.'}${trouble}`,
       dot: old ? 'old' : 'on',
     };
   }

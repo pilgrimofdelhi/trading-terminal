@@ -132,9 +132,9 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
       <div class="toolbar">
         <Segmented
           items={[
-            { id: 'stock', label: tl('This stock'), tip: 'Every announcement of the linked chart’s stock, on NSE and BSE' },
-            { id: 'all', label: tl('All stocks'), tip: 'Every company’s announcements of the last 7 days (BSE’s of the last 5)' },
-            { id: 'holdings', label: tl('My holdings'), tip: 'The last 30 days’ announcements of the holdings imported in the Holdings panel' },
+            { id: 'stock', label: tl('This stock'), tip: 'Show every NSE and BSE announcement for the linked chart’s stock' },
+            { id: 'all', label: tl('All stocks'), tip: 'Show every company’s announcements from the last 7 days (5 days on BSE)' },
+            { id: 'holdings', label: tl('My holdings'), tip: 'Show the last 30 days of announcements for the stocks in your Holdings panel' },
           ]}
           value={props.panel.scope}
           onChange={(scope) => patchPanel(props.panel.id, { scope })}
@@ -142,7 +142,7 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
         <select
           class="sc-pick fl-pick"
           aria-label={tl('Kind of announcement')}
-          data-tip="Which kind of announcement to show"
+          data-tip="Choose the type of announcement to show"
           value={props.panel.category}
           onChange={(e) => patchPanel(props.panel.id, { category: e.currentTarget.value })}
         >
@@ -186,11 +186,11 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
                       <span class={`fl-tag ${f.category}`}>{tl(KIND_NAME.get(f.category) ?? 'Other')}</span>
                       <Show when={f.exchange}>{(x) => <span class="dim fl-exch">{x()}</span>}</Show>
                       <Show when={f.source === 'screener'}>
-                        <span class="dim fl-exch" data-tip="Read from the company’s page on screener.in">screener.in</span>
+                        <span class="dim fl-exch" data-tip="From the company’s page on screener.in">screener.in</span>
                       </Show>
                       <Show when={f.link}>
                         {(href) => (
-                          <a class="fl-pdf" href={href()} target="_blank" rel="noopener" data-tip="The filing as filed, on the exchange’s site">
+                          <a class="fl-pdf" href={href()} target="_blank" rel="noopener" data-tip="Open the original filing on the exchange’s site">
                             PDF ↗
                           </a>
                         )}

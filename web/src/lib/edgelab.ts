@@ -245,18 +245,18 @@ export function linePaths(series: readonly (readonly number[])[], w: number, h: 
 export const momentumWarnings = (warnings: readonly string[] | undefined): string[] => (warnings ?? []).filter((w) => !w.startsWith('Survivorship'));
 
 export const MOMENTUM_ROWS: { label: string; tip: string; of: (m: Metrics) => string; tone?: (m: Metrics) => string }[] = [
-  { label: 'CAGR', tip: 'Compound annual growth over the period', of: (m) => pctTxt(m.cagrPct, 1, true), tone: (m) => toneOf(m.cagrPct) },
-  { label: 'Total return', tip: 'From the start to the end', of: (m) => pctTxt(m.totalReturnPct, 0, true), tone: (m) => toneOf(m.totalReturnPct) },
-  { label: 'Volatility', tip: "Daily returns' standard deviation, a year", of: (m) => pctTxt(m.volPct, 1) },
-  { label: 'Sharpe', tip: 'Return above the risk-free rate over volatility', of: (m) => (m.sharpe == null ? '–' : m.sharpe.toFixed(2)) },
-  { label: 'Sortino', tip: 'Return above the risk-free rate over downside volatility', of: (m) => (m.sortino == null ? '–' : m.sortino.toFixed(2)) },
-  { label: 'Max drawdown', tip: 'The deepest fall from a peak', of: (m) => pctTxt(-m.maxDdPct, 1), tone: () => 'neg' },
-  { label: 'Worst month', tip: 'The worst calendar month', of: (m) => pctTxt(m.worstMonthPct, 1, true), tone: (m) => toneOf(m.worstMonthPct) },
-  { label: 'Best month', tip: 'The best calendar month', of: (m) => pctTxt(m.bestMonthPct, 1, true) },
-  { label: 'Months up', tip: 'Share of months that gained', of: (m) => pctTxt(m.monthsUpPct, 0) },
-  { label: 'Months beating NIFTY', tip: 'Share of months better than NIFTY 50', of: (m) => pctTxt(m.monthsBeatPct, 0) },
-  { label: 'Turnover / year', tip: 'Half of everything bought and sold, over the average equity', of: (m) => pctTxt(m.turnoverPct, 0) },
-  { label: 'Costs', tip: 'Charges paid (slippage is in the prices)', of: (m) => (m.costs == null ? '–' : rsTxt(-m.costs)) },
+  { label: 'CAGR', tip: 'Compound annual growth rate over the period', of: (m) => pctTxt(m.cagrPct, 1, true), tone: (m) => toneOf(m.cagrPct) },
+  { label: 'Total return', tip: 'Total return from start to end', of: (m) => pctTxt(m.totalReturnPct, 0, true), tone: (m) => toneOf(m.totalReturnPct) },
+  { label: 'Volatility', tip: 'Volatility: the standard deviation of daily returns, expressed per year', of: (m) => pctTxt(m.volPct, 1) },
+  { label: 'Sharpe', tip: 'Return above the risk-free rate, divided by volatility', of: (m) => (m.sharpe == null ? '–' : m.sharpe.toFixed(2)) },
+  { label: 'Sortino', tip: 'Return above the risk-free rate, divided by downside volatility', of: (m) => (m.sortino == null ? '–' : m.sortino.toFixed(2)) },
+  { label: 'Max drawdown', tip: 'The largest fall from a peak', of: (m) => pctTxt(-m.maxDdPct, 1), tone: () => 'neg' },
+  { label: 'Worst month', tip: 'The worst single calendar month', of: (m) => pctTxt(m.worstMonthPct, 1, true), tone: (m) => toneOf(m.worstMonthPct) },
+  { label: 'Best month', tip: 'The best single calendar month', of: (m) => pctTxt(m.bestMonthPct, 1, true) },
+  { label: 'Months up', tip: 'Share of months with a gain', of: (m) => pctTxt(m.monthsUpPct, 0) },
+  { label: 'Months beating NIFTY', tip: 'Share of months that beat NIFTY 50', of: (m) => pctTxt(m.monthsBeatPct, 0) },
+  { label: 'Turnover / year', tip: 'How much of the portfolio is replaced: half of all buys and sells, divided by average equity', of: (m) => pctTxt(m.turnoverPct, 0) },
+  { label: 'Costs', tip: 'Total charges paid. Slippage is already included in the trade prices.', of: (m) => (m.costs == null ? '–' : rsTxt(-m.costs)) },
 ];
 
 // ---------------------------------------------------------------- words and figures

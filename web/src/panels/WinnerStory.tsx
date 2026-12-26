@@ -77,7 +77,7 @@ export default function WinnerStory(props: { c: CaseRow; n: number; runId: strin
           ← {tl('Back to the study')}
         </button>
         <span class="grow" />
-        <button class="el-btn" disabled={!c().market} data-tip={c().market ? 'Show this stock on the linked chart' : 'This company no longer trades: there is no chart of it'} onClick={chart}>
+        <button class="el-btn" disabled={!c().market} data-tip={c().market ? 'Open this stock on the linked chart' : 'This company no longer trades, so it has no chart'} onClick={chart}>
           {tl('Open the chart')}
         </button>
       </div>
@@ -88,9 +88,9 @@ export default function WinnerStory(props: { c: CaseRow; n: number; runId: strin
         </p>
       </div>
       <div class="wn-tiles">
-        <Tile label={tl(going() ? 'Start to the highest so far' : 'Start to top')} value={signed0(c().riseStart)} sub={weeksTxt(c().weeks[0])} tip="From the weekly close that began it" />
-        <Tile label={tl(going() ? 'Setup to the highest so far' : 'Setup to top')} value={signed0(c().rise)} sub={weeksTxt(c().weeks[1])} tip="From the next open after the setup" />
-        <Tile label={tl('Top to end')} value={signed0(c().back)} sub={going() ? tl('still going') : weeksTxt(c().weeks[2])} tip="From the highest close to the weekly close under the average" />
+        <Tile label={tl(going() ? 'Start to the highest so far' : 'Start to top')} value={signed0(c().riseStart)} sub={weeksTxt(c().weeks[0])} tip="The gain from the weekly close that started the trend" />
+        <Tile label={tl(going() ? 'Setup to the highest so far' : 'Setup to top')} value={signed0(c().rise)} sub={weeksTxt(c().weeks[1])} tip="The gain from the next open after the setup" />
+        <Tile label={tl('Top to end')} value={signed0(c().back)} sub={going() ? tl('still going') : weeksTxt(c().weeks[2])} tip="The drop from the highest close to the weekly close below the 30-week average" />
         <Tile label={tl('Pocket pivots, base')} value={num(c().pivots[0])} sub={tl('10 weeks before the setup')} tip={PIVOT_RULE} />
         <Tile label={tl('Pocket pivots, rise')} value={num(c().pivots[1])} sub={tl(going() ? 'setup to the highest so far' : 'setup to top')} tip={PIVOT_RULE} />
         <Tile label={tl('Pocket pivots, last 8')} value={num(c().pivots[2])} sub={tl(going() ? 'weeks before the highest so far' : 'weeks before the top')} tip={PIVOT_RULE} />
@@ -112,8 +112,8 @@ export default function WinnerStory(props: { c: CaseRow; n: number; runId: strin
               <Segmented
                 label={tl('Show')}
                 items={[
-                  { id: 'chart' as const, label: tl('Chart'), tip: 'Weeks drawn' },
-                  { id: 'table' as const, label: tl('Table'), tip: 'The same in figures' },
+                  { id: 'chart' as const, label: tl('Chart'), tip: 'Show the weeks as a chart' },
+                  { id: 'table' as const, label: tl('Table'), tip: 'Show the same weeks as numbers' },
                 ]}
                 value={view()}
                 onChange={setView}

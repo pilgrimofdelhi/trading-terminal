@@ -201,13 +201,13 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
       <div class="toolbar">
         <Segmented
           items={[
-            { id: 'nse', label: 'NSE', tip: 'NSE stocks' },
-            { id: 'bse', label: 'BSE', tip: 'BSE stocks' },
+            { id: 'nse', label: 'NSE', tip: 'Show NSE stocks' },
+            { id: 'bse', label: 'BSE', tip: 'Show BSE stocks' },
           ]}
           value={props.panel.exchange}
           onChange={(exchange) => patchPanel(props.panel.id, { exchange })}
         />
-        <button class="tb" classList={{ on: screen()?.id === 'top-picks' }} data-tip="Top Picks: the day’s best 15, scored on RS, earnings, setup, demand and sector together (NSE)" onClick={() => patchPanel(props.panel.id, { screen: 'top-picks', exchange: 'nse' })}>
+        <button class="tb" classList={{ on: screen()?.id === 'top-picks' }} data-tip="Show the day’s 15 best NSE stocks, scored on RS, earnings, setup, demand and sector" onClick={() => patchPanel(props.panel.id, { screen: 'top-picks', exchange: 'nse' })}>
           ★ {tl('Top Picks')}
         </button>
         <select class="sc-pick" value={screen()?.id ?? ''} onChange={(e) => patchPanel(props.panel.id, { screen: e.currentTarget.value })} aria-label={tl('Screen')}>
@@ -226,24 +226,24 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           </KeyedFor>
         </select>
         <Show when={sectorsHere().length}>
-          <select class="sc-pick sc-sector" value={shownSector()} onChange={(e) => setSector(e.currentTarget.value)} aria-label={tl('Sector')} data-tip="Only this sector’s stocks">
+          <select class="sc-pick sc-sector" value={shownSector()} onChange={(e) => setSector(e.currentTarget.value)} aria-label={tl('Sector')} data-tip="Show only stocks in this sector">
             <option value="">{tl('All sectors')}</option>
             <For each={sectorsHere()}>{(s) => <option value={s} selected={s === shownSector()}>{s}</option>}</For>
           </select>
         </Show>
         <SmoothFilterButton hidden={inSector().length - hits().length} />
         <span class="spacer" />
-        <MarketNote feed={feed} exchange={props.panel.exchange} lead={asOf()} tip={`The trading day the screens ran on${builtAt() && !feed.live() ? `, built ${builtAt()} IST` : ''}.`} after={builtAt() ? `built ${builtAt()}` : undefined} />
-        <button class="iconbtn" data-tip="Copy these stocks’ tickers (as filtered and sorted) for the Trade Plan’s Paste shortlist" aria-label={tl('Copy tickers')} disabled={!hits().length} onClick={() => void copy()}>
+        <MarketNote feed={feed} exchange={props.panel.exchange} lead={asOf()} tip={`The trading day these screens cover${builtAt() && !feed.live() ? `, built at ${builtAt()} IST` : ''}.`} after={builtAt() ? `built ${builtAt()}` : undefined} />
+        <button class="iconbtn" data-tip="Copy the tickers shown here, in this order, to use with Paste shortlist in the Trade Plan" aria-label={tl('Copy tickers')} disabled={!hits().length} onClick={() => void copy()}>
           <Icon name="copy" size={13} />
         </button>
-        <button class="iconbtn" classList={{ on: naming() !== null }} data-tip="Save these stocks as a new dated section of your watchlist, named for the day they are for: the next trading day after an end-of-day screen" aria-label={tl('Save as watchlist')} disabled={!hits().length} onClick={() => (naming() === null ? startSave() : setNaming(null))}>
+        <button class="iconbtn" classList={{ on: naming() !== null }} data-tip="Save these stocks as a new section in your watchlist. It is dated for the day you would trade them, which is the next trading day for an end-of-day screen." aria-label={tl('Save as watchlist')} disabled={!hits().length} onClick={() => (naming() === null ? startSave() : setNaming(null))}>
           <Icon name="plus" size={13} />
         </button>
         <button
           class="iconbtn sc-exp"
           classList={{ on: exportOpen() }}
-          data-tip={feed.live() ? 'Export this screen as of the last close: pictures to share, or a CSV. Live lists are not exported' : 'Export this list: pictures to share, or a CSV'}
+          data-tip={feed.live() ? 'Export this screen as of the last close, as an image or CSV. Live lists cannot be exported.' : 'Export this list as an image or CSV'}
           aria-label={tl('Export')}
           aria-haspopup="menu"
           aria-expanded={exportOpen()}
@@ -268,7 +268,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         </Show>
         <button
           class="iconbtn"
-          data-tip="Ask the server again"
+          data-tip="Refresh these figures"
           aria-label={tl('Refresh')}
           onClick={() => {
             feed.refresh();
@@ -324,11 +324,11 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
             <div class="sc-head">
               <span>{tl('Stock')}</span>
               {head('close', live() ? tl('Price') : tl('Close'), 'Sort by price')}
-              {head('change', tl('Chg%'), 'Sort by the day’s change')}
-              {head('vol_ratio', tl('Vol×'), live() ? 'Sort by today’s volume so far over the 50-day average of whole days' : 'Sort by volume over its 50-day average')}
-              {head('rs', 'RS', 'Sort by relative strength, 1 to 99: the year’s weighted performance ranked among all liquid stocks')}
-              {head('smooth', tl('Smooth'), 'Sort by Smoothness, 0 to 100: how cleanly it got here on the daily chart, bottom to top. 100 is a clean grind, 0 whips up and down; ↓ after a stock that fell')}
-              <Show when={qOn()}>{head('quality', tl('Quality'), `Sort by setup quality: how often setups like this one reached +2× a normal move before −1× in the past${live() ? ', as of the last close' : ''} (the average: ${Math.round(qual()?.baseRate ?? 0)}%)`)}</Show>
+              {head('change', tl('Chg%'), 'Sort by today’s price change')}
+              {head('vol_ratio', tl('Vol×'), live() ? 'Sort by today’s volume so far, relative to the 50-day average for a full day' : 'Sort by volume relative to its 50-day average')}
+              {head('rs', 'RS', 'Sort by relative strength from 1 to 99. It ranks weighted one-year performance among all liquid stocks.')}
+              {head('smooth', tl('Smooth'), 'Sort by Smoothness from 0 to 100, based on the daily chart. 100 is a clean, steady trend and 0 whips up and down. ↓ means the stock fell.')}
+              <Show when={qOn()}>{head('quality', tl('Quality'), `Sort by setup quality, which is how often similar setups rose 2× a normal move before falling 1×${live() ? ', as of the last close' : ''}. The average is ${Math.round(qual()?.baseRate ?? 0)}%.`)}</Show>
               <span class="sc-note-h">{tl('Why')}</span>
             </div>
             <KeyedFor each={hits()} by={(h) => h.market} fallback={<div class="empty">{inSector().length ? tl('Every stock here is choppy or not rising: “Hide choppy” hides them.') : live() ? tl('No stock passes this screen so far today.') : tl('No stock passes this screen today.')}</div>}>
@@ -356,20 +356,20 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                   <Show when={h().pick}>
                     {(p) => (
                       <div class="sc-pk">
-                        <div class="sc-score" data-tip={`Score ${p().score} of 100`}>
+                        <div class="sc-score" data-tip={`Score: ${p().score} out of 100`}>
                           <i style={{ width: `${p().score}%` }} />
                           <b>{p().score.toFixed(0)}</b>
                         </div>
                         <For each={p().tags}>{(t) => <span class={`sc-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{tl(t)}</span>}</For>
                         <For each={p().parts}>
                           {([name, got, of]) => (
-                            <span class="sc-part" data-tip={`${name}: ${got} of ${of}`}>
+                            <span class="sc-part" data-tip={`${name}: ${got} out of ${of}`}>
                               {tl(name)} <b classList={{ bull: got >= of * 0.7, bear: got <= of * 0.2 }}>{got.toFixed(0)}</b>
                               <span class="dim">/{of}</span>
                             </span>
                           )}
                         </For>
-                        <span class="sc-stop" data-tip="A stop under the last 5 days’ lows, or 1.5× ATR under the close, whichever is nearer; the risk is how far that is">
+                        <span class="sc-stop" data-tip="Suggested stop: just below the last 5 days’ lows or 1.5× ATR below the close, whichever is closer. The % is your risk from the close.">
                           {tl('Stop')} <b>{p().stop.toFixed(2)}</b> <span class="bear">−{p().risk.toFixed(1)}%</span>
                         </span>
                         <span class="sc-why dim">{p().why}</span>

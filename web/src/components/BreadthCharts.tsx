@@ -124,12 +124,12 @@ export function BreadthCharts(props: { days: readonly BreadthDayLike[]; span: nu
   return (
     <div class="bc-wrap">
       <div class="bc">
-        <Area title="% above 20-day" tip="The share of liquid stocks closing above their 20-day average: the short-term trend. Above 60% strong, below 40% weak." xs={s().above20} colour="#e879a6" />
-        <Area title="% above 50-day" tip="The share above their 50-day average: the medium-term trend." xs={s().above50} colour="#f0b429" />
-        <Area title="% above 200-day" tip="The share above their 200-day average: the long-term trend." xs={s().above200} colour="#4caf50" />
+        <Area title="% above 20-day" tip="Share of liquid stocks above their 20-day average, a read on the short-term trend. Above 60% is strong and below 40% is weak." xs={s().above20} colour="#e879a6" />
+        <Area title="% above 50-day" tip="Share of liquid stocks above their 50-day average, a read on the medium-term trend" xs={s().above50} colour="#f0b429" />
+        <Area title="% above 200-day" tip="Share of liquid stocks above their 200-day average, a read on the long-term trend" xs={s().above200} colour="#4caf50" />
         <Card
           title="Net new highs"
-          tip="New 52-week highs less new 52-week lows each day: green when highs lead, red when lows do"
+          tip="New 52-week highs minus new 52-week lows each day. Green means highs lead, red means lows lead."
           bars
           value={<b classList={{ bull: (netNow() ?? 0) > 0, bear: (netNow() ?? 0) < 0 }}>{netNow() === null ? '–' : signed(netNow()!)}</b>}
           dots={[]}
@@ -145,7 +145,7 @@ export function BreadthCharts(props: { days: readonly BreadthDayLike[]; span: nu
         </Card>
         <Card
           title="Near 52w hi/lo"
-          tip="The share of stocks within 20% of their 52-week high (green) and within 20% of their low (red). A stock in a narrow range can be near both."
+          tip="Share of stocks within 20% of their 52-week high (green) and within 20% of their 52-week low (red). A stock in a narrow range can count in both."
           value={
             <Show when={known()} fallback={<b class="dim">–</b>}>
               <b>
@@ -160,7 +160,7 @@ export function BreadthCharts(props: { days: readonly BreadthDayLike[]; span: nu
         </Card>
         <Card
           title="Advance-decline"
-          tip="Stocks up less stocks down each day, added up over the days shown. Rising: most stocks take part. Falling while the index rises: fewer and fewer carry it. The figures are the day's stocks up / down."
+          tip="Running total of advancing minus declining stocks over the days shown. If it falls while the index rises, fewer stocks are driving the rally. The figures show the day's advances / declines."
           value={
             <Show when={today()?.advancing !== undefined} fallback={<b class="dim">–</b>}>
               <b>

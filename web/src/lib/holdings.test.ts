@@ -48,7 +48,7 @@ Deno.test('positions weigh, flag and risk what is held', () => {
   assertEquals([cell.trend, mm.trend, bees.trend, modison.trend], ['weak', 'strong', 'up', 'unknown']);
   assert(cell.flags.some((f) => f.includes('200-day')), 'a loss under the 200-day wants a look');
   assert(modison.flags.some((f) => f.includes('No price')));
-  assert(bees.flags.some((f) => f.includes('of the portfolio')), 'NIFTYBEES is most of it');
+  assert(bees.flags.some((f) => f.includes('of your portfolio')), 'NIFTYBEES is most of it');
   assertEquals(cell.risk, 0, 'already under its stop: nothing more to lose to it');
   assertEquals(Math.round(mm.risk), Math.round((2100 - 2000 * 0.92) * 10));
   const s = summarise(rows);

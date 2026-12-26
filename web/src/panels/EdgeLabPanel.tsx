@@ -28,10 +28,10 @@ const Tracking = lazy(() => import('./Tracking'));
 type Tab = EdgeLabPanelState['tab'];
 
 const TABS: { id: Tab; label: string; tip: string }[] = [
-  { id: 'run', label: 'Run', tip: 'Start a test, and the runs there are' },
-  { id: 'results', label: 'Results', tip: 'What a test found, in words and tables' },
-  { id: 'tracking', label: 'Tracking', tip: 'Your setup followed on paper from a day you choose on: a fair test on days to come' },
-  { id: 'coverage', label: 'Coverage', tip: 'What data the server has to test on' },
+  { id: 'run', label: 'Run', tip: 'Start a new test or open a past run' },
+  { id: 'results', label: 'Results', tip: 'See what a test found, in words and tables' },
+  { id: 'tracking', label: 'Tracking', tip: 'Track your setup on paper from a day you choose, as a fair test on new data' },
+  { id: 'coverage', label: 'Coverage', tip: 'See how much data the server has for testing' },
 ];
 
 export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
@@ -161,10 +161,10 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
         <Show when={tab() === 'results'}>
           <div class="el-qswitch">
             <div class="el-seg" role="tablist" aria-label="Results view">
-              <button role="tab" aria-selected={!qview()} classList={{ on: !qview() }} data-tip="What the runs found" onClick={() => setQview(false)}>
+              <button role="tab" aria-selected={!qview()} classList={{ on: !qview() }} data-tip="See the results of each run" onClick={() => setQview(false)}>
                 Tests
               </button>
-              <button role="tab" aria-selected={qview()} classList={{ on: qview() }} data-tip="Does the Screener's setup-quality score pick better setups? Checked on years it never trained on, with Edge Lab's costs" onClick={() => setQview(true)}>
+              <button role="tab" aria-selected={qview()} classList={{ on: qview() }} data-tip="Check whether the Screener's setup-quality score picks better setups. It is tested on years it never trained on, using Edge Lab's costs." onClick={() => setQview(true)}>
                 Quality filter
               </button>
             </div>
@@ -263,7 +263,7 @@ function Last(props: { mode: Mode; runs: RunMeta[]; onOpen: (id: string) => void
   return (
     <Show when={props.runs.find((r) => r.mode === props.mode && r.status === 'done')}>
       {(r) => (
-        <button class="el-btn" data-tip="The latest finished one" onClick={() => props.onOpen(r().id)}>
+        <button class="el-btn" data-tip="The most recent run that finished" onClick={() => props.onOpen(r().id)}>
           See the last result
         </button>
       )}
@@ -321,13 +321,13 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
         <h3>Momentum portfolio · the strongest stocks, rebalanced monthly, against NIFTY bought and held</h3>
         <MomentumForm value={momentum()} onChange={setMom} />
         <div class="el-grid">
-          <Field label="From" tip="Blank: from the first day it can">
+          <Field label="From" tip="Leave blank to start from the first available day">
             <input type="date" class="el-in" value={from()} onChange={(e) => setFrom(e.currentTarget.value)} />
           </Field>
-          <Field label="To" tip="Blank: to the last day kept">
+          <Field label="To" tip="Leave blank to end on the last day of data">
             <input type="date" class="el-in" value={to()} onChange={(e) => setTo(e.currentTarget.value)} />
           </Field>
-          <Field label="Capital ₹" tip="Blank: the Trade Plan's figure">
+          <Field label="Capital ₹" tip="Leave blank to use the Trade Plan's figure">
             <input class="el-in" inputmode="decimal" placeholder={String(props.setups?.defaults.settings.capital ?? '')} value={capital()} onInput={(e) => setCapital(e.currentTarget.value)} />
           </Field>
         </div>
@@ -383,7 +383,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
                           class="el-x"
                           classList={{ armed: armed() === r.id }}
                           aria-label={armed() === r.id ? 'Click again to delete this run' : 'Delete this run'}
-                          data-tip={armed() === r.id ? 'Click again to delete: a run cannot be brought back' : 'Delete this run'}
+                          data-tip={armed() === r.id ? 'Click again to delete this run for good' : 'Delete this run'}
                           onClick={(e) => {
                             e.stopPropagation();
                             // Two clicks: a finished run is hours of work, gone at once otherwise.
@@ -447,11 +447,11 @@ function CoverageTab() {
         {(x) => (
           <>
             <div class="el-cards">
-              <Card label="Daily bars" value={`${x().daily.stocks} stocks`} sub={`${x().daily.from ?? '–'} → ${x().daily.to ?? '–'}`} tip="The bhavcopy store, back-adjusted for splits and bonuses" />
-              <Card label="5-min bars" value={`${x().intraday.stocks} stocks`} sub={`${x().intraday.from ?? '–'} → ${x().intraday.to ?? '–'}`} tip="The intraday store (Dhan's history): the volatility forecasts read these" />
-              <Card label="Results" value={`${x().financials.stocks} companies`} sub={`quarters ${x().financials.from ?? '–'} → ${x().financials.to ?? '–'}`} tip="screener.in's quarterly pages kept on the server" />
-              <Card label="Liquid now" value={String(x().liquid)} sub="20-day traded value ≥ the floor" tip="Stocks passing the default liquidity floor at the latest close" />
-              <Card label="NIFTY 50" value={x().nifty.intraday ? 'daily + 5-min' : 'daily only'} sub={`${x().nifty.from ?? '–'} → ${x().nifty.to ?? '–'}`} tip="What the tests are held against" />
+              <Card label="Daily bars" value={`${x().daily.stocks} stocks`} sub={`${x().daily.from ?? '–'} → ${x().daily.to ?? '–'}`} tip="Daily prices from NSE's bhavcopy files, adjusted for splits and bonuses" />
+              <Card label="5-min bars" value={`${x().intraday.stocks} stocks`} sub={`${x().intraday.from ?? '–'} → ${x().intraday.to ?? '–'}`} tip="Intraday prices from Dhan. The volatility forecasts use these." />
+              <Card label="Results" value={`${x().financials.stocks} companies`} sub={`quarters ${x().financials.from ?? '–'} → ${x().financials.to ?? '–'}`} tip="Quarterly results from screener.in, saved on the server" />
+              <Card label="Liquid now" value={String(x().liquid)} sub="20-day traded value ≥ the floor" tip="Stocks that pass the default liquidity filter at the latest close" />
+              <Card label="NIFTY 50" value={x().nifty.intraday ? 'daily + 5-min' : 'daily only'} sub={`${x().nifty.from ?? '–'} → ${x().nifty.to ?? '–'}`} tip="The benchmark that tests are compared with" />
             </div>
             <div class="el-scroll">
               <table class="el-table">

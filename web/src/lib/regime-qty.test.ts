@@ -146,7 +146,7 @@ Deno.test('the audit trail reads in plain words on tickets, positions and the Jo
   const g = parseRegimeTag({ state: 'choppy', probability: 0.71, multiplier: 0.6, fullQty: 1818 })!;
   assertEquals(regimeWords(g), 'Regime: Choppy ×0.6');
   assertEquals(regimeWords({ ...g, state: 'up', multiplier: 1 }), 'Regime: Uptrend ×1');
-  assertEquals(regimeTip(g, 1090), 'Regime: Choppy ×0.6: sized by the market regime (1,090 of 1,818 shares; 71% likely)');
+  assertEquals(regimeTip(g, 1090), 'Regime: Choppy ×0.6. The rules set this trade’s size for the market regime (1,090 of 1,818 shares, 71% likely).');
   assertEquals(parseRegimeTag({ state: 'sideways', multiplier: 0.6 }), null);
   assertEquals(parseRegimeTag(null), null);
   assertEquals(parseTickets([{ id: 't1', market: 'index:A_NS', qty: 1090, regime: { state: 'down', probability: 0.8, multiplier: 0.3, fullQty: 3633 } }])[0]!.regime?.state, 'down');

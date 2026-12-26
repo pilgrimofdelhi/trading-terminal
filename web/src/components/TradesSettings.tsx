@@ -84,7 +84,7 @@ export default function TradesSettings(props: TradesSettingsProps) {
       <Show when={!stockExchange(props.market)}>
         <p class="trs-note dim">{tl('Your trades and position are drawn on NSE and BSE stocks’ charts.')}</p>
       </Show>
-      <Row label="Show on" tip="Your position’s lines and your buy and sell labels. Only this chart: the others in this layout, and any you add, stay clear of them">
+      <Row label="Show on" tip="Choose where your position lines and buy and sell labels appear. With this chart only, other charts in the layout stay clear, including any you add.">
         <div class="seg-mini" role="group" aria-label={tl('Show on')}>
           <For each={[['this', 'Only this chart'], ['all', 'All charts']] as const}>
             {([v, label]) => (
@@ -95,12 +95,12 @@ export default function TradesSettings(props: TradesSettingsProps) {
           </For>
         </div>
       </Row>
-      <Group label="Buy and sell labels" tip="A round B under the candle you bought on, a round S over the one you sold on. They are in pictures of the chart too" on={on(TRADES.on)} flip={() => props.set(TRADES.on, on(TRADES.on) ? '0' : '1')}>
-      <Row label="Which" tip="Real: your tradebook’s and those done through Dhan. Paper trades are only outlined, never filled in, so they are not taken for real ones">
+      <Group label="Buy and sell labels" tip="Show a round B below the candle where you bought and a round S above the one where you sold. They also appear in pictures of the chart." on={on(TRADES.on)} flip={() => props.set(TRADES.on, on(TRADES.on) ? '0' : '1')}>
+      <Row label="Which" tip="Real trades come from your tradebook and Dhan. Paper trades are shown as outlines so you can tell them apart.">
         <Tick k={TRADES.real} label="Real trades" />
         <Tick k={TRADES.paper} label="Paper trades" />
       </Row>
-      <Row label="Mark style" tip="Round tags with B and S, or small arrows">
+      <Row label="Mark style" tip="Use round tags with B and S, or small arrows">
         <div class="seg-mini" role="group" aria-label={tl('Mark style')}>
           <For each={[['label', 'B and S'], ['arrow', 'Arrows']]}>
             {([v, label]) => (
@@ -111,12 +111,12 @@ export default function TradesSettings(props: TradesSettingsProps) {
           </For>
         </div>
       </Row>
-      <Row label="Beside the tag" tip="Left out where the next trade’s would touch it. What it came to in rupees, how many shares, and the price of each: anyone you show the chart to sees them. With amount or quantity off, it is not shown on hover either">
+      <Row label="Beside the tag" tip="Choose the details shown next to each tag: result in rupees, number of shares and price. Anyone who sees your chart can read them. A detail is left out where it would touch the next trade. If amount or quantity is off, it does not show on hover either.">
         <Tick k={TRADES.amount} label="Show amount in ₹" />
         <Tick k={TRADES.qty} label="Show quantity" />
         <Tick k={TRADES.price} label="Show price" />
       </Row>
-      <Row label="Colours" tip="The candles’ colours until you pick your own">
+      <Row label="Colours" tip="Labels use the candle colours until you pick your own">
         <Colour k={TRADES.buy} from="bull" label="Buy" />
         <Colour k={TRADES.sell} from="bear" label="Sell" />
         <Show when={props.get(TRADES.buy) || props.get(TRADES.sell)}>
@@ -133,19 +133,19 @@ export default function TradesSettings(props: TradesSettingsProps) {
       </Row>
       </Group>
 
-      <Group label="My position" tip="Of a stock you hold: what it cost you on average, a stop you plan, and what adding would do. Your holdings are only read, and no order is ever sent" on={on(MINE.on)} flip={() => props.set(MINE.on, on(MINE.on) ? '0' : '1')}>
-        <Row label="Lines" tip="Average: what your shares cost you each. Stop: the one you plan, dragged to move it. Buys: each purchase you still hold, faint">
+      <Group label="My position" tip="For stocks you hold, show your average cost, planned stop and what adding would do. This only reads your holdings and never sends an order." on={on(MINE.on)} flip={() => props.set(MINE.on, on(MINE.on) ? '0' : '1')}>
+        <Row label="Lines" tip="Average is your cost per share. Stop is your planned exit, which you can drag to move. Buys are faint lines at each purchase you still hold.">
           <Tick k={MINE.avg} label="My average" />
           <Tick k={MINE.stop} label="My stop" />
           <Tick k={MINE.buys} label="Buys still held" />
         </Row>
-        <Row label="Under the symbol" tip="How many you hold and for how long, Set a stop, and If I add…">
+        <Row label="Under the symbol" tip="Show how many shares you hold and for how long, with the Set a stop and If I add… buttons">
           <Tick k={MINE.bar} label="My position and its buttons" />
         </Row>
-        <Row label="Amounts" tip="Only percentages on the chart: no rupees and no number of shares, for when somebody can see your screen">
+        <Row label="Amounts" tip="Show only percentages on the chart, with no rupee amounts or share counts. Useful when someone can see your screen.">
           <Tick k={MINE.hide} label="Hide amounts, show percent only" />
         </Row>
-        <Row label="In pictures" tip="Off: a picture you save or copy has none of your position in it, whatever is on the screen">
+        <Row label="In pictures" tip="Include your position in chart pictures. When off, pictures you save or copy leave it out, even if it is on screen.">
           <Tick k={MINE.pics} label="Draw my lines in pictures of the chart" />
         </Row>
       </Group>
@@ -163,7 +163,7 @@ export default function TradesSettings(props: TradesSettingsProps) {
           </Show>
         </Show>
         <span class="spacer" />
-        <button class="btn" disabled={tradebookImporting()} data-tip="Zerodha Console → Reports → Tradebook → Equity, as CSV, a file a year. Choose as many as you like, any time: each trade is kept once and none is ever removed" onClick={() => file.click()}>
+        <button class="btn" disabled={tradebookImporting()} data-tip="Import the CSV from Zerodha Console → Reports → Tradebook → Equity, one file per year. You can add as many as you like. Each trade is counted once, and importing never removes any." onClick={() => file.click()}>
           {tradebookImporting() ? tl('Importing…') : tl('Import…')}
         </button>
         <Show when={facts().trades}>
@@ -176,7 +176,7 @@ export default function TradesSettings(props: TradesSettingsProps) {
         <ul class="trs-years" aria-label={tl('Trades by financial year')}>
           <For each={facts().years}>
             {(y) => (
-              <li classList={{ none: !y.trades }} data-tip={y.trades ? undefined : 'No trades of this year: import its tradebook if you traded in it'}>
+              <li classList={{ none: !y.trades }} data-tip={y.trades ? undefined : 'No trades for this year. If you traded then, import that year\'s tradebook.'}>
                 {y.fy} <b class="num">{y.trades ? n(y.trades) : tl('none')}</b>
               </li>
             )}

@@ -18,10 +18,10 @@ Deno.test('the word, the number, the timeframe, and where it went when that is n
 
 Deno.test('the tooltip tells the move, its swings and how far back it read', () => {
   const tip = smoothTip(of());
-  for (const part of ['on the daily chart', 'Up 83% since its low on 12 Mar 2026', '3 swings against it, typically 9.7% deep', 'Straightness 95', 'Swings 57', 'Depth 81', '250 bars, since 24 Dec 2025', 'before the move counts 15%']) assert(tip.includes(part), part);
+  for (const part of ['on the daily chart', 'Up 83% since its low on 12 Mar 2026', '3 swings against the move, typically 9.7% deep', 'Straightness 95', 'Swings 57', 'Depth 81', '250 bars since 24 Dec 2025', 'before the current move carry 15% weight']) assert(tip.includes(part), part);
   assert(!tip.includes('could not be traded') && smoothTip(of({ stuck: 28 })).includes('could not be traded in 28%'));
   const fell = smoothTip(of({ way: 'falling', moved: -8, count: 1 }), '1h', () => 'then', true);
-  for (const part of ['on the 1h chart', 'Down 8.0% since its high on then', '1 bounce against it, 9.7% high', 'night’s gap']) assert(fell.includes(part), part);
+  for (const part of ['on the 1h chart', 'Down 8.0% since its high on then', '1 bounce against the move, 9.7% high', 'overnight gap']) assert(fell.includes(part), part);
   assert(smoothTip(of({ rest: 80, moved: -3 })).includes('Down 3.0% since 12 Mar 2026') && smoothTip(of({ count: 0 })).includes('no real swing'));
   assert(smoothTip(fresh).includes('only 60 bars'));
 });

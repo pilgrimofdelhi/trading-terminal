@@ -129,7 +129,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
   return (
     <div class="panelcol mkt-pulse">
       <div class="toolbar">
-        <span class="pl-session" classList={{ bull: session().state === 'open', warn: session().state === 'pre-open' }} data-tip="NSE’s session by the Mumbai clock: pre-open 09:00–09:15, open 09:15–15:30, Monday to Friday, closed on NSE's trading holidays (2027's tentative until NSE publishes them)">
+        <span class="pl-session" classList={{ bull: session().state === 'open', warn: session().state === 'pre-open' }} data-tip="NSE trading hours in IST: pre-open 09:00–09:15 and open 09:15–15:30, Monday to Friday, except NSE holidays. The 2027 holidays are tentative until NSE publishes them.">
           ● NSE {session().state === 'open' ? tl('Open') : session().state === 'pre-open' ? tl('Pre-open') : session().holiday ? `${tl('Closed')}: ${session().holiday}` : tl('Closed')} · {session().ist} IST
           <Show when={session().next}>
             <span class="dim"> · {tl('opens')} {session().next}</span>
@@ -140,7 +140,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
         <Show when={breadthDays.live()}>
           <MarketNote feed={breadthDays} />
         </Show>
-        <button class="tb" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={refresh}>
+        <button class="tb" data-tip="Refresh these figures" aria-label={tl('Refresh')} onClick={refresh}>
           ↻
         </button>
       </div>
@@ -154,7 +154,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
               const month = () => (ix.closes.length >= 2 ? (ix.closes.at(-1)! / ix.closes[0]! - 1) * 100 : null);
               const vix = ix.name === 'INDIA VIX';
               return (
-                <button class="pl-ix" onClick={() => open(ix.market)} data-tip={`${ix.name}: the month ${signed(month(), 1)} · click to chart`}>
+                <button class="pl-ix" onClick={() => open(ix.market)} data-tip={`${ix.name}: ${signed(month(), 1)} over the past month. Click to open its chart.`}>
                   <span class="dim">{ix.name}</span>
                   <b class="num">{last()?.toLocaleString('en-IN', { maximumFractionDigits: 2 }) ?? '–'}</b>
                   <span class="num" classList={{ bull: vix ? (chg() ?? 0) < 0 : (chg() ?? 0) > 0, bear: vix ? (chg() ?? 0) > 0 : (chg() ?? 0) < 0 }}>{signed(chg())}</span>
@@ -298,7 +298,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
             <Show when={bigDeals().length} fallback={<p class="dim">{tl('None kept yet: they are read each evening from today on.')}</p>}>
               <For each={bigDeals()}>
                 {(d) => (
-                  <button class="pl-row pl-link" onClick={() => open(d.market)} data-tip={`${d.client}: ${d.buy ? 'bought' : 'sold'} ${d.qty.toLocaleString('en-IN')} at ${d.price} (${d.kind} deal)`}>
+                  <button class="pl-row pl-link" onClick={() => open(d.market)} data-tip={`${d.client} ${d.buy ? 'bought' : 'sold'} ${d.qty.toLocaleString('en-IN')} shares at ₹${d.price} (${d.kind} deal)`}>
                     <span class="pl-sym">{d.market ? symbolOf(d.market) : d.ticker}</span>
                     <span class="pl-name dim">{d.client}</span>
                     <b class="num" classList={{ bull: d.buy, bear: !d.buy }}>

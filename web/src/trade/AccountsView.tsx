@@ -381,9 +381,9 @@ export function GuardsBox() {
   return (
     <section class="om-add">
       <h3>{tl('Guards on every order')}</h3>
-      {field('At most', 'The most one order may be worth; 0 for no limit', g().maxUsd, (v) => setGuards({ ...g(), maxUsd: v }), 'USD')}
-      {field('Price band', 'A limit this far past the best price is refused: a slip of the finger', +(g().band * 100).toFixed(2), (v) => setGuards({ ...g(), band: v / 100 }), '%')}
-      {field('Slippage', 'The worst a market order may fill at, past the best price', +(g().slippage * 100).toFixed(2), (v) => setGuards({ ...g(), slippage: Math.min(v, 50) / 100 }), '%')}
+      {field('At most', 'The largest value allowed for one order. Enter 0 for no limit.', g().maxUsd, (v) => setGuards({ ...g(), maxUsd: v }), 'USD')}
+      {field('Price band', 'Rejects a limit order placed this far beyond the best price, to catch typing mistakes', +(g().band * 100).toFixed(2), (v) => setGuards({ ...g(), band: v / 100 }), '%')}
+      {field('Slippage', 'The furthest from the best price that a market order may fill', +(g().slippage * 100).toFixed(2), (v) => setGuards({ ...g(), slippage: Math.min(v, 50) / 100 }), '%')}
     </section>
   );
 }

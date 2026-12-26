@@ -58,7 +58,7 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
       >
         <FloatHead title={tl('Info box')} drag={win.drag} onCancel={cancel} />
         <div class="dbody">
-          <label class="dplot info-at" data-tip="Where on the price pane it stands, on every chart">
+          <label class="dplot info-at" data-tip="Choose where the box sits on the price pane, on every chart">
             <span class="dplot-name">{tl('Position')}</span>
             <span class="spacer" />
             <select class="box" aria-label={tl('Position')} onChange={(e) => setInfoBox({ ...prefs(), at: e.currentTarget.value === 'tr' ? undefined : (e.currentTarget.value as InfoPlace) })}>
@@ -98,10 +98,10 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
           </Show>
         </div>
         <footer>
-          <button class="dbtn" disabled={!prefs().hidden.length} data-tip="Every field on, in the order set here" onClick={() => setInfoBox(showAll(prefs()))}>
+          <button class="dbtn" disabled={!prefs().hidden.length} data-tip="Show every field, in the order you set here" onClick={() => setInfoBox(showAll(prefs()))}>
             {tl('Show all')}
           </button>
-          <button class="dbtn" disabled={isDefault(prefs())} data-tip="Every field on, in the box’s own order" onClick={() => setInfoBox({ ...defaultInfoPrefs(), at: prefs().at })}>
+          <button class="dbtn" disabled={isDefault(prefs())} data-tip="Show every field, in the default order" onClick={() => setInfoBox({ ...defaultInfoPrefs(), at: prefs().at })}>
             {tl('Reset to default')}
           </button>
           {/* Together, on the right: on a narrow screen they wrap as a pair. */}

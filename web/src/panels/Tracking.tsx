@@ -24,27 +24,27 @@ const withId = <T extends { symbol: string }>(l: readonly T[], day: (r: T) => st
 
 type Open = OpenRow & { id: string };
 const held = (own: boolean): readonly Col<Open>[] => [
-  { name: 'Bought', tip: 'The day, at its open', text: (r) => dayWords(r.bought) },
-  { name: 'Paid', tip: 'The open with slippage', text: (r) => price(r.paid) },
-  { name: 'Now', tip: 'The last close', text: (r) => price(r.now) },
-  { name: 'Result', tip: 'Since the buy, its charges in it', text: (r) => signedPct(r.ret), sign: (r) => r.ret },
-  { name: 'Gain', tip: 'For the account', text: (r) => rs(r.gain), sign: (r) => r.gain },
-  { name: 'Worth', tip: 'What the account holds of it', text: (r) => rs(r.worth) },
+  { name: 'Bought', tip: 'The day it was bought, at the open', text: (r) => dayWords(r.bought) },
+  { name: 'Paid', tip: 'The opening price plus slippage', text: (r) => price(r.paid) },
+  { name: 'Now', tip: 'The latest close', text: (r) => price(r.now) },
+  { name: 'Result', tip: 'Profit or loss since the buy, after charges', text: (r) => signedPct(r.ret), sign: (r) => r.ret },
+  { name: 'Gain', tip: 'Profit or loss for the account, in rupees', text: (r) => rs(r.gain), sign: (r) => r.gain },
+  { name: 'Worth', tip: 'The current value of this position in the account', text: (r) => rs(r.worth) },
   own
-    ? { name: 'Sold at', tip: 'Your 5% stop, touched in the day. A close under the 50-day average sells it as well', text: (r) => (r.due ? tl('The next open') : price(r.level)) }
-    : { name: 'Sold at', tip: 'A close at or under this sells it at the open after: 15% under the price paid, or 20% under the highest close since', text: (r) => (r.due ? tl('The next open') : price(r.level)) },
+    ? { name: 'Sold at', tip: 'Your 5% stop, which triggers if price touches it during the day. A close below the 50-day average also sells.', text: (r) => (r.due ? tl('The next open') : price(r.level)) }
+    : { name: 'Sold at', tip: 'Sells at the next open after a close at or below this price. It is 15% below the buy price or 20% below the highest close since the buy.', text: (r) => (r.due ? tl('The next open') : price(r.level)) },
 ];
 const DONE: readonly Col<DoneRow & { id: string }>[] = [
-  { name: 'Bought', tip: 'The day', text: (r) => dayWords(r.bought) },
-  { name: 'Sold', tip: 'The day', text: (r) => dayWords(r.sold) },
-  { name: 'Result', tip: 'After costs', text: (r) => signedPct(r.ret), sign: (r) => r.ret },
-  { name: 'Over NIFTY', tip: 'Less NIFTY 50 over the same days', text: (r) => signedPct(r.over), sign: (r) => r.over },
-  { name: 'Gain', tip: 'For the account', text: (r) => rs(r.gain), sign: (r) => r.gain },
-  { name: 'Why', tip: 'What sold it', text: (r) => tl(WHY[r.why]) },
+  { name: 'Bought', tip: 'The day it was bought', text: (r) => dayWords(r.bought) },
+  { name: 'Sold', tip: 'The day it was sold', text: (r) => dayWords(r.sold) },
+  { name: 'Result', tip: 'The result after costs', text: (r) => signedPct(r.ret), sign: (r) => r.ret },
+  { name: 'Over NIFTY', tip: 'The result minus NIFTY 50’s over the same days', text: (r) => signedPct(r.over), sign: (r) => r.over },
+  { name: 'Gain', tip: 'Profit or loss for the account, in rupees', text: (r) => rs(r.gain), sign: (r) => r.gain },
+  { name: 'Why', tip: 'What triggered the sale', text: (r) => tl(WHY[r.why]) },
 ];
 const NEXT: readonly Col<NextRow & { id: string }>[] = [
-  { name: 'Seen', tip: 'The close it was a signal on', text: (r) => dayWords(r.seen) },
-  { name: 'The account', tip: 'In the order fixed by the stock’s name and the day', text: (r) => tl(PLACES[r.place]) },
+  { name: 'Seen', tip: 'The day whose close gave the signal', text: (r) => dayWords(r.seen) },
+  { name: 'The account', tip: 'Whether the account has room for it. When there are more signals than places, a fixed order based on the stock’s name and the day decides.', text: (r) => tl(PLACES[r.place]) },
 ];
 const LINES = [
   ['main', 'l0', 'Your setup'],
@@ -135,11 +135,11 @@ export function Tracking() {
                         <For each={l().tracks}>{(x) => <option value={x.id}>{x.from ? tlf(x.endedAt === null ? 'From {0}, going on' : 'From {0}, ended', dayWords(x.from)) : x.id}</option>}</For>
                       </select>
                     </Show>
-                    <button class="el-btn" data-tip="All of it in one file, saved to your computer" onClick={() => saveText(trackFileName(t()), (made, version) => trackText(t(), made, version))}>
+                    <button class="el-btn" data-tip="Save this whole track to your computer as one file" onClick={() => saveText(trackFileName(t()), (made, version) => trackText(t(), made, version))}>
                       {tl('Export')}
                     </button>
                     <Show when={!t().endedAt}>
-                      <button class="el-btn" disabled={busy()} data-tip="For good; to follow other rules, begin a new one after" onClick={end}>
+                      <button class="el-btn" disabled={busy()} data-tip="End this track for good. To follow other rules, start a new one afterwards." onClick={end}>
                         {tl('End')}
                       </button>
                     </Show>

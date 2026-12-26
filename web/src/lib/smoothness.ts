@@ -48,16 +48,16 @@ const dayOf = (ms: number) => new Date(ms).toLocaleDateString('en-IN', { day: 'n
 
 /** What it means and what it is made of, in a few sentences. `at` writes a bar's time, on a chart of minutes or hours; `nights`: its market closes between sessions. */
 export function smoothTip(s: Smoothness | null | undefined, tf = '1d', at = dayOf, nights = false): string {
-  const what = `Smoothness on the ${NAMES[tf] ?? tf} chart: how cleanly it got here, bottom to top, 0 to 100`;
-  if (!s) return `${what}. Not worked out for this stock yet`;
-  if (s.score === null) return `${what}. ${s.word === 'Rarely traded' ? 'No figure: it trades on too few days' : `No figure yet: only ${s.bars} bars`}`;
+  const what = `Smoothness on the ${NAMES[tf] ?? tf} chart shows how cleanly the stock trends, from 0 to 100`;
+  if (!s) return `${what}. It has not been calculated for this stock yet.`;
+  if (s.score === null) return `${what}. ${s.word === 'Rarely traded' ? 'There is no score because the stock trades on too few days.' : `There is no score yet because only ${s.bars} bars are available.`}`;
   const falling = s.way === 'falling';
   const pct = (v: number) => `${Math.abs(v).toFixed(Math.abs(v) < 10 ? 1 : 0)}%`;
   const against = falling ? 'bounce' : 'swing';
-  const told = `${s.moved < 0 ? 'Down' : 'Up'} ${pct(s.moved)} since ${s.rest > 50 ? '' : falling ? 'its high on ' : 'its low on '}${at(s.since)}, with ${s.count === 0 ? `no real ${against} against it` : `${s.count} ${against}${s.count === 1 ? '' : 's'} against it, ${s.count === 1 ? '' : 'typically '}${pct(s.deep)} ${falling ? 'high' : 'deep'}`}.`;
-  const parts = `Straightness ${s.straight}: how close to one steady line. Swings ${s.swings}: how many and how deep, for the ground gained. Depth ${s.depth}: how near its ${falling ? 'low' : 'high'} it stayed.`;
-  const read = `Read over ${s.bars} bars, since ${at(s.from)}; ${s.rest > 50 ? `the move under way is short or has not made up its last fall, so all of it counts` : `what came before the move counts ${s.rest}%`}.${nights ? ' A night’s gap counts as one bar’s move.' : ''}`;
-  const stuck = s.stuck > 5 ? ` It could not be traded in ${s.stuck.toFixed(0)}% of them (one price all through, as when locked at its circuit, or no trade).` : '';
+  const told = `${s.moved < 0 ? 'Down' : 'Up'} ${pct(s.moved)} since ${s.rest > 50 ? '' : falling ? 'its high on ' : 'its low on '}${at(s.since)}, with ${s.count === 0 ? `no real ${against} against the move` : `${s.count} ${against}${s.count === 1 ? '' : 's'} against the move, ${s.count === 1 ? '' : 'typically '}${pct(s.deep)} ${falling ? 'high' : 'deep'}`}.`;
+  const parts = `Straightness ${s.straight}: how close price stays to one steady line. Swings ${s.swings}: how few and shallow the moves against the trend are. Depth ${s.depth}: how close price stays to its ${falling ? 'low' : 'high'}.`;
+  const read = `Based on ${s.bars} bars since ${at(s.from)}. ${s.rest > 50 ? `The current move is short or has not recovered its last fall, so all of these bars count` : `Bars before the current move carry ${s.rest}% weight`}.${nights ? ' An overnight gap counts as one bar’s move.' : ''}`;
+  const stuck = s.stuck > 5 ? ` It could not be traded in ${s.stuck.toFixed(0)}% of these bars, because it was locked at its circuit or had no trades.` : '';
   return `${what}. ${told} ${parts} ${read}${stuck}`;
 }
 

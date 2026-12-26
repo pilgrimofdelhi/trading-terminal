@@ -350,7 +350,7 @@ export function LiqMapPanel(props: { panel: LiqMapPanelState }) {
           <span class="bear">━ {tl('Cumulative longs')}</span>
           <span class="bull">━ {tl('Cumulative shorts')}</span>
           {/* What the map is, in a word: the how and the when on hover. */}
-          <span class="dim" data-tip={`${tl('Estimated: each rise in open interest is spread over a leverage mix, and a level goes when price trades through it. Positions opened before the window are not on it.')}${map() ? ` ${tlf('Worked out {0}.', formatDateTime(map()!.at))}` : ''}`}>
+          <span class="dim" data-tip={`${tl('Estimated liquidation levels. Each rise in open interest is spread over a mix of leverage, and a level is removed once price trades through it. Positions opened before this window are not included.')}${map() ? ` ${tlf('Calculated {0}.', formatDateTime(map()!.at))}` : ''}`}>
             {tl('Estimate')} ⓘ
           </span>
           <Show when={partial().length > 0}>

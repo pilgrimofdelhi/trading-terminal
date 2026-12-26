@@ -161,7 +161,7 @@ function TokenPaste(props: { open: boolean }) {
       when={props.open || shown() || said()}
       fallback={
         <div class="bk-actions">
-          <button class="btn" data-tip="The token works: open the box only to paste a newer one" onClick={() => setShown(true)}>
+          <button class="btn" data-tip="Your token is working. Open this only to paste a newer one." onClick={() => setShown(true)}>
             Replace token
           </button>
         </div>

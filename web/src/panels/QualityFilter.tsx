@@ -21,7 +21,7 @@ const day = (d: number | null | undefined) => (d ? new Date(d * 86_400_000).toLo
  * the table being looked at, so the best-looking threshold of a screen is not green by luck alone. A cell the server
  * did not mark (an older report) stays plain.
  */
-const cellTip = (c: Cell, s: number) => `${c.n} setups, ${pct(c.hit)} worked${s > 0 ? ' · clearly better than the screen’s other setups, even allowing for every cell compared' : s < 0 ? ' · clearly worse than the screen’s other setups, even allowing for every cell compared' : c.n >= 30 ? ' · not clearly different from the screen’s other setups: with this many cells to compare, a gap this size can be luck' : ''}`;
+const cellTip = (c: Cell, s: number) => `${c.n} setups, ${pct(c.hit)} worked${s > 0 ? '. This is clearly better than the screen’s other setups, even after allowing for every cell compared.' : s < 0 ? '. This is clearly worse than the screen’s other setups, even after allowing for every cell compared.' : c.n >= 30 ? '. This is not clearly different from the screen’s other setups. With so many cells to compare, a gap this size can be luck.' : ''}`;
 /** Not by colour alone: a mark beside a clearly better (▲) or worse (▼) cell, said in words to a screen reader. */
 const SURE_MARK: Record<number, [string, string]> = { 1: ['▲', 'clearly better'], [-1]: ['▼', 'clearly worse'] };
 
@@ -40,17 +40,17 @@ export default function QualityFilter() {
               <div class="el-dim">{r().note}</div>
             </div>
             <div class="el-cards">
-              <div class="el-card" data-tip="Every listing of a stock on a buying screen, each day, with a known outcome">
+              <div class="el-card" data-tip="Every stock a buying screen listed, counted once per day, where the outcome is known">
                 <span class="el-card-l">Setups checked</span>
                 <span class="el-card-v">{r().events.toLocaleString('en-IN')}</span>
                 <span class="el-card-s">{day(r().from)} → {day(r().to)}</span>
               </div>
-              <div class="el-card" data-tip="The share of all setups that reached +2× a normal move before −1× within 10 sessions">
+              <div class="el-card" data-tip="Share of all setups that rose 2× a normal move before falling 1×, within 10 sessions">
                 <span class="el-card-l">Worked, on average</span>
                 <span class="el-card-v">{pct(r().baseRate)}</span>
                 <span class="el-card-s">+2× ATR before −1×</span>
               </div>
-              <div class="el-card" data-tip="How well Quality ranked setups it never trained on: 50% is a coin toss, 100% perfect. In markets, 55% is already useful.">
+              <div class="el-card" data-tip="How well Quality ranked setups it was not trained on. 50% is a coin toss and 100% is perfect, but in markets even 55% is useful.">
                 <span class="el-card-l">Ranking skill</span>
                 <span class="el-card-v">{r().auc == null ? '–' : pct(r().auc! * 100)}</span>
                 <span class="el-card-s">50% = chance</span>
@@ -62,10 +62,10 @@ export default function QualityFilter() {
                 <thead>
                   <tr>
                     <th>Quality</th>
-                    <th data-tip="How many setups">Setups</th>
-                    <th data-tip="Reached +2× a normal move before −1×">Worked</th>
+                    <th data-tip="Number of setups">Setups</th>
+                    <th data-tip="Share of setups that rose 2× a normal move before falling 1×">Worked</th>
                     <th data-tip="The average move from the next open to the close 10 sessions later">10-day move</th>
-                    <th data-tip="The average trade at the barriers, after slippage and charges, in R (what the stop risked)">Average result</th>
+                    <th data-tip="The average result per trade in R (multiples of the risk to the stop), after slippage and charges">Average result</th>
                   </tr>
                 </thead>
                 <tbody>

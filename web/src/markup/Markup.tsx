@@ -46,13 +46,13 @@ const TOOLS: { kind: Tool; key: string; tip: string; icon: JSX.Element }[] = [
   { kind: 'select', key: 'V', tip: 'Select, move, resize and turn marks (V)', icon: <Icon name="pointer" size={16} /> },
   { kind: 'pen', key: 'P', tip: 'Pen: draw freehand (P)', icon: <Icon name="pencil" size={16} /> },
   { kind: 'hl', key: 'H', tip: 'Highlighter (H)', icon: <Icon name="highlighter" size={16} /> },
-  { kind: 'line', key: 'L', tip: 'Line (L) — Shift keeps it level, upright or at 45°', icon: <Icon name="trendline" size={16} /> },
-  { kind: 'arrow', key: 'A', tip: 'Arrow (A) — Shift keeps it level, upright or at 45°', icon: <Icon name="arrowline" size={16} /> },
-  { kind: 'rect', key: 'R', tip: 'Rectangle (R) — Shift makes a square', icon: <Icon name="rect" size={16} /> },
-  { kind: 'round', key: 'U', tip: 'Rounded rectangle (U) — Shift makes a square', icon: <Glyph d={ICONS.round} /> },
-  { kind: 'ellipse', key: 'O', tip: 'Ellipse (O) — Shift makes a circle', icon: <Icon name="ellipse" size={16} /> },
-  { kind: 'text', key: 'T', tip: 'Text (T): click where it goes and type', icon: <Icon name="text" size={16} /> },
-  { kind: 'spot', key: 'S', tip: 'Spotlight (S): dims everything outside the box', icon: <Glyph d={ICONS.spot} /> },
+  { kind: 'line', key: 'L', tip: 'Line (L). Hold Shift to keep it horizontal, vertical or at 45°.', icon: <Icon name="trendline" size={16} /> },
+  { kind: 'arrow', key: 'A', tip: 'Arrow (A). Hold Shift to keep it horizontal, vertical or at 45°.', icon: <Icon name="arrowline" size={16} /> },
+  { kind: 'rect', key: 'R', tip: 'Rectangle (R). Hold Shift to draw a square.', icon: <Icon name="rect" size={16} /> },
+  { kind: 'round', key: 'U', tip: 'Rounded rectangle (U). Hold Shift to draw a square.', icon: <Glyph d={ICONS.round} /> },
+  { kind: 'ellipse', key: 'O', tip: 'Ellipse (O). Hold Shift to draw a circle.', icon: <Icon name="ellipse" size={16} /> },
+  { kind: 'text', key: 'T', tip: 'Text (T). Click where you want it, then type.', icon: <Icon name="text" size={16} /> },
+  { kind: 'spot', key: 'S', tip: 'Spotlight (S). Dims everything outside the box you draw.', icon: <Glyph d={ICONS.spot} /> },
 ];
 
 function Glyph(props: { d: string }) {
@@ -66,13 +66,13 @@ function Glyph(props: { d: string }) {
 const WIDTHS = [1, 2, 3, 5, 8, 12];
 const HL_WIDTHS = [10, 16, 24, 36];
 const SIZES: [string, number][] = [['XS', 12], ['S', 14], ['M', 20], ['L', 30], ['XL', 46]];
-const FILLS: [Fill, string][] = [['none', 'Outline only'], ['tint', 'Tinted inside'], ['solid', 'Filled in: hides what is under it']];
+const FILLS: [Fill, string][] = [['none', 'Outline only'], ['tint', 'Tinted inside'], ['solid', 'Filled in: hides whatever is underneath']];
 
 const ALIGN: Record<Align, [string, string]> = {
   left: ['Align left', 'M4 6h16M4 12h10M4 18h13'],
   center: ['Align to the middle', 'M4 6h16M7 12h10M5.5 18h13'],
   right: ['Align right', 'M4 6h16M10 12h10M7 18h13'],
-  justify: ['Justify: spreads wrapped lines to both sides. Pull a side of the text in to wrap it', 'M4 6h16M4 12h16M4 18h16'],
+  justify: ['Justify: spreads wrapped lines to both edges. Drag a side of the text inward to wrap it.', 'M4 6h16M4 12h16M4 18h16'],
 };
 
 /** What the next mark is drawn with, remembered by this browser. An empty colour is the theme's own. */
@@ -819,7 +819,7 @@ export default function Markup(props: { onClose(): void }) {
             <span class="mk-grip" aria-hidden="true" />
             <span class="mk-name">{tl('Markup')}</span>
             <Show when={stock()}>
-              <span class="mk-stock" data-tip={tlf('These marks are {0}’s: every stock has its own', stock())}>
+              <span class="mk-stock" data-tip={tlf('These marks belong to {0}. Each stock keeps its own.', stock())}>
                 {stock()}
               </span>
             </Show>
@@ -870,14 +870,14 @@ export default function Markup(props: { onClose(): void }) {
                   </svg>
                 </Act>
                 <Show when={about() === 'pen'}>
-                  <Act tip="Arrow at the end of the stroke" on={now().arrow} run={() => restyle({ arrow: !now().arrow })}>
+                  <Act tip="Arrow at the end of the line" on={now().arrow} run={() => restyle({ arrow: !now().arrow })}>
                     <Glyph d="M3 17c4-9 8 3 17-9M13 7l7 1-1 7" />
                   </Act>
                 </Show>
               </div>
             </Show>
             <Show when={has('text')}>
-              <button type="button" class="mk-w mk-face" aria-expanded={faces()} data-tip="The font of the text" onClick={() => setFaces(!faces())}>
+              <button type="button" class="mk-w mk-face" aria-expanded={faces()} data-tip="Choose the font for this text" onClick={() => setFaces(!faces())}>
                 <span style={{ 'font-family': stackOf(now().font) }}>{wordFont(now().font).label}</span>
                 <Icon name="chevron" size={12} />
               </button>
@@ -918,7 +918,7 @@ export default function Markup(props: { onClose(): void }) {
             </Show>
             <Show when={!typing() && selected() && !isLine(selected()!.kind)}>
               <div class="mk-set">
-                <button type="button" class="mk-w" data-tip="Turned this far: drag the round handle over the mark (Shift: 15° at a time). Click to stand it straight" disabled={!selected()!.turn} onClick={() => replace({ ...selected()!, turn: 0 })}>
+                <button type="button" class="mk-w" data-tip="Shows how far the mark is turned. Drag the round handle above it to turn it (hold Shift for 15° steps), or click here to straighten it." disabled={!selected()!.turn} onClick={() => replace({ ...selected()!, turn: 0 })}>
                   {tlf('Turn {0}°', held()?.turn ?? 0)}
                 </button>
               </div>
@@ -929,7 +929,7 @@ export default function Markup(props: { onClose(): void }) {
             <Show when={found()}>
               <span class="mk-found">
                 {found()}
-                <button type="button" class="mk-w" data-tip="Clear them and begin again (undo brings them back)" onClick={clear}>
+                <button type="button" class="mk-w" data-tip="Clear these marks and start again. Undo brings them back." onClick={clear}>
                   {tl('Start fresh')}
                 </button>
               </span>
@@ -951,21 +951,21 @@ export default function Markup(props: { onClose(): void }) {
               <Act tip="Delete the selected mark (Delete)" off={!selected()} run={remove}>
                 <Icon name="trash" size={16} />
               </Act>
-              <button type="button" class="mk-w" data-tip={stock() ? tlf('Clear every mark on {0} (undo brings them back)', stock()) : 'Clear every mark on this desktop (undo brings them back)'} disabled={sheet().marks.length === 0} onClick={() => (commit(), clear())}>
+              <button type="button" class="mk-w" data-tip={stock() ? tlf('Clear every mark on {0}. Undo brings them back.', stock()) : 'Clear every mark on this desktop. Undo brings them back.'} disabled={sheet().marks.length === 0} onClick={() => (commit(), clear())}>
                 {tl('Clear all')}
               </button>
           </div>
           <div class="mk-end">
-              <button type="button" class="mk-w" disabled={busy()} data-tip="Copy the workspace with its marks: a sharp 4K picture to paste anywhere" onClick={() => void picture(true)}>
+              <button type="button" class="mk-w" disabled={busy()} data-tip="Copy the workspace and its marks as a 4K picture, ready to paste anywhere" onClick={() => void picture(true)}>
                 {tl('Copy picture')}
               </button>
-              <button type="button" class="mk-w" disabled={busy()} data-tip="Put a frame around the workspace and its marks, then copy or save it" onClick={() => (commit(), frameWorkspace())}>
+              <button type="button" class="mk-w" disabled={busy()} data-tip="Add a frame around the workspace and its marks, then copy or save it" onClick={() => (commit(), frameWorkspace())}>
                 {tl('Frame…')}
               </button>
-              <button type="button" class="mk-w" disabled={busy()} data-tip="Save the workspace with its marks: a sharp 4K picture (PNG)" onClick={() => void picture(false)}>
+              <button type="button" class="mk-w" disabled={busy()} data-tip="Save the workspace and its marks as a 4K picture (PNG)" onClick={() => void picture(false)}>
                 {tl('Save picture')}
               </button>
-              <button type="button" class="mk-w mk-done" data-tip={stock() ? tlf('Put the marks away and use the workspace again: they are kept with {0}', stock()) : 'Put the marks away and use the workspace again: they are kept with this desktop'} onClick={done}>
+              <button type="button" class="mk-w mk-done" data-tip={stock() ? tlf('Close Mark up and go back to the workspace. Your marks are saved with {0}.', stock()) : 'Close Mark up and go back to the workspace. Your marks are saved with this desktop.'} onClick={done}>
                 {tl('Done')}
               </button>
           </div>

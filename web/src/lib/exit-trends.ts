@@ -136,22 +136,22 @@ export const MONTHS = [3, 6, 12, 18, 24] as const;
 export const months = (sessions: number | null) => (sessions === null ? null : sessions / 21);
 
 export const PLANS: Record<PlanId, { name: string; about: string }> = {
-  once: { name: 'All on day one', about: 'All the planned money at the first price' },
-  daily: { name: 'Every day for 40 sessions', about: 'A fortieth of the money each session, day one the first' },
-  steps: { name: '40%, more as it rises', about: '40% on day one, then 30% after the first close 10% over the first price and 30% after the first 20% over it' },
-  both: { name: '40%, then every day', about: '40% on day one, the rest in equal parts over the next 40 sessions' },
-  above: { name: '40%, then days above your average', about: 'The same, but a day’s part is left out for good when the close before was under your average price' },
+  once: { name: 'All on day one', about: 'Invests all the planned money at the first price' },
+  daily: { name: 'Every day for 40 sessions', about: 'Invests 1/40 of the money in each of 40 sessions, starting on day one' },
+  steps: { name: '40%, more as it rises', about: 'Invests 40% on day one, 30% after the first close 10% above the first price, and 30% after the first close 20% above it' },
+  both: { name: '40%, then every day', about: 'Invests 40% on day one and the rest in equal parts over the next 40 sessions' },
+  above: { name: '40%, then days above your average', about: 'Invests 40% on day one and the rest in equal parts over the next 40 sessions. It skips a day’s part for good if the previous close was below your average price.' },
 };
 export const HELD: Record<HeldId, { name: string; about: string }> = {
-  stop: { name: '15% stop', about: 'All sold after a close 15% or more under the average price paid; else held for 12 months' },
-  held6: { name: 'Held 6 months', about: 'No exit: valued after 126 sessions' },
-  held12: { name: 'Held 12 months', about: 'No exit: valued after 252 sessions' },
+  stop: { name: '15% stop', about: 'Sells everything after a close 15% or more below the average price paid. Otherwise it holds for 12 months.' },
+  held6: { name: 'Held 6 months', about: 'Holds without selling and measures the value after 126 sessions' },
+  held12: { name: 'Held 12 months', about: 'Holds without selling and measures the value after 252 sessions' },
 };
 export const RETURN: Record<Exclude<PlanRow['verdict'], ''>, string> = { higher: 'Clearly higher', lower: 'Clearly lower', luck: 'Could be luck', few: 'Too few to judge' };
 export const RISK: Record<Exclude<PlanRow['fallVerdict'], ''>, string> = { smaller: 'Clearly smaller', larger: 'Clearly larger', luck: 'Could be luck', few: 'Too few to judge' };
 export const ENDS: Record<TrendReading['id'], { name: string; about: string }> = {
-  cross: { name: 'Until the averages cross back', about: 'Ended by the first close with the 50-day average under the 200-day' },
-  fall30: { name: 'Until 30% off its high', about: 'Ended by the first close 30% or more under the highest close since the start' },
+  cross: { name: 'Until the averages cross back', about: 'The trend ends at the first close with the 50-day average below the 200-day average' },
+  fall30: { name: 'Until 30% off its high', about: 'The trend ends at the first close 30% or more below the highest close since it started' },
 };
 export const RISES = ['Up less than 50% in the year before', 'Up 50% to 100%', 'Up 100% to 200%', 'Up over 200%'] as const;
 export const APART: Record<Exclude<Rise['verdict'], ''>, string> = { up: 'Clearly higher', down: 'Clearly lower', luck: 'Could be luck', few: 'Too few to judge' };

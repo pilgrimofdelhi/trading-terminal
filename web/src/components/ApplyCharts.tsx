@@ -45,9 +45,9 @@ export default function ApplyCharts(props: { id: string; onClose(): void }) {
         </div>
       </Line>
       <Line label="What">
-        <Tick k="look" label="Colours and look" tip="Candle colours, labels, margins, grid, crosshair, event marks" />
-        <Tick k="type" label="Candle type and scale" tip="Candles, bars, line or volume candles; regular, log or percent" />
-        <Tick k="trades" label="My trades and position" tip="Off: each chart keeps showing or hiding them as it does now" />
+        <Tick k="look" label="Colours and look" tip="Copy the candle colours, labels, margins, grid, crosshair and event marks" />
+        <Tick k="type" label="Candle type and scale" tip="Copy the candle type (candles, bars, line or volume candles) and scale (regular, log or percent)" />
+        <Tick k="trades" label="My trades and position" tip="Copy whether your trades and position are shown. When off, each chart keeps its own setting." />
       </Line>
       <Line label="Indicators">
         <select class="box" aria-label={tl('Indicators')} onChange={(e) => setParts({ ...parts(), studies: e.currentTarget.value as Parts['studies'] })}>

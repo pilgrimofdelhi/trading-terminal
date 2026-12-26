@@ -10,11 +10,11 @@ import { luminance } from './contrast';
 
 export type Shape = 'own' | '16:9' | '1:1' | '4:5' | '9:16';
 export const SHAPES: readonly { id: Shape; label: string; tip: string; ratio: number | null }[] = [
-  { id: 'own', label: 'As it is', tip: 'The picture’s own shape, with the padding you choose', ratio: null },
-  { id: '16:9', label: '16:9', tip: 'Wide: X, YouTube, slides', ratio: 16 / 9 },
-  { id: '1:1', label: '1:1', tip: 'Square: Instagram, WhatsApp', ratio: 1 },
-  { id: '4:5', label: '4:5', tip: 'Tall: an Instagram post', ratio: 4 / 5 },
-  { id: '9:16', label: '9:16', tip: 'A phone’s full screen: stories and shorts', ratio: 9 / 16 },
+  { id: 'own', label: 'As it is', tip: 'Keep the picture’s own shape, with the padding you choose', ratio: null },
+  { id: '16:9', label: '16:9', tip: 'Wide, for X, YouTube and slides', ratio: 16 / 9 },
+  { id: '1:1', label: '1:1', tip: 'Square, for Instagram and WhatsApp', ratio: 1 },
+  { id: '4:5', label: '4:5', tip: 'Tall, for an Instagram post', ratio: 4 / 5 },
+  { id: '9:16', label: '9:16', tip: 'A phone’s full screen, for stories and shorts', ratio: 9 / 16 },
 ];
 
 export interface FrameChoice {
