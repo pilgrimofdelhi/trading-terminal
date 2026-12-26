@@ -7,13 +7,13 @@
 import type { StrategyDrawing } from '../engine/protocol';
 import { hexRgb, luminance, readable } from './contrast';
 import { limitOf, penOf, restOf, trendColour, TREND_ITEMS, trendOn, WORDS } from './trend-options';
-import { type History, type Reading, readTrends, type Stretch } from './winner-study';
-import type { Growth, MarketWeek } from './winners';
+import { type History, type MarketDay, type Reading, readTrends, type Stretch } from './winner-study';
+import type { Growth } from './winners';
 
 type Look = Record<string, string | undefined>;
 export interface LayerInput {
   history: History;
-  market: readonly MarketWeek[];
+  market: readonly MarketDay[];
   /** When each closed bar opens, ms. */
   time: Float64Array;
   high: Float64Array;
@@ -55,7 +55,7 @@ class Part {
     this.meta.push(row.map((x) => String(x).replace(/[\t\n]/g, ' ')).join('\t'));
     for (let i = 0; i < values.length; i += 1) this.values.push(values[i]!);
   }
-  plot(kind: 'line' | 'histogram', colour: number, width: number, style: number, title: string, series: ArrayLike<number>): void {
+  plot(kind: 'line' | 'histogram' | 'level', colour: number, width: number, style: number, title: string, series: ArrayLike<number>): void {
     this.add(['plot', kind, colour, Math.round(width * 10), style, 0, 0, title], series);
   }
   dots(colour: number, on: ArrayLike<number>): void {
@@ -73,6 +73,10 @@ class Part {
   /** `place`: 0 over, 1 under, 4 on it; `plain`: words alone. */
   say(colour: number, place: number, plain: boolean, text: string, x: number, y: number, size = 1): void {
     this.add(['label', colour, 0, place, size, plain ? 1 : 0, text], [x, y]);
+  }
+  /** Words over (or under) a stretch at `y`, the longest that fits it, or none. */
+  note(colour: number, above: boolean, texts: string[], from: number, to: number, y: number): void {
+    this.add(['note', above ? 1 : 0, colour, texts.join('\u001f')], [from, to, y]);
   }
   ribbon(fill: number, texts: string[], from: number, to: number): void {
     this.add(['ribbon', fill, 0, texts.join('\u001f')], [from, to]);
@@ -94,14 +98,16 @@ export function barOf(time: Float64Array, day: string): number {
   return a - 1;
 }
 
-/** A figure of each week's end, joined from one to the next on the bars between; nothing after the last. */
+/** A figure of certain days, joined from one to the next on the bars between; nothing after the last. */
 function joined(time: Float64Array, points: readonly (readonly [string, number | null])[]): Float64Array {
   const out = new Float64Array(time.length).fill(NaN);
   let [was, v] = [-1, NaN];
   for (const [day, value] of points) {
     const i = barOf(time, day);
     const now = value ?? NaN;
-    if (i >= 0) {
+    // Of several days in one bar, the last.
+    if (i >= 0 && i === was) out[i] = now;
+    else if (i >= 0) {
       for (let k = Math.max(0, was + 1); k <= i; k += 1) out[k] = was < 0 || !Number.isFinite(v) || !Number.isFinite(now) ? (k === i ? now : NaN) : v + ((now - v) * (k - was)) / (i - was);
     }
     [was, v] = [i, now];
@@ -127,6 +133,9 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
   const ink = (k: string) => rgba(trendColour(look, TREND_ITEMS.find((i) => i.key === k)!, theme));
   const pen = (k: string) => penOf(look, k, theme);
   const words = on(WORDS);
+  /** The market's days, but for those after the last bar: a stock that stopped trading has bars no longer. */
+  const barMs = Math.max(DAY, n > 3 ? Math.min(time[n - 1]! - time[n - 2]!, time[n - 2]! - time[n - 3]!, time[n - 3]! - time[n - 4]!) : DAY);
+  const market = o.market.filter((d) => Date.parse(`${d.day}T00:00:00Z`) < time[n - 1]! + barMs);
   // Words alone, on the chart's own ground: a colour picked for a line may not read there.
   const ground = hexRgb(theme('background').slice(0, 7));
   const legible = (c: string) => rgba(readable(c.slice(0, 7), [ground], luminance(ground) > 0.18 ? [0, 0, 0] : [255, 255, 255]));
@@ -179,7 +188,10 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
         const x = Math.max(0, a);
         main.box(rgba(q.colour.slice(0, 7), 0.08), 0, x, r.high, b, r.low);
         for (const [x1, y1, x2, y2] of [[x, r.high, b, r.high], [x, r.low, b, r.low], [x, r.high, x, r.low], [b, r.high, b, r.low]] as const) main.line(c, q.width, q.line, x1, y1, x2, y2);
-        if (words) main.say(legible(q.colour), 1, true, `${tl(r.on ? 'resting' : 'rest')} ${r.weeks} ${tl('wks')}, ${sign(r.depth)}`, (x + b) / 2, r.low, 0);
+if (words) {
+          const [wks, depth] = [`${r.weeks} ${tl('wks')}`, sign(r.depth)];
+          main.note(legible(q.colour), false, [`${tl(r.on ? 'resting' : 'rest')} ${wks}, ${depth}`, `${wks}, ${depth}`], x, b, r.low);
+        }
       }
     }
   }
@@ -230,10 +242,10 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
     const p = new Part('ws-trBreadth', tl('Stocks above their average, %'), true);
     edges(p, 0);
     p.line(rgba(theme('text'), 0.4), 1, 2, 0, 50, n, 50);
-    for (const [k, name, get] of [['tr200', '200-day', (w: MarketWeek) => w.above200], ['tr50', '50-day', (w: MarketWeek) => w.above50], ['tr20', '20-day', (w: MarketWeek) => w.above20]] as const) {
+    for (const [k, name, get] of [['tr200', '200-day', (w: MarketDay) => w.above200], ['tr50', '50-day', (w: MarketDay) => w.above50], ['tr20', '20-day', (w: MarketDay) => w.above20]] as const) {
       if (!on(k)) continue;
       const q = pen(k);
-      p.plot('line', rgba(q.colour), q.width, q.line, tl(name), joined(time, o.market.map((w) => [w.day, get(w)] as const)));
+      p.plot('line', rgba(q.colour), q.width, q.line, tl(name), joined(time, market.map((w) => [w.day, get(w)] as const)));
     }
     out.push(p.done());
   }
@@ -241,11 +253,14 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
     const p = new Part('ws-trMovers', tl('Stocks up and down 4% a day'), true);
     edges(p, 0);
     const [up, down] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
-    let was = -1;
-    for (const w of o.market) {
-      const i = at(w.day);
-      for (let k = Math.max(0, was + 1); k <= i; k += 1) [up[k], down[k]] = [w.up4, -w.down4];
-      was = Math.max(was, i);
+    // A day's own count; of a longer bar, its days' average.
+    const count = new Uint16Array(n);
+    for (const d of market) {
+      const i = at(d.day);
+      if (!seen(i)) continue;
+      const k = (count[i]! += 1);
+      up[i] = k === 1 ? d.up4 : up[i]! + (d.up4 - up[i]!) / k;
+      down[i] = k === 1 ? -d.down4 : down[i]! + (-d.down4 - down[i]!) / k;
     }
     if (on('trUp4')) p.plot('histogram', ink('trUp4'), 1, 0, tl('Up 4%'), up);
     if (on('trDown4')) p.plot('histogram', ink('trDown4'), 1, 0, tl('Down 4%'), down);
@@ -254,7 +269,8 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
   if (on('trGrowth')) {
     const p = new Part('ws-trGrowth', tl('Growth on the year before, %'), true);
     edges(p, 0);
-    p.line(rgba(theme('text'), 0.4), 1, 0, 0, 0, n, 0);
+    // Bars stand on nought, whatever is in view: a line there, which the scale holds.
+    p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
     const [sales, profit] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
     const reports = growthsOf(o.history);
     const drawn = (v: number | null) => (v === null ? NaN : Math.max(-GROWTH_MOST, Math.min(GROWTH_MOST, v)));
@@ -268,7 +284,10 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
       for (const [key, v, x1, x2] of [['trSales', g.sales, a, mid], ['trProfit', g.profit, mid, b]] as const) {
         if (v === null || !on(key)) continue;
         p.box(ink(key), 0, x1 + gap, 0, x2 - gap, drawn(v));
-        if (words) p.say(legible(pen(key).colour), v < 0 ? 1 : 0, true, (v > 999.5 ? '>+999%' : sign(v)) + (g.yearly ? ` ${tl('yr')}` : ''), (x1 + x2) / 2, drawn(v), 0);
+if (words) {
+          const text = v > 999.5 ? '>+999%' : sign(v);
+          p.note(legible(pen(key).colour), v >= 0, g.yearly ? [`${text} ${tl('yr')}`] : [text], x1, x2, drawn(v));
+        }
       }
     });
     // Not stroked: they give the pane its scale, which a box does not.

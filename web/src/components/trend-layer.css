@@ -1,4 +1,4 @@
 /* The trends' ribbon stands along the top of the price pane (crates/render RIBBON_PX): the legend goes under it. */
 .chartcol[data-ribbon] .legend:not(.pane-legend) { top: 22px; }
 /* Chart settings → Trends: a part's switch, colour, width and line on one row. */
-.cs-dialog .set-row .trd-pick { flex: 0 0 auto; width: auto; }
+.cs-dialog .cs-row .set-inline select.box.trd-pick { flex: 0 0 auto; width: 96px; }

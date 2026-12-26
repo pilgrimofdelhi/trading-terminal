@@ -5,7 +5,7 @@
 //! - **One stock** (`GET /stock?market=`): every trend over the 30-week average
 //!   since its first kept day, its setups, pocket pivots and results, worked out by
 //!   the Winners study's own code (`tradoor_edgelab` plans/winners/stock.rs).
-//! - **The market** (`GET /market`): breadth and 4% movers by week.
+//! - **The market** (`GET /market`): breadth and 4% movers by the day.
 //! - **What needs every company**, the ratings and the breadth, is worked out once
 //!   a day's prices ([`Days`]), on a thread of its own at the lowest priority, and
 //!   kept in `{data}/winner-study/market.json`. Until the newest is in, the day
@@ -34,8 +34,8 @@ use serde_json::{Value, json};
 use tradoor_brokers::config::write_private;
 use tradoor_core::time::DAY;
 use tradoor_edgelab::data::{day_str, parse_day};
-use tradoor_edgelab::plans::winners::stock::{self, Days, History};
-use tradoor_edgelab::plans::winners::{CaseRow, MarketWeek, VERSION};
+use tradoor_edgelab::plans::winners::stock::{self, Days, History, MarketDay};
+use tradoor_edgelab::plans::winners::{CaseRow, VERSION};
 use tradoor_edgelab::{DataSource, Day, DayBar};
 use tradoor_store::now_ms;
 
@@ -348,8 +348,8 @@ impl WinnerStudy {
                 let shift = 7 * (1_040 + (draw(t.seed ^ 0xda7e, n) % 1_040) as Day);
                 let (at, volume) = bars.iter().rev().find(|b| Some(b.day) <= parse_day(setup)).map_or((1.0, 1.0), |b| (b.close, b.volume.max(1.0)));
                 let masked: Vec<DayBar> = bars.iter().map(|b| { let p = |v: f64| (v / at * 10_000.0).round() / 100.0; DayBar { day: b.day - shift, open: p(b.open), high: p(b.high), low: p(b.low), close: p(b.close), volume: (b.volume / volume * 1e6).round() } }).collect();
-                let weeks = disguised_weeks(days.weeks(Some(until)), shift);
-                Card { symbol: symbol.clone(), bars: masked, body: json!({ "over": false, "symbol": symbol, "n": n + 1, "weeks": t.weeks, "more": t.weeks < MOST_WEEKS, "setup": day_str(parse_day(setup).unwrap_or(0) - shift), "history": disguised(h, shift, 100.0 / at, 1e6 / volume), "market": weeks, "score": Self::score(&t) }) }
+                let market_days = disguised_market(days.sessions(Some(until)), shift);
+                Card { symbol: symbol.clone(), bars: masked, body: json!({ "over": false, "symbol": symbol, "n": n + 1, "weeks": t.weeks, "more": t.weeks < MOST_WEEKS, "setup": day_str(parse_day(setup).unwrap_or(0) - shift), "history": disguised(h, shift, 100.0 / at, 1e6 / volume), "market": market_days, "score": Self::score(&t) }) }
             }
         };
         let card = Arc::new(card);
@@ -411,9 +411,9 @@ fn moved(day: &str, shift: Day) -> String {
     parse_day(day).map_or_else(String::new, |d| day_str(d - shift))
 }
 
-fn disguised_weeks(mut weeks: Vec<MarketWeek>, shift: Day) -> Vec<MarketWeek> {
-    weeks.iter_mut().for_each(|w| w.day = moved(&w.day, shift));
-    weeks
+fn disguised_market(mut days: Vec<MarketDay>, shift: Day) -> Vec<MarketDay> {
+    days.iter_mut().for_each(|d| d.0 = moved(&d.0, shift));
+    days
 }
 
 /// Without what says which stock and when it was: no name, no sector, other dates, prices and volumes of 100 and a million.
@@ -505,7 +505,7 @@ async fn stock_get(State(api): State<WinnerStudyApi>, headers: HeaderMap, Query(
 async fn market_get(State(api): State<WinnerStudyApi>, headers: HeaderMap) -> ApiResult<Response> {
     owner(&api, headers).await?;
     let study = api.study.clone();
-    let got = blocking(move || study.market_days((study.source)().as_ref()).0.map(|d| json!({ "weeks": d.weeks(None) }).to_string())).await?;
+    let got = blocking(move || study.market_days((study.source)().as_ref()).0.map(|d| json!({ "days": d.sessions(None) }).to_string())).await?;
     Ok(got.map_or_else(waiting, |b| private(StatusCode::OK, 60, b)))
 }
 

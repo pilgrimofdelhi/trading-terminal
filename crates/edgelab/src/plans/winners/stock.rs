@@ -33,16 +33,21 @@ pub fn days(src: &dyn DataSource, cancel: &AtomicBool) -> Result<Days, RunError>
 }
 
 impl Days {
-    /// The market on each week that is over by `until`.
-    pub fn weeks(&self, until: Option<Day>) -> Vec<MarketWeek> {
-        let index = upto(&self.index, until);
-        market_weeks(&self.market, &Calendar::new(&index).days, &index)
+    /// The market on each session to `until`: the very figures a setup's day is read with.
+    pub fn sessions(&self, until: Option<Day>) -> Vec<MarketDay> {
+        let m = &self.market;
+        let above = |k: usize, i: usize| m.above[k][i].map(|v| to(v, 1));
+        Calendar::new(&upto(&self.index, until)).days.iter().enumerate().map(|(i, d)| MarketDay(day_str(*d), above(0, i), above(1, i), above(2, i), m.up4[i], m.down4[i])).collect()
     }
 
     pub fn last(&self) -> Option<Day> {
         self.index.last().map(|b| b.day)
     }
 }
+
+/// A session: the shares of stocks over their 20, 50 and 200-day averages, percent; stocks up, and down, 4% or more.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarketDay(pub String, pub Option<f64>, pub Option<f64>, pub Option<f64>, pub u32, pub u32);
 
 /// A week that is over: its last day; open, high, low, close; volume; the 30-week average; pocket pivots in it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

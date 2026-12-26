@@ -38,6 +38,8 @@ mod edges;
 /// A height of a script's shape at least this is as many pixels under its pane's top; at most minus this, over its foot.
 /// No market's price is near it. The page's own drawings count from it (web/src/lib/trend-layer.ts `TOP`).
 const FROM_TOP: f64 = 1e15;
+/// A note's letters, of the chart's.
+const NOTE_SIZE: f32 = 0.9;
 /// How tall a script's ribbon stands along the top of its pane.
 const RIBBON_PX: f32 = 19.0;
 
@@ -1377,7 +1379,7 @@ impl Chart {
     /// over the forming bar too, one value more a series. Values for other bars
     /// than these — the window moved since — are let go.
     pub fn set_formula(&mut self, id: &str, label: &str, meta: &str, values: &[f64], live: bool) {
-        use tradoor_core::studies::{ArtBox, ArtCell, ArtLabel, ArtLine, ArtRibbon, FormulaArt, StudyLine, StudyMarker, FORMULA_FILLS, FORMULA_LINES, FORMULA_MARKS, FORMULA_PANES};
+        use tradoor_core::studies::{ArtBox, ArtCell, ArtLabel, ArtLine, ArtNote, ArtRibbon, FormulaArt, StudyLine, StudyMarker, FORMULA_FILLS, FORMULA_LINES, FORMULA_MARKS, FORMULA_PANES};
         let n = self.candles.len() + usize::from(live);
         let place = self.formulas.iter().position(|s| s.id == id).unwrap_or(self.formulas.len());
         let mut study = ComputedStudy {
@@ -1548,6 +1550,10 @@ impl Chart {
                 ["ribbon", fill, ink, words] => {
                     let Some(&[from, to]) = take(2) else { return };
                     art.ribbon.push(ArtRibbon { from, to, fill: int(fill), text_color: int(ink), texts: words.split('\u{1f}').map(str::to_string).collect() });
+                }
+                ["note", above, color, words] => {
+                    let Some(&[from, to, y]) = take(3) else { return };
+                    art.notes.push(ArtNote { from, to, y, above: *above == "1", color: int(color), texts: words.split('\u{1f}').map(str::to_string).collect() });
                 }
                 ["table", down, across] => art.table = Some((small(down), small(across))),
                 ["overlay", height, gap] => art.overlay = Some((int(height).min(80) as f32 / 100.0, int(gap).min(50) as f32 / 100.0)),
@@ -3075,15 +3081,17 @@ impl Chart {
         if tall <= 0.0 || hi <= lo {
             return (lo, hi);
         }
-        let arts = self.visible_studies().filter(|(_, s)| self.pane_group(s) == pane.group).filter_map(|(_, s)| s.art.as_ref());
+        let arts = || self.visible_studies().filter(|(_, s)| self.pane_group(s) == pane.group).filter_map(|(_, s)| s.art.as_ref());
         // Each label's point, whether above it, and the share of the pane it needs.
-        let wants: Vec<(f64, bool, f64)> = arts
+        let notes = arts().flat_map(|a| &a.notes).filter(|n| n.to >= i0 as f64 && n.from <= i1 as f64).map(|n| (n.y, n.above, f64::from(t.font_px * NOTE_SIZE * 1.3 + 6.0) / tall));
+        let wants: Vec<(f64, bool, f64)> = arts()
             .flat_map(|a| &a.labels)
             .filter(|l| l.place <= 1 && l.x >= i0 as f64 && l.x <= i1 as f64 && l.y.abs() < FROM_TOP)
             .map(|l| {
                 let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
                 (l.y, l.place == 0, f64::from(l.text.split('\n').count() as f32 * size * 1.3 + 6.0 + 7.0 + 2.0) / tall)
             })
+            .chain(notes)
             .filter(|w| w.2 < 0.5)
             .collect();
         // Room above moves the room below and back: a few rounds settle both.
@@ -3717,6 +3725,22 @@ impl Chart {
             for (k, line) in lines.iter().enumerate() {
                 f.text(left + w / 2.0, top + pad_y + leading * (k as f32 + 0.5), (*line).to_string(), ink, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
             }
+        }
+        // Words that fit their stretch and stand clear of the labels, on the pane's own ground: the rest are left out.
+        for n in &art.notes {
+            let (x0, x1) = (x(n.from).max(pane.plot.x), x(n.to).min(pane.plot.right()));
+            let size = t.font_px * NOTE_SIZE;
+            let wide = |s: &String| glyphs::cells(s) * self.char_width * size / t.font_px + 6.0;
+            let Some(text) = n.texts.iter().find(|s| wide(s) <= x1 - x0) else { continue };
+            let (w, h) = (wide(text), size * 1.3 + 2.0);
+            let left = (x0 + x1 - w) / 2.0;
+            let top = (if n.above { y(n.y) - h - 2.0 } else { y(n.y) + 2.0 }).within(pane.plot.y + 1.0, (pane.plot.bottom() - h - 1.0).max(pane.plot.y + 1.0));
+            if taken.iter().any(|(ol, ot, ow, oh)| left < ol + ow && *ol < left + w && top < ot + oh && *ot < top + h) {
+                continue;
+            }
+            taken.push((left, top, w, h));
+            f.rect(left, top, w, h, t.background.with_alpha(215));
+            f.text(left + w / 2.0, top + h / 2.0, text.clone(), self.ink(n.color), Align::Center, Baseline::Middle, size, None, Some(pane.plot));
         }
         // A volume band's table stands on the price pane, as its backgrounds lie there.
         let home = if art.band { self.panes[0] } else { *pane };
@@ -8526,6 +8550,27 @@ mod tests {
         }
         let groups: std::collections::BTreeSet<_> = c.formulas.iter().map(|s| format!("{:?}", s.group)).collect();
         assert_eq!((c.formulas.len(), groups.len()), (FORMULA_PANES.len(), FORMULA_PANES.len()));
+    }
+
+    #[test]
+    fn a_note_is_written_where_it_fits_its_stretch_and_no_label_is_in_the_way() {
+        let mut c = chart();
+        let n = c.candles().len() as f64;
+        let draw = |c: &mut Chart, width: f64, label: bool| {
+            let mut meta = "pane\t1\nplot\tline\t4278190335\t0\t0\t0\t0\tA\nnote\t1\t4278190335\trest 10 wks, -8%\x1f10 wks\n".to_string();
+            let mut values: Vec<f64> = (0..n as usize).map(|i| (i % 7) as f64).collect();
+            values.extend([n - 3.0 - width, n - 3.0, 3.0]);
+            if label {
+                meta.push_str("label\t4278190335\t0\t0\t1\t0\tSETUP\n");
+                values.extend([n - 3.0 - width / 2.0, 3.0]);
+            }
+            c.set_formula("ws", "Trends", &meta, &values, false);
+            c.render(1_800_000_000_000).texts.iter().map(|t| t.text.clone()).filter(|t| t.contains("wks")).collect::<Vec<_>>()
+        };
+        c.time.bar_spacing = 6.0;
+        assert_eq!(draw(&mut c, 40.0, false), ["rest 10 wks, -8%"]);
+        assert_eq!(draw(&mut c, 9.0, false), ["10 wks"], "the longest that fits");
+        assert!(draw(&mut c, 3.0, false).is_empty() && draw(&mut c, 40.0, true).is_empty());
     }
 
     #[test]

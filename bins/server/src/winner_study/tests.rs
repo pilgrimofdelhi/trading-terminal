@@ -62,7 +62,7 @@ fn a_stock_s_trends_are_the_study_s_and_no_study_is_needed() {
         checked += ours.len();
     }
     assert!(checked > 40, "{checked}");
-    assert_eq!(days.weeks(None), w.market);
+    assert_eq!(days.sessions(None).last().map(|d| d.0.clone()), w.market.last().map(|m| m.day.clone()).max(Some(w.to.clone())));
     let list = s.list();
     assert_eq!((list["run"].as_str(), list["cases"].as_array().map(Vec::len), list["gone"].as_u64()), (Some(id.as_str()), Some(w.cases.iter().filter(|c| c.market.is_some()).count()), Some(w.cases.iter().filter(|c| c.market.is_none()).count() as u64)));
 }
@@ -100,7 +100,7 @@ fn a_chart_to_train_on_says_nothing_of_what_it_is_or_what_came() {
         let day = |v: &Value| parse_day(v.as_str().unwrap()).unwrap();
         let end = last[0].as_f64().unwrap() as i64 / DAY;
         assert_eq!(day(&c.body["setup"]), end);
-        assert!(c.body["market"].as_array().unwrap().iter().chain(c.body["history"]["weeks"].as_array().unwrap()).chain(c.body["history"]["quarters"].as_array().unwrap()).all(|w| day(&w["day"]) <= end));
+        assert!(c.body["market"].as_array().unwrap().iter().all(|d| day(&d[0]) <= end) && c.body["history"]["weeks"].as_array().unwrap().iter().chain(c.body["history"]["quarters"].as_array().unwrap()).all(|w| day(&w["day"]) <= end));
         // Weekdays are kept, and a week is its days'.
         assert_eq!((day(&c.body["setup"]) - parse_day(&setup).unwrap()).rem_euclid(7), 0);
         let (sum, of) = (|v: &Value| v.as_array().unwrap().iter().map(|r| r[5].as_f64().unwrap()).sum::<f64>(), weeks.as_array().unwrap());
@@ -251,7 +251,7 @@ fn write_the_page_s_answers() {
     let answered = symbol_of(answer["market"].as_str().unwrap()).unwrap().to_string();
     let next = card();
     let stocks: serde_json::Map<String, Value> = picked.iter().chain([&answered]).map(|m| (m.clone(), json!({ "history": stock_of(&s, m), "bars": bars(m) }))).collect();
-    let v = json!({ "cases": list, "market": { "weeks": days.weeks(None) }, "stocks": stocks, "train": [{ "card": first.body, "bars": first_bars }, { "card": more.body, "bars": more_bars }, { "card": next.body, "bars": eye(&next) }], "answer": answer });
+    let v = json!({ "cases": list, "market": { "days": days.sessions(None) }, "stocks": stocks, "train": [{ "card": first.body, "bars": first_bars }, { "card": more.body, "bars": more_bars }, { "card": next.body, "bars": eye(&next) }], "answer": answer });
     std::fs::write(&path, v.to_string()).unwrap();
     println!("{picked:?} {answered} {} bytes", v.to_string().len());
 }

@@ -58,11 +58,11 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
   {
     name: 'Strips under the chart',
     items: [
-      { key: 'trBreadth', name: 'Market breadth', tip: 'The share of stocks above their own averages, at each week’s end', on: true },
+      { key: 'trBreadth', name: 'Market breadth', tip: 'The share of stocks above their own averages, day by day', on: true },
       { key: 'tr20', name: 'Above the 20-day', tip: 'A line in the breadth strip', on: false, ink: 'study2', width: 1, line: 0 },
       { key: 'tr50', name: 'Above the 50-day', tip: 'A line in the breadth strip', on: true, ink: 'study0', width: 2, line: 0 },
       { key: 'tr200', name: 'Above the 200-day', tip: 'A line in the breadth strip', on: false, ink: 'study1', width: 1, line: 0 },
-      { key: 'trMovers', name: '4% movers', tip: 'Stocks up 4% or more in a day over the line, down 4% under it: the week’s average', on: false },
+      { key: 'trMovers', name: '4% movers', tip: 'Stocks up 4% or more on the day over the line, down 4% under it. On a weekly chart, the week’s average', on: false },
       { key: 'trUp4', name: 'Up 4%', tip: 'Its colour', on: true, ink: 'study0' },
       { key: 'trDown4', name: 'Down 4%', tip: 'Its colour', on: true, ink: 'ema200' },
       { key: 'trGrowth', name: 'Sales and profit growth', tip: 'On the year before, percent, from the day the results came out. By the quarter; by the full year before quarters are kept', on: true },

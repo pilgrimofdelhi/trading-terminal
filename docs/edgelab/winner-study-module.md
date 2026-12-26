@@ -16,7 +16,9 @@ Two limits are the owner's (Chart settings → Trends), so the page applies them
 - **A trend is a rise of** 20% from the start's close to the top. One that ended with less is a **false start**. One still over the average with less is **too early to tell**, never a false start.
 - **A rest is** 7 weeks or more from one weekly closing high to the next. The fall after the top of a trend that ended is no rest.
 
-Sales and profit are drawn from the day they were known. Quarters where they are kept; before them, full years, marked "yr". A bar stops at 150%; its figure is written as it is.
+Sales and profit are drawn from the day they were known. Quarters where they are kept; before them, full years, marked "yr". A bar stands on nought and stops at 150%; its figure is written as it is.
+
+Breadth and 4% movers are drawn by the day, the very figures a setup's day is read with, so a card and its strip agree; on a weekly chart the breadth is the week's last day's, and the movers its average. Words that do not fit their stretch are left out: the table has every rest, and a closer look every figure.
 
 ## On any chart
 

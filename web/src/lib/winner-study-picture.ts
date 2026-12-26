@@ -51,7 +51,7 @@ export function withFacts(chart: HTMLCanvasElement, px: number, names: readonly 
     if (spare > 0) widths = widths.map((x) => x + Math.min(spare, 40));
   }
   const rowH = size * 1.75;
-  const tableH = table ? 32 + rowH * (table.rows.length + 1) + 8 : 0;
+  const tableH = table ? 32 + rowH * (table.rows.length + 1) + 16 : 0;
 
   const out = document.createElement('canvas');
   out.width = chart.width;

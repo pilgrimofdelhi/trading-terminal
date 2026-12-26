@@ -7,8 +7,8 @@
 import { createSignal } from 'solid-js';
 import { errorText } from './api';
 import { authHeaders } from './owner';
-import { type CaseList, type History, parseCases, parseHistory, parseWeeks } from './winner-study';
-import type { CaseRow, MarketWeek } from './winners';
+import { type CaseList, type History, marketRows, parseCases, parseHistory, type MarketDay } from './winner-study';
+import type { CaseRow } from './winners';
 
 export class Refused extends Error {
   constructor(readonly status: number, message: string) {
@@ -51,17 +51,17 @@ function once<T>(key: string, get: () => Promise<T>): Promise<T> {
   return got;
 }
 const DISGUISED = /^index:EYE_/;
-const given = new Map<string, { history: History; weeks: MarketWeek[] }>();
+const given = new Map<string, { history: History; days: MarketDay[] }>();
 /** A disguised chart's own, in place of the last one's. */
-export function give(market: string, history: History, weeks: MarketWeek[]): void {
+export function give(market: string, history: History, days: MarketDay[]): void {
   given.clear();
-  given.set(market, { history, weeks });
+  given.set(market, { history, days });
 }
 const enc = encodeURIComponent;
 /** A stock's trends, as they stood on `until` where one is given: a replay is told nothing after its bar. */
 export const stockHistory = (market: string, until?: string): Promise<History> =>
   DISGUISED.test(market) ? (given.has(market) ? Promise.resolve(given.get(market)!.history) : Promise.reject(new Error('This chart is over.'))) : once(`${market}|${until ?? ''}`, () => ask(`/stock?market=${enc(market)}${until ? `&until=${until}` : ''}`, parseHistory));
-export const marketWeeks = (market = ''): Promise<MarketWeek[]> => (DISGUISED.test(market) ? Promise.resolve(given.get(market)?.weeks ?? []) : once('market', () => ask('/market', parseWeeks)));
+export const marketDays = (market = ''): Promise<MarketDay[]> => (DISGUISED.test(market) ? Promise.resolve(given.get(market)?.days ?? []) : once('market', () => ask('/market', (r) => marketRows((r as { days?: unknown } | null)?.days))));
 /** The chart the trends were last drawn on, and the bars it has: what the Winner Study waits for to zoom. */
 export const [drawnOn, setDrawnOn] = createSignal<{ sid: string; market: string; timeframe: string; from: number; to: number; bars: number } | null>(null);
 
@@ -107,7 +107,7 @@ export interface EyeCard {
   more: boolean;
   setup: string;
   history: History;
-  market: MarketWeek[];
+  market: MarketDay[];
   score: Score;
 }
 export type Eye = EyeCard | { over: true; score: Score } | { none: true };
@@ -122,7 +122,8 @@ const parseEye = (r: unknown): Eye | null => {
   const e = r as Record<string, unknown> | null;
   if (!e) return null;
   if (e.none === true || e.over === true) return e as unknown as Eye;
-  return typeof e.symbol === 'string' && parseHistory(e.history) && Array.isArray(e.market) ? (e as unknown as Eye) : null;
+  const market = marketRows(e.market);
+  return typeof e.symbol === 'string' && parseHistory(e.history) && market ? ({ ...e, market } as unknown as Eye) : null;
 };
 export const eyeCard = (): Promise<Eye> => ask('/train', parseEye);
 export const eyeMore = (): Promise<Eye> => ask('/train/more', parseEye, { method: 'POST' });

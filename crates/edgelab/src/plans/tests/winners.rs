@@ -601,12 +601,21 @@ fn a_stock_s_history_has_the_study_s_own_cases_and_reads_nothing_ahead() {
         shorter += then.trends.len();
     }
     assert!(shorter > 40 && early > 0, "{shorter} {early}");
-    assert_eq!(days.weeks(Some(upto)), short_days.weeks(None));
+    assert_eq!(days.sessions(Some(upto)), short_days.sessions(None));
     let key = |c: &CaseRow| (c.setup.clone(), c.symbol.clone());
     cases.sort_by_key(key);
     let mut theirs = r.cases.clone();
     theirs.sort_by_key(key);
     assert_eq!(cases, theirs);
-    assert_eq!(days.weeks(None), r.market);
+    // The breadth by the day is the study's by the week, on a week's last, and a case's figures on its setup's.
+    let by_day: HashMap<String, stock::MarketDay> = days.sessions(None).into_iter().map(|d| (d.0.clone(), d)).collect();
+    assert!(r.market.iter().all(|w| (w.above20, w.above50, w.above200) == (by_day[&w.day].1, by_day[&w.day].2, by_day[&w.day].3)));
+    let trait_of = |id: &str| TRAITS.iter().position(|t| t.id == id).unwrap();
+    for c in &cases {
+        let d = &by_day[&c.setup];
+        for (id, day) in [("above20", d.1), ("above50", d.2), ("above200", d.3)] {
+            assert!(c.traits[trait_of(id)].is_none_or(|v| (v - day.unwrap()).abs() < 0.06), "{id} {} {:?}", c.setup, c.traits[trait_of(id)]);
+        }
+    }
     assert!(stock::history(&k, &days, "NOBODY_NS", None, 60, None).is_none());
 }

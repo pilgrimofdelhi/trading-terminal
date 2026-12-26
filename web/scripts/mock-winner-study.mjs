@@ -39,6 +39,8 @@ export function wsAnswer(path, q) {
       return MOCK_WSTUDY.cases;
     case '/api/winner-study/notes':
       return { note: { tags: ['tight base'], note: 'Slow start, then every rest was shallow.' }, tags: ['tight base', 'leader', 'late buy'] };
+    case '/api/winner-study/train/answer':
+      return MOCK_WSTUDY.answer;
     case '/api/winner-study/train':
       return MOCK_WSTUDY.train[0].card;
     default:

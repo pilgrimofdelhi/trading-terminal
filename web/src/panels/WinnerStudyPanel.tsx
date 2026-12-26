@@ -220,7 +220,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
       >
         <input class="el-in" type="search" placeholder={tl('Find in the list')} aria-label={tl('Find in the list')} value={filter().text} onInput={(e) => put({ text: e.currentTarget.value })} />
         <select class="el-sel" aria-label={tl('What it became')} onChange={(e) => put({ outcome: e.currentTarget.value as ReturnType<typeof filter>['outcome'] })}>
-          <For each={[['both', 'Winners and failures'], ['winner', 'Winners'], ['failure', 'Failures'], ['open', 'Still going'], ['between', 'Between'], ['', 'All of them']] as const}>
+          <For each={[['both', 'Won or failed'], ['winner', 'Winners'], ['failure', 'Failures'], ['open', 'Still going'], ['between', 'Between'], ['', 'All of them']] as const}>
             {([v, name]) => (
               <option value={v} selected={filter().outcome === v}>
                 {tl(name)}

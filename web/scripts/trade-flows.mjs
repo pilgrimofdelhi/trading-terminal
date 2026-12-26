@@ -981,6 +981,9 @@ async function winnerStudy(browser) {
   await page.waitForTimeout(400);
   check('winner study: no order can be placed from its chart', menu.length > 0 && !/\b(buy|sell)\b/i.test(menu.join(' ')) && (await page.locator('.ct-dock, .ct-q-buy').count()) === 0, menu.join(' ').slice(0, 200));
   await page.keyboard.press('Escape');
+  const table = await page.locator('.ws-table .el-scroll').evaluate((e) => [e.scrollWidth, e.clientWidth]);
+  check('winner study: every column of the table in sight', table[0] <= table[1] + 1, table.join(' of '));
+  check('winner study: no filter’s words are cut', await page.locator('.ws-list select').evaluateAll((l) => l.every((e) => { const c = document.createElement('canvas').getContext('2d'); c.font = getComputedStyle(e).font; return c.measureText(e.selectedOptions[0].text).width <= e.clientWidth - 24; })));
   await picture(page, 'whole-history');
   // One trend: its row clicked zooms the chart to it, and its setup is beside it.
   const before = await chartPixels(page);
@@ -997,6 +1000,8 @@ async function winnerStudy(browser) {
   await page.locator('.ws-chips .ws-chip', { hasText: 'All settings' }).click();
   await page.waitForSelector('.cs-dialog', { timeout: 6000 });
   check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1);
+  const row = await page.locator('.cs-dialog [data-row="Start line"]').evaluate((e) => [...e.querySelectorAll('.label, input, .swatchbtn, select')].map((x) => { const b = x.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }));
+  check('winner study: a part’s name, switch, colour, width and line on one row', row.length === 5 && Math.max(...row) - Math.min(...row) <= 3, row.join(' '));
   await picture(page, 'settings');
   const limit = page.locator('.cs-dialog [data-row="A trend is a rise of"] input');
   await limit.fill('5');
@@ -1043,6 +1048,8 @@ async function winnerStudy(browser) {
   };
   const size = (b) => [b.readUInt32BE(16), b.readUInt32BE(20)];
   const full = await download('Save picture');
+  await page.waitForTimeout(500);
+  check('winner study: one picture saved, one notice', (await page.locator('.toast', { hasText: 'Picture saved' }).count()) === 1);
   await page.locator('.wsx label', { hasText: 'Facts' }).click();
   await page.locator('.wsx label', { hasText: 'Table of trends' }).click();
   const bare = await download('Save picture');
@@ -1055,6 +1062,8 @@ async function winnerStudy(browser) {
   const csv = (await download('CSV')).body.toString().trim().split('\n');
   check('winner study: and as a CSV', csv.length === MOCK_WSTUDY.stocks[WS_OTHER].history.trends.length + 1, `${csv.length}`);
   await picture(page, 'export');
+  await page.locator('.wsx label', { hasText: 'Facts' }).click();
+  await page.locator('.wsx label', { hasText: 'Table of trends' }).click();
   await page.locator('.wsx button', { hasText: 'Frame' }).click();
   await page.waitForSelector('.dialog canvas', { timeout: 20_000 }).then(() => page.waitForTimeout(1500));
   check('winner study: the frame window takes the same picture', (await page.locator('.wsx').count()) === 0 && (await page.locator('.dialog canvas').count()) > 0);

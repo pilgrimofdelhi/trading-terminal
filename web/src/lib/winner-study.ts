@@ -4,7 +4,7 @@
  * code), read with the owner's two limits — what rise makes a trend and not a
  * false start, how many weeks without a new high make a rest. Pure.
  */
-import type { CaseRow, Growth, MarketWeek, Outcome, SetupKind } from './winners';
+import type { CaseRow, Growth, MarketWeek as MarketDay, Outcome, SetupKind } from './winners';
 
 export interface StockWeek {
   /** Its last session. A week still going is not among them. */
@@ -242,7 +242,10 @@ export function stocksOf(cases: readonly ListedCase[], f: ListFilter): ListedSto
 
 const isObj = (r: unknown): r is Record<string, unknown> => typeof r === 'object' && r !== null;
 export const parseHistory = (r: unknown): History | null => (isObj(r) && Array.isArray(r.weeks) && Array.isArray(r.trends) && Array.isArray(r.pivots) && typeof r.to === 'string' ? (r as unknown as History) : null);
-export const parseWeeks = (r: unknown): MarketWeek[] | null => (isObj(r) && Array.isArray(r.weeks) ? (r.weeks as MarketWeek[]) : null);
+/** The market by the day: the very figures a setup's day is read with. */
+export type { MarketDay };
+type DayRow = [string, number | null, number | null, number | null, number, number];
+export const marketRows = (rows: unknown): MarketDay[] | null => (Array.isArray(rows) ? (rows as DayRow[]).map(([day, above20, above50, above200, up4, down4]) => ({ day, above20, above50, above200, up4, down4 })) : null);
 export const parseCases = (r: unknown): CaseList | null => (isObj(r) && Array.isArray(r.cases) ? (r as unknown as CaseList) : null);
 
 // ---------------------------------------------------------------- what the panel keeps

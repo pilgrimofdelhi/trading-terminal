@@ -559,6 +559,8 @@ pub struct FormulaArt {
     pub boxes: Vec<ArtBox>,
     /// Stretches along the pane's top, the candles kept under them.
     pub ribbon: Vec<ArtRibbon>,
+    /// Words about a stretch, left out where they do not fit it.
+    pub notes: Vec<ArtNote>,
     /// Down (top, middle, bottom) and across (left, centre, right).
     pub table: Option<(u8, u8)>,
     pub cells: Vec<ArtCell>,
@@ -619,6 +621,19 @@ pub struct ArtBox {
     pub fill: u32,
     pub border: u32,
     pub width: f32,
+}
+
+/// Words over or under a stretch of time, on a ground of their own: written only where the stretch in view is as wide as
+/// they are and no label is in the way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArtNote {
+    pub from: f64,
+    pub to: f64,
+    pub y: f64,
+    pub above: bool,
+    pub color: u32,
+    /// The longest first, as a ribbon's.
+    pub texts: Vec<String>,
 }
 
 /// A stretch of time named along the top of its pane: from one bar's place to another's.
