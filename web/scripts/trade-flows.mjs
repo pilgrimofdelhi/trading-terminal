@@ -3345,8 +3345,9 @@ async function drawingTextColours(browser) {
   await page.locator('.dsettings .menu button', { hasText: 'Save as default' }).click();
   await page.locator('.dsettings footer .dbtn.primary').click();
   await page.waitForTimeout(600);
+  // At that width the first line breaks, in its colour, and the two under it, which fit, stand a line lower.
   const narrow = await seen(green, blue, pink);
-  check('drawing text colours: wrapped, in the same colours', is(kept(), first) && narrow.every(Boolean) && narrow[1].b - narrow[1].t > on[1].b - on[1].t + 10 && narrow.every((c) => c.r < 112), JSON.stringify({ on, narrow }));
+  check('drawing text colours: wrapped, in the same colours', is(kept(), first) && narrow.every(Boolean) && narrow[0].b - narrow[0].t > on[0].b - on[0].t + 10 && narrow[1].t > on[1].b && narrow[2].t > on[2].b && narrow.every((c) => c.r < 112), JSON.stringify({ on, narrow }));
   await snap('wrapped');
   const template = await page.evaluate(() => [localStorage.getItem('tradoor:drawingTemplates'), localStorage.getItem('tradoor:drawingLastLook')]);
   check('drawing text colours: a template and the next text have none of them', template[0].includes('"wrap":true') && !template.join('').includes('textRuns'), JSON.stringify(template));
