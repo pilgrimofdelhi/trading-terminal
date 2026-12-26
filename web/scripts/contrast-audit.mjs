@@ -28,7 +28,8 @@
  * --themes stonky-lime,daylight (theme ids or names; default every theme),
  * --only chart,watchlist,settings (scene names), --no-shots, --no-hover,
  * --no-focus, --jobs N (pages at once, default 3), --shard K/N (only every
- * Nth job from the Kth: run N of these at once, same --out, then --merge).
+ * Nth job from the Kth: run N of these at once, same --out, then --merge),
+ * --pictures (no measuring: a picture of each scene, at 2×, in DIR/pictures).
  * A full run (25 themes) takes 20–30 min; split it, e.g.:
  *
  *   for k in 1 2 3; do node scripts/contrast-audit.mjs --out /tmp/contrast --shard $k/3 --jobs 2 & done; wait
@@ -68,6 +69,7 @@ const FOCUS = !args.includes('--no-focus');
 const JOBS = Number(opt('jobs', '3'));
 const [SHARD, SHARDS] = (opt('shard', '1/1')).split('/').map(Number);
 const MERGE = args.includes('--merge');
+const PICTURES = args.includes('--pictures');
 const PART = SHARDS > 1 ? `-s${SHARD}of${SHARDS}` : '';
 const VIEW = { width: 1440, height: 900 };
 mkdirSync(OUT, { recursive: true });
@@ -207,6 +209,54 @@ const menuItem = (label) => async (page) => {
 };
 
 /** The full order ticket from the chart's BUY or SELL button: the quick popover expanded once (remembered). */
+/** The Alerts panel in a tab beside the chart, and a new alert begun on it. */
+async function alertForm(page) {
+  await page.locator('.tabs .tabtools .iconbtn').first().click();
+  await page.locator('.tabtools .menu button', { hasText: /^Alerts/ }).click();
+  await click('.al-add', 900)(page);
+}
+
+/** A horizontal level, a third of the way down the chart; the mocks keep it. */
+async function drawLevel(page) {
+  const kept = [];
+  await page.route('**/api/drawings**', (r) => {
+    if (r.request().method() !== 'POST') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: kept.length, drawings: kept }) });
+    kept.push({ ...r.request().postDataJSON(), id: kept.length + 1, createdAt: Date.now() });
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ drawing: kept.at(-1) }) });
+  });
+  const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
+  await page.keyboard.press('Alt+h');
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.3);
+  await page.waitForTimeout(800);
+}
+
+/** An alert on the chart's stock in sight, and a right-click on its line. */
+async function alertMenu(page) {
+  const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
+  await page.route('**/api/alerts', (r) => {
+    if (r.request().method() !== 'POST') return r.fallback();
+    const alert = { message: null, active: true, triggeredAt: null, triggerPrice: null, style: {}, repeat: false, armed: true, startPrice: null, ...r.request().postDataJSON(), id: 901, createdAt: Date.now() };
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ alert }) });
+  });
+  const [x, y] = [box.x + box.width * 0.4, box.y + box.height * 0.35];
+  await page.mouse.move(x, y);
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Alt+a');
+  await page.waitForTimeout(900);
+  // The Alerts panel has opened beside the chart, which is narrower and scaled again: its line is looked for.
+  const now = await page.locator('.chartcol .canvasbox canvas').first().boundingBox();
+  for (let at = 40; at < now.height * 0.7; at += 3) {
+    await page.mouse.move(now.x + 100, now.y + at);
+    await page.waitForTimeout(25);
+    if (await page.locator('.alert-label').count()) break;
+  }
+  await page.waitForTimeout(200);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.up({ button: 'right' });
+  await page.waitForTimeout(500);
+  if (!/Line style/.test(await page.locator('.menu').first().innerText())) throw new Error('the menu is not the alert’s');
+}
+
 async function fullTicket(page, side) {
   await page.evaluate(() => localStorage.setItem('tradoor:ticket-full', '1'));
   await click(`.tabs .panelbody .ct-q-${side}`, 1500)(page);
@@ -428,7 +478,7 @@ const SCENES = [
   ['edgelab-my-entry-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }, unfold],
   ['edgelab-winners-open', '.wn', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, unfold],
   ['winnerstudy-export', '.wsx', { type: 'winnerstudy', market: 'index:CO16_NS' }, click('.ws-head .el-btn', 800)],
-  ['winnerstudy-settings', '.cs-dialog', { type: 'winnerstudy', market: 'index:CO16_NS' }, async (page) => { await click('.ws-pop > button', 200)(page); await click('.ws-show button:last-child', 1200)(page); }],
+  ['winnerstudy-settings', '.cs-dialog', { type: 'winnerstudy', market: 'index:CO16_NS' }, async (page) => { await click('.ws-pop > button', 200)(page); await page.locator('.ws-show button', { hasText: 'All settings' }).click(); await page.waitForTimeout(1200); }],
   ['winnerstudy-show', '.ws-show', { type: 'winnerstudy', market: 'index:CO16_NS' }, click('.ws-pop > button', 300)],
   ['winnerstudy-more', '.ws-more[open]', { type: 'winnerstudy', market: 'index:CO16_NS' }, click('.ws-more summary', 500)],
   ['edgelab-winners-story', '.wn-strips', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, winnerStory],
@@ -466,6 +516,87 @@ const SCENES = [
     const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width - 15, box.y + box.height / 3, { button: 'right' });
     await page.waitForTimeout(600);
+  }],
+  // The menus and lists that drop from a button, and the other windows over the workspace.
+  ['timeframe-menu', '.tf-menu', { type: 'chart' }, click('.chartcol .toolbar .tf-more', 500)],
+  ['layouts-menu', '.layouts-menu', { type: 'chart' }, async (page) => {
+    await page.keyboard.press('.');
+    await page.waitForTimeout(500);
+  }],
+  ['drawing-menu', '.menu', { type: 'chart' }, async (page) => {
+    await drawLevel(page);
+    const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
+    await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.3, { button: 'right' });
+    await page.waitForTimeout(500);
+  }],
+  ['drawing-toolbar', '.dtoolbar', { type: 'chart' }, async (page) => {
+    await drawLevel(page);
+    const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
+    await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.3);
+    await page.waitForTimeout(500);
+    await page.locator('.dtoolbar .dstyles button').first().click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  // An alert's line on the chart, and a TPO profile: each has a menu of its own.
+  ['alert-line-menu', '.menu', { type: 'chart' }, async (page) => {
+    await alertMenu(page);
+  }],
+  ['tpo-profile-menu', '.menu', { type: 'chart', timeframe: '30m', tpo: '1d' }, async (page) => {
+    await page.waitForTimeout(1500);
+    const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.45);
+    await page.waitForTimeout(500);
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.45, { button: 'right' });
+    await page.waitForTimeout(500);
+    if (!/Merge right/.test(await page.locator('.menu').first().innerText())) throw new Error('the menu has no profile in it');
+  }],
+  ['tpo-menu', '.menu', { type: 'chart', timeframe: '30m', tpo: '1d' }, click('.chartcol .toolbar [data-tip="TPO quick settings"]', 500)],
+  ['rail-list', '.rflyout', { type: 'chart' }, async (page) => {
+    await page.locator('.rail .rgroup').first().locator('button').first().click({ button: 'right', timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  ['object-tree', '.layers', { type: 'chart' }, async (page) => {
+    await drawLevel(page);
+    await page.locator('.rail button:has(.count), .rail button[aria-label*="bject tree"]').first().click({ timeout: 4000 });
+    await page.waitForTimeout(500);
+  }],
+  ['messenger', '.msgr', { type: 'chart' }, click('.statusbar .msgr-btn', 700)],
+  ['desktop-menu', '.menu, .desktop-menu', { type: 'chart' }, async (page) => {
+    await page.locator('.desktops button').first().click({ button: 'right', timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  ['help', '.dialog.hk', { type: 'chart' }, async (page) => {
+    await page.keyboard.press('?');
+    await page.waitForTimeout(700);
+  }],
+  ['go-to-date', '.dialog.jump', { type: 'chart' }, async (page) => {
+    await page.keyboard.press('Alt+g');
+    await page.waitForTimeout(700);
+  }],
+  ['script-editor', '.dialog.fx', { type: 'chart' }, async (page) => {
+    await page.keyboard.press('/');
+    await page.locator('.picker .fx-write').click({ timeout: 6000 });
+    await page.waitForTimeout(1200);
+  }],
+  ['alerts-menu', '.al-more .menu', { type: 'alerts' }, click('.al-more .iconbtn', 400)],
+  ['alert-form', '.al-form', { type: 'chart' }, alertForm],
+  ['alert-form-rule', '.al-form', { type: 'chart' }, async (page) => {
+    await alertForm(page);
+    await page.locator('.al-kind button').nth(1).click();
+    await page.waitForTimeout(700);
+  }],
+  ['dom-options', '.dom-menu', { type: 'dom', market: 'binance-perp:BTCUSDT', link: null }, click('button[aria-label="DOM options"]', 400)],
+  ['tape-venues', '.tp-menu', { type: 'tape', market: 'binance-perp:BTCUSDT', link: null }, click('.flowpanel .toolbar .tb', 400)],
+  ['watchlist-setup', '.wl-setup', wl(), async (page) => {
+    await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
+    await page.locator('.wl-menu button', { hasText: 'Columns and rows' }).click();
+    await page.waitForTimeout(400);
+  }],
+  // A question before something is deleted (components/Ask).
+  ['ask', '.dialog.ask', { type: 'alerts' }, async (page) => {
+    await click('.al-more .iconbtn', 400)(page);
+    await page.locator('.al-more .menu button', { hasText: 'Delete all alerts' }).click();
+    await page.waitForTimeout(500);
   }],
   ['tooltip', '.tip.show', { type: 'chart' }, async (page) => {
     await page.locator('.rangebar .tb.scale-al, .rangebar .tb').first().hover({ timeout: 4000 });
@@ -996,7 +1127,7 @@ async function judge(page, theme, scene, measured, shoot = true) {
 }
 
 async function newPage(browser, theme, panel, extra = {}) {
-  const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: 1, reducedMotion: 'reduce', ...extra });
+  const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: PICTURES ? 2 : 1, reducedMotion: 'reduce', ...extra });
   await mockRoutes(context, BASE);
   await context.addInitScript(([doc, signedIn, prefs]) => {
     if (sessionStorage.getItem('audit-seeded')) return;
@@ -1123,6 +1254,10 @@ async function auditScene(browser, theme, [scene, root, panel, open, extra]) {
     await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; animation: none !important; }' });
     await page.waitForTimeout(300);
     if (!(await page.locator(root).count())) throw new Error(`${root} did not open`);
+    if (PICTURES) {
+      mkdirSync(join(OUT, 'pictures'), { recursive: true });
+      return void (await page.screenshot({ path: join(OUT, 'pictures', `${scene}-${theme.id}.png`) }));
+    }
     if (scene === 'settings' || scene === 'chart-settings') {
       const n = await page.locator('.set-nav button').count();
       for (let i = 0; i < n; i++) {

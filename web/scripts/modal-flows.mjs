@@ -23,7 +23,7 @@ const stock = (symbol, name) => [`${symbol}_NS`, symbol, 'INR', 2, 1e8, 100, 1, 
 const CATALOG = { updatedAt: 0, venues: [], columns: ['symbol', 'base', 'quote', 'priceDecimals', 'quoteVolume24h', 'lastPrice', 'changePct', 'native', 'name', 'class'], markets: { index: [stock('MACPOWER', 'Macpower CNC Machines'), stock('TATASTEEL', 'Tata Steel'), stock('TATAPOWER', 'Tata Power'), stock('KAYNES', 'Kaynes Technology')] } };
 const DOC = { v: 1, name: 'Flows', savedAt: Date.now() + 86_400_000, root: { kind: 'tabs', id: 't', panels: ['p'], active: 'p' }, panels: { p: { type: 'chart', link: 'green', market: MOCK_STOCK, timeframe: '1d', studies: 'rsi:14', legendShut: false } }, links: { green: { market: MOCK_STOCK, timeframe: '1d' } }, ownTimeframes: true };
 
-async function open(browser, options = {}) {
+async function open(browser, options = {}, look = {}, more = {}, before = async () => {}) {
   const context = await browser.newContext({ viewport: { width: 1360, height: 860 }, ...options });
   await mockRoutes(context, BASE);
   await context.route('**/api/catalog', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG) }));
@@ -33,14 +33,16 @@ async function open(browser, options = {}) {
   await says('/api/telegram/*', { code: 'x', url: 'https://t.me/a_bot', goodForMs: 9e5 });
   await says('/api/push', { enabled: true, devices: [] });
   await says('/api/discord', { enabled: true, users: [] });
-  await context.addInitScript((d) => sessionStorage.s || ((sessionStorage.s = 1), localStorage.setItem('tradoor:workspace', JSON.stringify(d))), DOC);
+  await before(context, says);
+  const doc = { ...DOC, ...more.doc, panels: { p: { ...DOC.panels.p, ...look } } };
+  await context.addInitScript(([d, prefs]) => sessionStorage.s || ((sessionStorage.s = 1), localStorage.setItem('tradoor:workspace', JSON.stringify(d)), Object.entries(prefs).forEach(([k, v]) => localStorage.setItem(`tradoor:${k}`, v))), [doc, more.prefs ?? {}]);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(BASE);
-  await page.waitForSelector('.chartcol .canvasbox');
+  await page.waitForSelector('.tabs .panelbody');
   await page.waitForTimeout(3500);
-  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox({ timeout: 500 }).catch(() => null);
   const menuAt = async (x, y) => {
     await page.mouse.click(box.x + x, box.y + y, { button: 'right' });
     await page.waitForSelector('.menu.at-point:not([data-leaving])', { timeout: 4000 });
@@ -193,6 +195,154 @@ async function settings(browser) {
   await context.close();
 }
 
+/**
+ * Every question that stands before something is deleted, forgotten or replaced: nothing is done until it is answered;
+ * the button that does nothing has the focus; Enter there, Escape, the cross and a press outside all do nothing; no
+ * other key reaches the page; the other button does it, once.
+ */
+async function question(page, name, press, did, says) {
+  const box = page.locator('.dialog.ask:not([data-leaving] *)');
+  const asked = async () => {
+    await press();
+    await box.waitFor({ timeout: 5000 });
+  };
+  const before = await did();
+  const same = async () => (await page.waitForTimeout(250), (await did()) === before && (await box.count()) === 0);
+  await asked();
+  const words = `${await box.locator('.title').innerText()} ${await box.locator('.ask-body').innerText()}`.trim();
+  const safe = await page.evaluate(() => document.activeElement?.textContent?.trim());
+  const nothing = (await did()) === before;
+  await page.keyboard.press('Enter');
+  const enter = await same();
+  await asked();
+  await page.keyboard.press('Escape');
+  const escape = await same();
+  await asked();
+  await page.mouse.click(6, 700);
+  const outside = await same();
+  await asked();
+  await page.keyboard.type('x5');
+  const kept = (await box.count()) === 1 && (await page.locator('.dialog').count()) - (await page.locator('.dialog.ask').count()) <= 1 && (await page.locator('.dialog.ss, .dialog.jump').count()) === 0 && (await did()) === before;
+  await box.locator('.x').click();
+  const cross = await same();
+  await asked();
+  await box.locator('.ask-foot button').nth(1).click();
+  await page.waitForTimeout(700);
+  const after = await did();
+  check(`asks: ${name}`, says.test(words) && safe === 'Cancel' && nothing && enter && escape && outside && kept && cross && after !== before, JSON.stringify({ words, safe, nothing, enter, escape, outside, kept, cross, done: after !== before }));
+}
+
+async function questions(browser) {
+  // Every request but the reads, as sent.
+  const sent = [];
+  const count = (re) => async () => String(sent.filter((x) => re.test(x)).length);
+  const watch = async (context) => {
+    await context.route('**/api/**', (r) => {
+      const [m, u] = [r.request().method(), new URL(r.request().url())];
+      if (m === 'GET') return r.fallback();
+      sent.push(`${m} ${u.pathname}${u.search}`);
+      return /workspace|presence|push|link/.test(u.pathname) ? r.fallback() : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ deleted: 1, freed: 1e6 }) });
+    });
+  };
+  const saved = (page, f) => page.evaluate((src) => String(new Function('w', `return ${src}`)(JSON.parse(localStorage.getItem('tradoor:workspace')))), f);
+
+  const a = await open(browser, {}, { type: 'alerts' }, {}, watch);
+  const row = (name) => async () => {
+    await a.page.locator('.al-more .iconbtn').click();
+    await a.page.locator('.al-more .menu:not([data-leaving]) button', { hasText: name }).click();
+  };
+  await question(a.page, 'every triggered alert deleted', row('Delete all triggered'), count(/^DELETE .*which=stopped/), /^Delete \d+ triggered alerts?\?/);
+  await question(a.page, 'the alert log cleared', row('Clear log'), count(/^DELETE .*alerts.log/), /^Clear \d+ log entr/);
+  await question(a.page, 'every alert deleted', row('Delete all alerts'), count(/^DELETE .*which=all/), /^Delete all \d+ alerts\?/);
+  check('asks: one request each', sent.filter((x) => /^DELETE/.test(x)).length === 3, sent.join(' | '));
+  await a.context.close();
+
+  const lists = [{ id: 'one', name: 'Swing', items: ['#Metals', 'index:TATASTEEL_NS', '#Power', 'index:TATAPOWER_NS'] }, { id: 'two', name: 'Later', items: ['index:KAYNES_NS'] }];
+  const w = await open(browser, {}, { type: 'watchlist', listId: 'one' }, { doc: { watch: { lists, flags: {}, names: {}, notes: {} } } }, watch);
+  const items = () => saved(w.page, "w.watch.lists.map((l) => l.name + ':' + l.items.join()).join(' ')");
+  await question(w.page, 'a section of a watchlist deleted', async () => {
+    await w.page.locator('.wl-list', { hasText: 'Power' }).getByText('Power', { exact: true }).click({ button: 'right' });
+    await w.page.locator('.menu.at-point:not([data-leaving]) button', { hasText: 'Remove section' }).click();
+  }, items, /^Delete the section “Power” and its 1 symbols\? Their flags/);
+  check('asks: that section and no other went', (await items()) === 'Swing:#Metals,index:TATASTEEL_NS Later:index:KAYNES_NS', await items());
+  await question(w.page, 'a watchlist deleted', async () => {
+    if (!(await w.page.locator('.wl-lists:not([data-leaving])').count())) await w.page.locator('.wl-listbtn').click();
+    await w.page.locator('.wl-lists:not([data-leaving]) button', { hasText: /^Delete$/ }).click();
+  }, items, /^Delete the list “Swing” and its 1 symbols\?/);
+  check('asks: the other list stays', (await items()) === 'Later:index:KAYNES_NS', await items());
+  check('questions: no page errors', [...a.errors, ...w.errors].length === 0, [...a.errors, ...w.errors].join(' | '));
+  await w.context.close();
+
+  const held = { holdings: JSON.stringify([{ instrument: 'KAYNES', qty: 25, avg: 5800 }]) };
+  const h = await open(browser, {}, { type: 'holdings', source: 'csv' }, { prefs: held }, watch);
+  await question(h.page, 'the holdings in this browser forgotten', () => h.page.locator('.hd [aria-label="Forget these holdings"]').click(), () => h.page.evaluate(() => String(localStorage.getItem('tradoor:holdings'))), /^Forget the holdings kept in this browser\?/);
+  await h.context.close();
+  const t = await open(browser, {}, { type: 'holdings', source: 'csv', view: 'gains' }, { prefs: held }, watch);
+  await question(t.page, 'the tradebook forgotten', () => t.page.locator('.hd [aria-label="Forget the tradebook"]').click(), count(/^DELETE .*tradebook/), /^Forget all [\d,]+ trades of your tradebook\? You would have to import/);
+  await t.context.close();
+
+  // Settings: signed in, two ways in; the order book recordings; the rules auto-trading goes by; what is kept in the browser.
+  const account = { telegram: true, discord: true, bot: 'a_bot', account: { name: 'Reader', since: 0, devices: 2, username: 'reader', via: 'telegram', keys: [{ provider: 'telegram', name: 'Reader', since: 0 }, { provider: 'discord', name: 'reader', since: 0 }] } };
+  const s = await open(browser, {}, {}, { prefs: { session: '5'.repeat(64) } }, async (c, says) => {
+    await says('/api/account', account);
+    await says('/api/depth/recordings', { usage: { bytes: 4e8, files: 9, markets: 3, oldest: '20261201', newest: '20261218' }, retentionDays: 30 });
+    await watch(c);
+  });
+  const { page } = s;
+  const tab = async (name) => {
+    if (!(await page.locator('.dialog.settings').count())) await page.locator('.item.icon[data-tip="Settings and colours"]').first().click();
+    await page.locator('.settings .set-nav button', { hasText: name }).first().click();
+    await page.waitForTimeout(500);
+  };
+  await tab('Broker');
+  await question(page, 'the order book recordings deleted', () => page.locator('.settings button', { hasText: /^Delete/ }).last().click(), count(/^DELETE .*depth.recordings/), /^Delete every NSE order book recording on the server\? Replays/);
+  await tab('Trading rules');
+  const risk = page.locator('#tr-riskPct, .tr-row input[type=number]').first();
+  await risk.fill('0.9');
+  await question(page, 'the trading rules put back, and saved only by Save', () => page.locator('.settings button', { hasText: 'Reset to defaults' }).click(), () => risk.inputValue(), /^Put every rule back to the rulebook’s figures\? Your capital and today’s mode stay\. Nothing is saved until you press Save\./);
+  check('asks: no trading rule was sent', !sent.some((x) => /trade.settings/.test(x)), sent.join(' | '));
+  await tab('Account');
+  await page.locator('.settings button', { hasText: 'Unlink' }).last().click();
+  const ask = page.locator('.dialog.ask:not([data-leaving] *)');
+  await ask.locator('.ask-foot button').nth(1).click();
+  await page.waitForTimeout(300);
+  const second = await ask.locator('.title').innerText();
+  check('asks: unlinking asks twice, nothing sent between', /^Also stop alerts to this Discord\?/.test(second) && !sent.some((x) => /account.key/.test(x)), second);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  check('asks: no to the second unlinks and leaves the alerts', sent.filter((x) => /account.key/.test(x)).join() === 'DELETE /api/account/key/discord', sent.join(' | '));
+  await question(page, 'signed out everywhere', () => page.locator('.settings button', { hasText: /everywhere|every/i }).first().click(), count(/^(DELETE|POST) .*account.sessions?/), /^Sign out of every browser signed in to this account/);
+  await s.context.close();
+
+  const l = await open(browser, {}, {}, {}, watch);
+  await question(l.page, 'another layout laid out', async () => {
+    if (!(await l.page.locator('.layouts-menu:not([data-leaving])').count())) await l.page.locator('.topbar .layout-at button', { hasText: 'Layouts' }).click();
+    await l.page.locator('.layouts-menu:not([data-leaving]) .lo-row', { hasText: 'Classic' }).click();
+  }, () => saved(l.page, 'Object.keys(w.panels).length'), /^Lay the workspace out as Classic\? The layout in use is replaced/);
+  await l.context.close();
+}
+
+async function noCrypto(browser) {
+  const CRYPTO = { ...CATALOG, markets: { ...CATALOG.markets, 'binance-perp': [['BTCUSDT', 'BTC', 'USDT', 1, 9e9, 60000, 1, null, null, null]] } };
+  for (const on of [true, false]) {
+    const { context, page, errors } = await open(browser, {}, {}, {}, async (c, says) => {
+      await says('/api/health', { ok: true, db: true, crypto: on });
+      await says('/api/catalog', CRYPTO);
+    });
+    await page.keyboard.press('b');
+    await page.waitForSelector('.dialog.ss .row');
+    await page.keyboard.press('Backspace');
+    await page.waitForTimeout(300);
+    const text = (await page.locator('.dialog.ss').innerText()).replace(/\s+/g, ' ');
+    const hint = await page.locator('.ss input.q').getAttribute('placeholder');
+    check(`symbols: crypto ${on ? 'on, offered' : 'off, not offered'}`, /RELIANCE, Tata/.test(hint) && [/Crypto/, /Perp/, /Spot/, /tab perp\/spot/, /BTCUSDT/].every((re) => re.test(text) === on), text.slice(0, 260));
+    await page.keyboard.type('btc');
+    await page.waitForTimeout(300);
+    check('symbols: and found by its name either way', /BTC/.test(await page.locator('.ss .row').first().innerText()) && errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
 async function still(browser) {
   const { context, page, menuAt } = await open(browser, { reducedMotion: 'reduce' });
   await menuAt(300, 200);
@@ -203,7 +353,8 @@ async function still(browser) {
 }
 
 const browser = await chromium.launch();
-for (const flow of [menus, pickers, settings, still]) await flow(browser).catch((e) => check(`${flow.name}: ran`, false, e.message.split('\n')[0]));
+const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : '';
+for (const flow of [menus, pickers, settings, questions, noCrypto, still].filter((f) => f.name.includes(ONLY))) await flow(browser).catch((e) => check(`${flow.name}: ran`, false, e.message.split('\n')[0]));
 await browser.close();
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

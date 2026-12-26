@@ -219,6 +219,14 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
   if (!ok) failures.push(name);
 };
+/** The app's own question (components/Ask) answered, yes or no: what it said. */
+async function answered(page, yes) {
+  const box = page.locator('.dialog.ask:not([data-leaving] *)');
+  await box.waitFor({ timeout: 5000 });
+  const said = `${await box.locator('.title').innerText()} ${await box.locator('.ask-body').innerText()}`;
+  await box.locator('.ask-foot button').nth(yes ? 1 : 0).click();
+  return said;
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -1020,8 +1028,8 @@ async function winnerStudy(browser) {
   check('winner study: one Show button in place of a row of them', (await page.locator('.ws-head .ws-chip').allInnerTexts()).map((t) => t.replace('▾', '').trim()).join() === 'Show,List,Facts,Table');
   await page.locator('.ws-pop > button').click();
   await picture(page, 'show-menu');
-  check('winner study: its menu has a tick a part', (await page.locator('.ws-show input:checked').count()) === 5 && (await page.locator('.ws-show input').count()) === 6);
-  await page.locator('.ws-show label', { hasText: 'growth' }).click();
+  check('winner study: its menu has a tick a part', (await page.locator('.ws-show [role=menuitemcheckbox][aria-checked=true]').count()) === 5 && (await page.locator('.ws-show [role=menuitemcheckbox]').count()) === 6);
+  await page.locator('.ws-show button', { hasText: 'growth' }).click();
   await page.waitForTimeout(500);
   check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
   await page.locator('.ws-show button', { hasText: 'All settings' }).click();
@@ -1322,8 +1330,8 @@ async function tracking(browser) {
   const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.tk .el-btn', { hasText: 'Export' }).click()]);
   const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
   check('tracking: the file', file.suggestedFilename() === `stonky-tracking-${MOCK_TRACK.day}.md` && ['open', 'own_plan_open', 'tomorrow', 'sold', 'days'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
-  page.once('dialog', (d) => void d.accept());
   await page.locator('.tk .el-head .el-btn', { hasText: 'End' }).click();
+  await answered(page, true);
   await page.waitForSelector('.tk-start', { timeout: 8000 });
   check('tracking: ended, still read, and another may begin', calls.at(-1)[0] === `/tracks/${MOCK_TRACK.id}/end` && (await page.locator('.tk .el-head').innerText()).includes('ended') && (await page.locator('.tk-open tbody tr').count()) > 0);
   check('tracking: no page errors', errors.length === 0, errors.join(' | '));
@@ -6016,10 +6024,10 @@ async function tradeMarks(browser) {
     await p.reload({ waitUntil: 'load' });
     await p.waitForTimeout(3000);
     check('trade marks: signed out, from this browser after a reload', (await pricePixels(p, [BUY, SELL])).every((n) => n > 300));
-    p.on('dialog', (d) => d.accept());
     await p.locator('.chartcol .cs-gear').click();
     await p.locator('.cs-dialog .set-nav button', { hasText: 'My trades' }).click();
     await p.locator('.trs button', { hasText: 'Forget' }).click();
+    await answered(p, true);
     await p.waitForTimeout(500);
     check('trade marks: Forget, asked first, takes them all', /No trades yet/.test(await p.locator('.trs-kept').innerText()) && (await p.evaluate(() => localStorage.getItem('tradoor:tradebook'))) === null);
     check('trade marks: no page errors signed out', mine.errors.length === 0, mine.errors.join(' | '));
@@ -6494,12 +6502,12 @@ async function trailingStop(browser) {
   await shot('chart');
   const drag = async (accept) => {
     let asked = '';
-    page.once('dialog', (d) => ((asked = d.message()), accept ? d.accept() : d.dismiss()));
     const at = await lineRows(page, STOP);
     await page.mouse.move(at.xs[0] + 24, at.rows[0]);
     await page.mouse.down();
     for (let k = 1; k <= 6; k++) await page.mouse.move(at.xs[0] + 24, at.rows[0] + 6 * k);
     await page.mouse.up();
+    asked = await answered(page, accept);
     await page.waitForTimeout(900);
     return asked;
   };
@@ -6858,8 +6866,8 @@ async function chartSettings(browser) {
   await page.waitForTimeout(600);
   const after = await state();
   check('chart settings: resetting Scales leaves Look’s', !/axisLeft/.test(after) && /"crossStyle":"0"/.test(after), after);
-  page.once('dialog', (d) => d.accept());
   await dialog.locator('button', { hasText: 'Reset all' }).click();
+  await answered(page, true);
   await page.waitForTimeout(600);
   check('chart settings: Reset all, asked first, takes the rest', !/chartTheme/.test(await state()), await state());
 
@@ -7593,12 +7601,16 @@ async function splitAlerts(browser) {
   await context.close();
 }
 
+/** `--shard 1/3`: every third flow from the first, to run the set in parts side by side. */
+const [PART, PARTS] = (args.includes('--shard') ? args[args.indexOf('--shard') + 1] : '1/1').split('/').map(Number);
+let turn = 0;
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
   for (const [name, flow] of [['winner study module', winnerStudy], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
+    if (turn++ % PARTS !== PART - 1) continue;
     try {
       await flow(browser);
     } catch (e) {
