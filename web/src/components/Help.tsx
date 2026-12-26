@@ -7,7 +7,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import { tl, tlx } from '../lib/i18n';
 import { MAC } from '../app/ui';
 import { tradeOn } from '../trade/present';
-import { Dialog } from './Dialog';
+import { Dialog, SearchHead } from './Dialog';
 import './help.css';
 
 /** A row: what it does, and how — key combos (any of them), or something done with the mouse. */
@@ -249,7 +249,7 @@ export function Help(props: { onClose(): void }) {
     <Dialog
       class="hk"
       title={tl('Keyboard & mouse')}
-      head={<input ref={input} class="q" placeholder={tl('Find a shortcut: undo, magnet, alert…')} value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />}
+      head={<SearchHead ref={(el) => (input = el)} value={query()} label={tl('Find a shortcut: undo, magnet, alert…')} onInput={setQuery} />}
       focus={() => input}
       onKey={(e) => {
         if (e.key !== '?' || e.target === input) return;

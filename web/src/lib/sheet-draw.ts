@@ -203,6 +203,11 @@ function columns(ext: Extreme): Column[] {
         color: 'muteNum',
       }),
     },
+    {
+      head: 'Smooth',
+      align: 'right',
+      cell: (r) => ({ text: r.smooth?.score == null ? '–' : `${r.smooth.score}${r.smooth.way === 'falling' ? '↓' : ''}`, color: 'text' }),
+    },
   ];
 }
 

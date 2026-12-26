@@ -16,6 +16,9 @@ export type Overlay =
   | { kind: 'interval'; panelId: string; initial: string }
   | { kind: 'goto'; panelId: string };
 
+/** Whether this server follows crypto (`/api/health`): off, the symbol search offers none of it. */
+export const [cryptoOn, setCryptoOn] = createSignal(true);
+
 export const [overlay, setOverlay] = createSignal<Overlay | null>(null);
 
 /** Dialogs whose code is made ready once the page has come up and gone quiet, each in an idle moment of its
@@ -36,6 +39,8 @@ export interface ChartController {
   tool(kind: string): void;
   /** The heatmap, bar replay and strategy tester, whose buttons are in the bar at the foot. */
   tools?: { heatFits(): boolean; heatOn(): boolean; heat(): void; replayOn(): boolean; replay(): void; testerOn(): boolean; tester(): void };
+  /** In a bar replay: what came after its bar is not to be told. */
+  replaying?(): boolean;
   resetView(): void;
   showRange(days: number | null): void;
   /** Undo or redo the last drawing change; false when there was none. */

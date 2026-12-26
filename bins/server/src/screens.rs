@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 pub use tradoor_screens::{Bar, KEPT, Listed, Screen, picks_digest, run};
-use tradoor_screens::{Ctx, YEAR, highest, liquid, lowest, rate, rs_score, rs_scores, sma, trend_template};
+use tradoor_screens::{Ctx, Smoothness, YEAR, highest, liquid, lowest, rate, rs_score, rs_scores, sma, smoothness, trend_template};
 
 /// One day of the market's breadth, Stockbee's Market Monitor among it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -221,6 +221,9 @@ pub struct Health {
     pub delivery_avg: Option<f64>,
     /// The average daily range over 20 days, (high / low − 1) in percent.
     pub adr: Option<f64>,
+    /// How smoothly it got here, of whole days (tradoor-screens smooth.rs).
+    #[serde(default)]
+    pub smooth: Option<Smoothness>,
     /// NSE's price band (circuit limit) for the next day: "2", "5", "10", "20" or "No Band"; set where the stocks are built.
     pub band: Option<String>,
     /// Market capitalisation in crores of rupees (NSE's shares × the close); set where the stocks are built.
@@ -266,6 +269,7 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
                 vol_ratio: if n > 2 { ctx.vol_ratio(50.min(n - 1)) } else { None },
                 class: crate::sectors::Class::default(),
                 adr: (n >= 20).then(|| b[n - 20..].iter().filter(|x| x.low > 0.0).map(|x| (x.high / x.low - 1.0) * 100.0).sum::<f64>() / 20.0),
+                smooth: smoothness(b),
                 band: None,
                 mcap: None,
                 delivery: ctx.delivered().map(|d| d.0),

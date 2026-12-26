@@ -347,7 +347,7 @@ impl LiveMarket {
             return Err(("failed", "The last trading day's closing prices are not in yet, so there is nothing to compare today with.", format!("the newest day kept before today is {}", IstDate(base.newest)), None));
         }
         let (book, n) = (m.book.clone(), by_symbol.len());
-        match tokio::task::spawn_blocking(move || book.live_day(&base, day, &by_symbol, nifty, at, MIN_SHARE)).await.map_err(anyhow::Error::from).and_then(|r| r) {
+        match tokio::task::spawn_blocking(move || book.live_day(&base, day, &by_symbol, nifty, (at, closed), MIN_SHARE)).await.map_err(anyhow::Error::from).and_then(|r| r) {
             Ok(Some(answers)) => Ok(Reading { day, at, closed, answers }),
             Ok(None) => Err(thin(n)),
             Err(e) => Err(("failed", "Today's figures could not be worked out.", format!("{e:#}"), None)),

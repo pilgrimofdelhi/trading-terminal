@@ -17,6 +17,8 @@ import { tl } from '../lib/i18n';
 import { RotationChart } from '../components/RotationChart';
 import { KeyedFor } from '../components/KeyedFor';
 import { MarketNote } from '../components/MarketNote';
+import { SmoothCell, SmoothFilterButton } from '../components/Smoothness';
+import { keeps, smoothFilter } from '../lib/smoothness';
 import { useFeed } from '../lib/live-market';
 import { type Group, healthFeed, sectorsFeed } from '../lib/market-feeds';
 
@@ -57,12 +59,13 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
   // The same names after a refresh are the same list: the rotation is not drawn again for them.
   const names = createMemo(() => (groups.value() ?? []).filter((g) => g.kind === props.panel.view).map((g) => g.name), undefined, { equals: (a, b) => [...a].sort().join('|') === [...b].sort().join('|') });
   const chosen = createMemo(() => tiles().find((g) => g.name === props.panel.chosen) ?? null);
-  const stocks = createMemo(() => {
+  const members = createMemo(() => {
     const g = chosen();
     const by = health.value();
     if (!g || !by) return [];
     return g.markets.map((m) => by.get(m)).filter((h): h is Health => !!h).sort((a, b) => b.change - a.change);
   });
+  const stocks = createMemo(() => members().filter((h) => keeps(smoothFilter(), h.smooth)));
   const open = (market: string) => {
     if (props.panel.link) return setLinkMarket(props.panel.link, market);
     const chart = targetChart();
@@ -143,6 +146,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
                     <span>
                       {g().name} · {stocks().length} {tl('stocks, best day first')}
                     </span>
+                    <SmoothFilterButton hidden={members().length - stocks().length} />
                     <Show when={g().name}>
                       <button class="tb" data-tip="Chart this group's equal-weight index since 2018 on the linked chart (or double-click its tile); vs NIFTY there shows its strength against the market" onClick={() => open(groupIndexOf(g().kind as 'sector' | 'theme' | 'industry', g().name))}>
                         <Icon name="path" size={12} />
@@ -156,6 +160,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
                     <span>1M</span>
                     <span>3M</span>
                     <span>RS</span>
+                    <span data-tip="Smoothness, 0 to 100: how cleanly it got here on the daily chart, bottom to top. 100 is a clean grind, 0 whips up and down; ↓ after a stock that fell">{tl('Smooth')}</span>
                     <span>{tl('Trend')}</span>
                   </div>
                   <KeyedFor each={stocks()} by={(h) => h.market}>
@@ -169,6 +174,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
                         <span class="num r" classList={{ bull: (h().ret1m ?? 0) > 0, bear: (h().ret1m ?? 0) < 0 }}>{pct(h().ret1m)}</span>
                         <span class="num r" classList={{ bull: (h().ret3m ?? 0) > 0, bear: (h().ret3m ?? 0) < 0 }}>{pct(h().ret3m)}</span>
                         <span class="num r">{h().rs ?? '–'}</span>
+                        <SmoothCell of={h().smooth} />
                         <span class={`hd-trend ${h().template ? 'strong' : h().sma200 === null ? 'unknown' : h().close > h().sma200! ? 'up' : 'weak'}`}>{h().template ? tl('Strong') : h().sma200 === null ? '–' : h().close > h().sma200! ? tl('Uptrend') : tl('Weak')}</span>
                       </div>
                     )}

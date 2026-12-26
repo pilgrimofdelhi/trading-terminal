@@ -18,13 +18,13 @@ use super::*;
 use crate::brokers::Caller;
 use crate::trade::api::Auth;
 
-fn temp_dir(name: &str) -> PathBuf {
+pub(crate) fn temp_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("stonky-edgelab-{name}-{}-{}", std::process::id(), now_ms()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-struct Gone(PathBuf);
+pub(crate) struct Gone(pub PathBuf);
 
 impl Drop for Gone {
     fn drop(&mut self) {
@@ -103,7 +103,7 @@ fn the_server_s_stores_read_back_as_the_synthetic_market() {
     assert_eq!(src.index_daily().len(), 150);
 }
 
-fn auth() -> Auth {
+pub(crate) fn auth() -> Auth {
     Arc::new(|h: HeaderMap| -> BoxFuture<'static, (Caller, Option<String>)> {
         let who = h.get("x-who").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
         Box::pin(async move {
@@ -377,7 +377,7 @@ fn old_runs_are_left_alone_and_those_of_a_kept_test_are_read() {
 
 /// A market as the server really holds it, not as a test would like it: NSE's own daily files (raw prices, splits by
 /// their previous close, a rename, funds, new listings, companies that left, halts) read by the Bhavcopy.
-fn real_shaped(dir: &Path, stocks: usize, days: usize) -> Arc<EdgeLab> {
+pub(crate) fn real_shaped(dir: &Path, stocks: usize, days: usize) -> Arc<EdgeLab> {
     use crate::bhavcopy::{Bhavcopy, Exch};
     const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
     let first = tradoor_core::time::days_from_civil(2018, 1, 1);
@@ -618,7 +618,7 @@ fn the_studys_breadth_is_the_breadth_panels() {
     assert!(tracker.breadth.iter().map(|b| b.up4 + b.highs).sum::<u32>() > 0 && tracker.breadth.last().unwrap().of200 > 0);
 }
 
-fn finished(lab: &Arc<EdgeLab>, id: &str) -> Value {
+pub(crate) fn finished(lab: &Arc<EdgeLab>, id: &str) -> Value {
     for _ in 0..60_000 {
         let v = lab.get(id).unwrap();
         // Its progress goes a moment after it is saved as done.

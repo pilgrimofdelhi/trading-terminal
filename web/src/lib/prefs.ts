@@ -38,3 +38,10 @@ export function readJson(key: string): unknown {
     return null;
   }
 }
+
+/** What was used last, the latest first, without repeats: ids, this browser's. */
+export const recentOf = (key: string): string[] => {
+  const v = readJson(key);
+  return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
+};
+export const usedNow = (key: string, id: string, most = 8): void => writePref(key, JSON.stringify([id, ...recentOf(key).filter((x) => x !== id)].slice(0, most)));

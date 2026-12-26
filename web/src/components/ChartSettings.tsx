@@ -9,23 +9,26 @@
  * or in its own fields; the footer says so, on every tab, and has the button
  * that gives it to every chart and the two that take it back.
  */
-import { createEffect, createSignal, For, type JSX, on as when, onMount, Show } from 'solid-js';
-import './settings-look.css';
+import { ask } from '../lib/ask';
+import { createEffect, createSignal, For, type JSX, on as when, Show } from 'solid-js';
 import ApplyCharts from './ApplyCharts';
 import { Dialog } from './Dialog';
+import { FindSetting, FoundSettings, goToRow, SideTabs } from './SettingsShell';
 import { ColorField } from './ColorField';
 import { ThemePreview } from './ThemePreview';
 import TradesSettings from './TradesSettings';
+import TrendsSettings from './TrendsSettings';
 import { SCALE_MODES, scaleMode, scaleModePatch } from './ScaleMenu';
 import { contrastLib } from '../lib/contrast-lazy';
 import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VOLUME_REFS, VOLUME_SPACING, VOLUME_WINDOWS, WATERMARK } from '../lib/theme';
 import { THEME_KEYS, THEMES, themeDefault, type ThemePreset } from '../lib/themes';
 import { TRADES } from '../lib/trade-marks';
+import { TRENDS_ON } from '../lib/trend-options';
 import { DEFAULTS, fieldsOf, find, keysOf, type Tab, TABS } from '../lib/chart-options';
 import { Icon, type IconName } from '../lib/icons';
 import { stockExchange } from '../lib/markets';
 import { MINE } from '../lib/my-position';
-import { INFO_BOX, splitList, withLayer } from '../lib/study-style';
+import { INFO_BOX, infoSet, infoShown, splitList, withLayer } from '../lib/study-style';
 import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
 import { tl, tlf } from '../lib/i18n';
 import type { ChartPanelState } from '../workspace/model';
@@ -43,6 +46,7 @@ const ABOUT: Record<Tab, [IconName, string]> = {
   labels: ['section', 'What is written on the chart and its price scale.'],
   scales: ['scales', 'How prices are read, and the room around the bars.'],
   trades: ['trades', 'Your own buys, sells and holdings on the chart.'],
+  trends: ['trendline', 'A stock’s trends over its 30-week average: where each began and ended, its rests, and the market under it.'],
   events: ['calendar', 'Results, dividends and news, as marks at the chart’s foot.'],
   look: ['droplet', 'Theme, background, grid and crosshair.'],
 };
@@ -83,11 +87,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
     setTab(to);
     body.scrollTop = 0;
     const el = row && body.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: 'start' });
-    el.classList.add('cs-found');
-    setTimeout(() => el.classList.remove('cs-found'), 1_400);
-    (el.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), select:not(:disabled)') ?? nav.querySelector<HTMLElement>('.on'))?.focus({ preventScroll: true });
+    if (el) goToRow(el, nav.querySelector<HTMLElement>('.on'));
   };
   createEffect(when(() => props.tab, (t) => t && go(t), { defer: true }));
   const own = (): Record<string, string> => props.panel.chartTheme ?? {};
@@ -150,8 +150,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
     pick(Object.assign({}, ...tabs.map(fieldsOf)));
     save(all ? {} : Object.fromEntries(Object.entries(own()).filter(([k]) => !keys.has(k))));
   };
-  const resetAll = () => {
-    if (confirm(tl('Every setting of this chart back to the workspace’s, its style, scale and colours too? Its indicators and drawings stay.'))) reset(TABS.map((t) => t.id), true);
+  const resetAll = async () => {
+    if (await ask(tl('Every setting of this chart back to the workspace’s, its style, scale and colours too? Its indicators and drawings stay.'), tl('Reset all'), true)) reset(TABS.map((t) => t.id), true);
   };
 
   const Row = (p: { label: string; tip?: string; children: JSX.Element }) => (
@@ -334,8 +334,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
 
   // ---------------------------------------------------------------- the switches
   const stock = () => stockExchange(marketOf(props.panel)) !== null;
-  const infoOn = () => !props.panel.infoShut && !splitList(props.panel.removed).includes(INFO_BOX);
-  const flipInfo = () => pick(infoOn() ? { infoShut: true } : { ...withLayer(props.panel, INFO_BOX), infoShut: undefined });
+  const infoOn = () => infoShown(props.panel, stock()) && !splitList(props.panel.removed).includes(INFO_BOX);
+  const flipInfo = () => pick(infoOn() ? infoSet(false, stock()) : { ...withLayer(props.panel, INFO_BOX), ...infoSet(true, stock()) });
   const flipRows = () => pick({ legendShut: !props.panel.legendShut });
   const flipButtons = () => pick({ buySell: props.panel.buySell === true ? undefined : true });
   /** One thing that can be on the chart: its switch, and the gear to its details (`row` on `tab`). */
@@ -358,7 +358,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
   const rows: Switch = { label: 'Indicator rows', tip: 'A row for each indicator under the symbol, or all folded under its arrow. The eye on a row hides that one', on: () => !props.panel.legendShut, flip: flipRows, tab: 'labels', row: 'Indicator rows' };
   const inputs = key(LEGEND.inputs, 'Indicator settings', 'The figures an indicator is set with, after its name: Stochastics 14 3 3', 'labels');
   const values = key(LEGEND.values, 'Indicator values', 'Each indicator’s figures at the crosshair, or at the last bar', 'labels');
-  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, in the corner you choose', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box', stocks: true };
+  const infoBox: Switch = { label: 'Info box', tip: 'An Indian stock’s sector, size, results and more, in the corner you choose. On an index or a coin, once turned on, how smoothly it moved', on: infoOn, flip: flipInfo, tab: 'labels', row: 'Info box' };
   const watermark = key(WATERMARK.on, 'Watermark', 'The market, its exchange and timeframe, faint behind the bars', 'labels');
   const buttons: Switch = { label: 'Buy/sell buttons', tip: 'On an NSE stock’s chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it', on: () => props.panel.buySell === true, flip: flipButtons, tab: 'trades', row: 'Buy/sell buttons', stocks: true };
   const events = key('events', 'Event marks', 'The small marks at the foot of a stock’s chart, each on its day', 'events', 'Event marks', { stocks: true });
@@ -380,6 +380,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
       key(MINE.on, 'My position', 'Of a stock you hold: your average, the stop you plan and what adding would do', 'trades', 'My position', { stocks: true }),
       buttons,
     ]],
+    ['Studies', [key(TRENDS_ON, 'Trends', 'Where each of the stock’s trends over its 30-week average began and ended, its rests, and the market under the chart', 'trends', 'Trends over the 30-week average', { stocks: true })]],
     ['Events', [events, ...kinds]],
     ['Canvas', [grid, crosshair, separators]],
   ];
@@ -457,10 +458,10 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
           </select>
         </Row>
         <Row label="Fields" tip="Which figures it has and in what order: one choice for every chart">
-          <button class="btn" disabled={!stock()} onClick={() => props.infoBox()}>
+          <button class="btn" onClick={() => props.infoBox()}>
             {tl('Choose its fields…')}
           </button>
-          <span class="dim">{stock() ? tl('the same on every chart') : tl('on NSE and BSE stocks')}</span>
+          <span class="dim">{tl('the same on every chart')}</span>
         </Row>
       </Group>
       <Group label="Watermark" tip={watermark.tip} on={on(WATERMARK.on)} flip={() => flip(WATERMARK.on)}>
@@ -604,67 +605,22 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
     </>
   );
 
-  /** The arrows move along the tabs, as a tab list's do. */
-  const arrows = (e: KeyboardEvent) => {
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-    const i = TABS.findIndex((t) => t.id === tab());
-    const to = step ? (i + step + TABS.length) % TABS.length : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : null;
-    if (to === null) return;
-    e.preventDefault();
-    go(TABS[to]!.id);
-    nav.querySelector<HTMLElement>('.on')?.focus();
-  };
   const found = () => find(text());
-  onMount(() => nav.querySelector<HTMLElement>('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
 
   return (
     <Dialog
-      cross
       class="cs-dialog"
       title={tl('Chart settings')}
       head={
-        <input
-          class="box cs-find"
-          type="search"
-          placeholder={tl('Find a setting')}
-          aria-label={tl('Find a setting')}
-          value={text()}
-          onInput={(e) => setText(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter' && found()[0]) go(found()[0]!.tab, found()[0]!.label);
-            if (e.key === 'Escape') text() ? setText('') : props.onClose();
-          }}
-        />
+        <FindSetting value={text()} onInput={setText} onEnter={() => found()[0] && go(found()[0]!.tab, found()[0]!.label)} onClose={() => props.onClose()} />
       }
       onClose={() => props.onClose()}
     >
       <div class="set">
-        <nav class="set-nav" role="tablist" aria-label={tl('Chart settings')} ref={nav} onKeyDown={arrows}>
-          <For each={TABS}>
-            {(t) => (
-              <button role="tab" classList={{ on: tab() === t.id }} aria-selected={tab() === t.id} tabIndex={tab() === t.id ? 0 : -1} onClick={() => go(t.id)}>
-                <Icon name={ABOUT[t.id][0]} size={18} />
-                <span>{tl(t.label)}</span>
-              </button>
-            )}
-          </For>
-        </nav>
+        <SideTabs label={tl('Chart settings')} items={TABS.map((t) => ({ id: t.id, label: tl(t.label), icon: ABOUT[t.id][0] }))} value={tab()} onChange={go} ref={(el) => (nav = el)} />
         <div class="set-body cs-body" role="tabpanel" ref={body}>
           <Show when={text().trim()}>
-            <Show when={found().length} fallback={<p class="cs-note dim">{tl('No setting by that name.')}</p>}>
-              <ul class="cs-finds">
-                <For each={found()}>
-                  {(f) => (
-                    <li>
-                      <button onClick={() => go(f.tab, f.label)}>
-                        {tl(f.label)} <span class="dim">{tl(TABS.find((t) => t.id === f.tab)!.label)}</span>
-                      </button>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
+            <FoundSettings found={found()} where={(f) => TABS.find((t) => t.id === f.tab)!.label} go={(f) => go(f.tab, f.label)} />
           </Show>
           {/* Hidden, not taken down, while a search is on: a setting found is there at once. */}
           <div class="cs-tab" hidden={text().trim() !== ''}>
@@ -690,6 +646,9 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
                 <Lone s={buttons} say="Show buy/sell buttons" />
               </TradesSettings>
             </Show>
+            <Show when={tab() === 'trends'}>
+              <TrendsSettings market={marketOf(props.panel)} get={get} set={set} Row={Row} Group={Group} />
+            </Show>
             <Show when={tab() === 'events'}>
               <Events />
             </Show>
@@ -707,7 +666,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
         <button class="btn" disabled={!changed(tab())} data-tip="This tab's settings back to the workspace's" onClick={() => reset([tab()], false)}>
           {tl('Reset this tab')}
         </button>
-        <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Every setting of this chart back to the workspace's" onClick={resetAll}>
+        <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Every setting of this chart back to the workspace's" onClick={() => void resetAll()}>
           {tl('Reset all')}
         </button>
         <button class="btn" aria-expanded={applying()} data-tip="Choose what of this chart the others get: look, indicators, candle type" onClick={() => setApplying(!applying())}>

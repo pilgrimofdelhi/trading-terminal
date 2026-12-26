@@ -271,6 +271,8 @@ export interface StrategyRun {
 
 /** What the strategy tester draws on a chart: a formula's text and numbers (crates/frost-script-wasm). */
 export interface StrategyDrawing {
+  /** The engine's id for it, where it is not the tester's. */
+  id?: string;
   label: string;
   meta: string;
   values: Float64Array;
@@ -378,9 +380,12 @@ export type ToWorker =
   /** The reader's formulas on this chart, worked out on its closed bars. */
   | { t: 'formulas'; id: string; value: FormulaRun[] }
   /** The chart's closed bars handed to the page as they change, while its strategy tester runs. */
-  | { t: 'watchBars'; id: string; on: boolean }
+  /** `by`: who asks, where it is not the tester; they are handed over while anyone does. */
+  | { t: 'watchBars'; id: string; on: boolean; by?: string }
   /** The strategy tester's drawing on the chart: none takes it off. */
   | { t: 'strategyDrawing'; id: string; own: StrategyDrawing | null; trades: StrategyDrawing | null }
+  /** What the page draws on the chart besides, each under its own `id`: all of it, in place of what was there. */
+  | { t: 'pageDrawing'; id: string; list: StrategyDrawing[] }
   /** At least this many closed bars held, for a backtest over a longer stretch. */
   | { t: 'depth'; id: string; bars: number }
   | { t: 'hidden'; id: string; value: string }

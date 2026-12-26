@@ -76,7 +76,7 @@
 .ta-ways th[scope='row'] { min-width: 11em; }
 .ta-part { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 
-.ta-exp-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-y: auto; font-size: .75rem; line-height: 1.5; }
+.ta-exp-body { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px 20px; overflow-y: auto; font-size: .75rem; line-height: 1.5; }
 .ta-exp-body p { margin: 0; }
 .ta-exp-body .dim { color: var(--muted); }
 .ta-exp-pick { display: flex; align-items: center; gap: 8px; color: var(--text); cursor: pointer; }

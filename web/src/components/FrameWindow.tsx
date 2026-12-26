@@ -67,7 +67,7 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
   });
   // A button just greyed out or gone gives the focus up to the page: the keys are still this window's, not the chart's beneath.
   const stray = (e: KeyboardEvent) => {
-    if (e.target !== document.body || document.querySelector('.cpop')) return;
+    if (e.target !== document.body || document.querySelector('.cpop:not([data-leaving])')) return;
     e.stopPropagation();
     if (e.key === 'Escape') props.onClose();
   };
@@ -215,8 +215,8 @@ function FrameWindow(props: FrameJob & { onClose(): void }) {
   const words = () => (chart() ? (choice().chartFor === props.of.symbol ? choice().chartWords : '') : choice().workspaceWords);
 
   return (
-    <Dialog class="cs-dialog fr-dialog" title={tl('Frame a picture')} cross onClose={() => props.onClose()} onKey={(e) => e.stopPropagation()}>
-      <div class="fr-main" role="dialog" aria-label={tl('Frame a picture')}>
+    <Dialog class="cs-dialog fr-dialog" title={tl('Frame a picture')} onClose={() => props.onClose()} onKey={(e) => e.stopPropagation()}>
+      <div class="fr-main">
         <div class="fr-view" ref={view}>
           <canvas ref={shown} hidden={!picture()} role="img" aria-label={tl('The picture as it will be')} />
           <Show when={!picture()}>

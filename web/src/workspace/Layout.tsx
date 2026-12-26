@@ -3,6 +3,7 @@
  * by dragging a tab onto another group's centre or edge — or onto a tab
  * strip, between its tabs, which reorders them.
  */
+import { popMenu } from '../lib/pop-menu';
 import { createEffect, createSignal, ErrorBoundary, For, Match, onCleanup, Show, Switch, type JSX } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { lazy } from '../lib/lazy';
@@ -49,6 +50,7 @@ const SeasonalityPanel = lazy(() => import('../panels/SeasonalityPanel').then((m
 // Edge Lab's backtests: its own chunk, fetched only when the panel is opened.
 const EdgeLabPanel = lazy(() => import('../panels/EdgeLabPanel').then((m) => ({ default: m.EdgeLabPanel })));
 const BreadthPanel = lazy(() => import('../panels/BreadthPanel').then((m) => ({ default: m.BreadthPanel })));
+const WinnerStudyPanel = lazy(() => import('../panels/WinnerStudyPanel'));
 const RegimePanel = lazy(() => import('../panels/RegimePanel'));
 
 /** Smallest a cell may be dragged to, in pixels. */
@@ -61,7 +63,7 @@ export function panelTitle(p: Panel): string {
   if (p.type === 'flow') return tl('Flow');
   if (p.type === 'signals') return tl('Signal');
   if (p.type === 'econ' || p.type === 'positions') return tl(PANEL_TITLE[p.type]);
-  if (p.type === 'holdings' || p.type === 'sectors' || p.type === 'pulse' || p.type === 'account' || p.type === 'tradeplan' || p.type === 'journal' || p.type === 'edgelab' || p.type === 'regime') return tl(PANEL_TITLE[p.type]);
+  if (p.type === 'holdings' || p.type === 'sectors' || p.type === 'pulse' || p.type === 'account' || p.type === 'tradeplan' || p.type === 'journal' || p.type === 'edgelab' || p.type === 'regime' || p.type === 'winnerstudy') return tl(PANEL_TITLE[p.type]);
   if (p.type === 'stock360') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'seasonality') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'financials') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
@@ -312,7 +314,7 @@ function TabsView(props: { node: TabsNode }) {
             <Icon name="splitDown" size={12} />
           </button>
           <Show when={adding()}>
-            <div class="menu" ref={menu} style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
+            <div class="menu" ref={(el) => popMenu((menu = el))} role="group" aria-label={tl('Add a panel')} style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
               <For each={PANEL_TYPES}>
                 {(type) => (
                   <button onClick={() => addHere(type, 'center')}>
@@ -511,6 +513,8 @@ function panelOf(p: Panel) {
       return <SeasonalityPanel panel={p} />;
     case 'edgelab':
       return <EdgeLabPanel panel={p} />;
+    case 'winnerstudy':
+      return <WinnerStudyPanel panel={p} chart={ChartPanel} />;
     case 'regime':
       return <RegimePanel />;
     case 'trade':

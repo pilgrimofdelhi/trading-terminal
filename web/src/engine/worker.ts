@@ -365,9 +365,11 @@ class Slot {
   /** Markets the formulas read besides this chart's: see others.ts. Null until one asks. */
   private others: OtherMarkets | null = null;
   /** The strategy tester's: its bars are handed to the page as they change, and its trades drawn as it says. */
-  private watching = false;
+  private readonly watching = new Set<string>();
   /** The formula ids its drawing goes under now. */
   private strategyIds: string[] = [];
+  /** The ids of what the page draws on it besides (lib/trend-layer). */
+  private pageIds: string[] = [];
   private readonly openInterest = new OpenInterestFeed((steps) => {
     this.engine.set_open_interest(steps.time, steps.open, steps.high, steps.low, steps.close);
     this.metaDirty = true;
@@ -510,12 +512,13 @@ class Slot {
   }
 
   private keepFormulas(): void {
-    this.engine.keep_formulas([...this.formulas.map((f) => f.id), ...this.strategyIds].join(','));
+    this.engine.keep_formulas([...this.formulas.map((f) => f.id), ...this.strategyIds, ...this.pageIds].join(','));
   }
 
   /** The chart's closed bars to the page, now and as they change, while its strategy tester runs. */
-  watchBars(on: boolean): void {
-    this.watching = on;
+  watchBars(on: boolean, by = ''): void {
+    if (on) this.watching.add(by);
+    else this.watching.delete(by);
     if (on && this.formulaBars) this.postBars(this.formulaBars);
   }
 
@@ -529,6 +532,14 @@ class Slot {
     if (own) this.engine.set_formula('bt', own.label, own.meta, own.values, false);
     if (trades) this.engine.set_formula('bt-trades', trades.label, trades.meta, trades.values, false);
     this.strategyIds = [...(own ? ['bt'] : []), ...(trades ? ['bt-trades'] : [])];
+    this.keepFormulas();
+    this.metaDirty = true;
+  }
+
+  /** What the page draws on the chart as formulas do, in place of what it drew before. */
+  drawPage(list: StrategyDrawing[]): void {
+    for (const d of list) this.engine.set_formula(d.id!, d.label, d.meta, d.values, false);
+    this.pageIds = list.map((d) => d.id!);
     this.keepFormulas();
     this.metaDirty = true;
   }
@@ -1085,7 +1096,7 @@ class Slot {
     this.engine.set_days(days?.time ?? EMPTY, days?.open ?? EMPTY, days?.high ?? EMPTY, days?.low ?? EMPTY, days?.close ?? EMPTY);
     this.levels?.push();
     this.formulaBars = k;
-    if (this.watching) this.postBars(k);
+    if (this.watching.size) this.postBars(k);
     // A bar longer than the market's history is its one candle, forming: no message over it.
     this.engine.set_message(k.time.length > 0 || (this.live && this.replayAt === null) ? '' : this.replayAt === null ? 'No closed candles for this market and timeframe yet.' : 'No bars this far back on this market and timeframe.');
     this.candlesIn = true;
@@ -1923,10 +1934,13 @@ function handle(msg: ToWorker): void {
       slot.setFormulas(msg.value);
       break;
     case 'watchBars':
-      slot.watchBars(msg.on);
+      slot.watchBars(msg.on, msg.by);
       break;
     case 'strategyDrawing':
       slot.drawStrategy(msg.own, msg.trades);
+      break;
+    case 'pageDrawing':
+      slot.drawPage(msg.list);
       break;
     case 'depth':
       void slot.deepen(msg.bars);

@@ -4,6 +4,7 @@
  * one answers, and the stop planned for it with its alert. Loaded with the first
  * Indian stock's chart that shows it. Read only: no order is ever sent from here.
  */
+import { ask } from './ask';
 import { createEffect, createMemo, createRoot, createSignal } from 'solid-js';
 import type { ShownTrades } from '../app/ui';
 import { accountState, watchAccount } from './account';
@@ -14,7 +15,7 @@ import { asleepStop, followHeld, type HeldNow, keepNew, keepStop, loadStops, pla
 import { session } from './owner';
 import { toast } from './toasts';
 import { closesOf, levelOf, oddFall, type TrailRule, type TrailWalk, walkTrail } from './trail';
-import { tlf } from './i18n';
+import { tl, tlf } from './i18n';
 import { marketFinder, type OpenRound, roundsOf } from './trade-analytics';
 import { contextAsked, isins, loadContext, loadIsins, loadTradebook, tradebook, tradebookContext, tradebookFacts, tradebookKept } from './tradebook-store';
 import { closedSince } from './tradebook-upto';
@@ -309,7 +310,8 @@ export async function dropMine(market: string, style: Record<string, string | nu
   const { stop } = mineOf(market);
   if (price && price > 0) {
     if (style?.mine === 'stop' && stop?.trail) {
-      if (confirm(tlf('Your stop trails by itself. Make it a fixed stop at ₹{0} instead? It would then stay there.', digits(price).toFixed(2)))) await planStop(market, price, 'price', last);
+      // Asked, and still trailing once answered: nothing else changed it meanwhile.
+      if ((await ask(tlf('Your stop trails by itself. Make it a fixed stop at ₹{0} instead? It would then stay there.', digits(price).toFixed(2)), tl('Make it fixed'))) && mineOf(market).stop?.trail) await planStop(market, price, 'price', last);
     } else if (style?.mine === 'stop') await planStop(market, price, 'price', last);
     else if (style?.mine === 'avg' && !stop) await planStop(market, price, 'price', last);
     else if (style?.mine === 'avg') toast({ tone: 'info', title: 'Your average is what you paid', body: 'Drag the stop’s own line to move the stop.' }, 4_000);

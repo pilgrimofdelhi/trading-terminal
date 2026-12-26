@@ -3,6 +3,7 @@
  * the DOM around them — toolbar, drawing rail, legend, menus — and forwards
  * pointer input.
  */
+import { popMenu } from '../lib/pop-menu';
 import { batch, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
 import { chartSettings, isTypingTarget, MAC, openChartSettings, picturing, pricePick, setPicturing, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
@@ -11,7 +12,8 @@ import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRa
 import { call, debugClient, engineRun, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
 import { onWake } from '../engine/reach';
 import { watchSize } from '../engine/size';
-import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, NoteSpot, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
+import type { ChartMenuAt } from '../components/ChartMenu';
+import type { ChartBars, ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, NoteSpot, PointerKind, ReplayState, StudyMeta, TpoHover } from '../engine/protocol';
 import type { BacktestState } from '../lib/backtest-state';
 import { api, catalog, errorText, type AlertStyle, type ChartKind, type Drawing, type Product } from '../lib/api';
 import type { DrawingPatch } from '../components/DrawingSettings';
@@ -29,7 +31,6 @@ import { recordable, recordedMarkets, recordedNow, recorderSettings } from '../l
 type FpKit = typeof import('../lib/fp-kit');
 /** The kit once loaded: a chart shown again has it from its first run. */
 let kitLoaded: FpKit | null = null;
-import { FOOTPRINT_EXTRAS, FOOTPRINT_MODES } from '../workspace/model';
 import { useDismiss } from '../lib/dismiss';
 import { decimalsOf, formatPrice, marketPrice, MAX_PRICE_DECIMALS } from '../lib/format';
 import type { LastPrice } from '../lib/last-price';
@@ -44,14 +45,16 @@ import { isRs, legendShows } from '../lib/rs-index';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
 /** The price scale's right-click menu, loaded the first time it is opened. */
-const ScaleMenu = lazy(() => import('../components/ScaleMenu'));
+const ChartMenu = lazy(() => import('../components/ChartMenu').then((m) => ({ default: m.ChartMenu })));
+const DrawingMenu = lazy(() => import('../components/ChartMenu').then((m) => ({ default: m.DrawingMenu })));
+const AlertMenu = lazy(() => import('../components/ChartMenu').then((m) => ({ default: m.AlertMenu })));
 /** The chart's own settings (the gear, or a right-click on it), loaded the first time they are opened. */
 const ChartSettings = lazy(() => import('../components/ChartSettings'));
 import { VenueTag } from '../lib/exchanges';
 import { WatchlistToggle } from '../components/WatchlistToggle';
 import { liquidationVenues } from '../lib/liquidation-venues';
 import { formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
-import { INFO_BOX, dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
+import { INFO_BOX, dropOwner, infoSet, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
 import { serializeTpo, tpoValue } from '../lib/tpo-settings';
 import { isGroupIndex, isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { publishStudies } from '../lib/chart-studies';
@@ -86,7 +89,6 @@ const QuickTrade = lazy(() => import('../trade/ChartTrade').then((m) => ({ defau
 const TicketDock = lazy(() => import('../trade/ChartTrade').then((m) => ({ default: m.TicketDock })));
 const MyPosition = lazy(() => import('../components/MyPosition'));
 const PaperLineX = lazy(() => import('../trade/ChartTrade').then((m) => ({ default: m.PaperLineX })));
-const TradeMenu = lazy(() => import('../trade/ChartTrade').then((m) => ({ default: m.TradeMenu })));
 const PhoneDesktops = lazy(() => import('../components/Desktops').then((m) => ({ default: m.PhoneDesktops })));
 const DrawingSettings = lazy(() => import('../components/DrawingSettings').then((m) => ({ default: m.DrawingSettings })));
 const StudySettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.StudySettings })));
@@ -94,12 +96,6 @@ const StudySettings = lazy(() => import('../components/StudySettings').then((m) 
 const ChartInfo = lazy(() => import('../components/ChartInfo'));
 const InfoBoxSettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.InfoBoxSettings })));
 const AlertStyleSettings = lazy(() => import('../components/AlertStyleSettings').then((m) => ({ default: m.AlertStyleSettings })));
-const ORDER_MOVES: [OrderMove, string][] = [
-  ['front', 'Bring to front'],
-  ['forward', 'Bring forward'],
-  ['backward', 'Send backward'],
-  ['back', 'Send to back'],
-];
 /** The id a new note has on the chart while it is typed, before it is a drawing: below every other kind's. */
 const TYPED = -7_000_000;
 /** A drawing copied, on any chart: Ctrl+V or the chart's menu puts it on the chart in use. */
@@ -113,7 +109,7 @@ const TimeframeMenu = lazy(() => import('../components/TimeframeMenu').then((m) 
 /** A note typed on the chart, and what is kept of it: loaded with the first tool that writes one, or once the page is idle. */
 let notes: typeof import('../components/ChartTyping') | undefined;
 const ChartTyping = lazy(() => import('../components/ChartTyping').then((m) => (notes = m)));
-ready(DrawingSettings, StudySettings, TimeframeMenu, ChartTyping);
+ready(ChartMenu, DrawingSettings, StudySettings, TimeframeMenu, ChartTyping);
 /** The card over a flow mark: loaded the first time one is hovered. */
 import type { StockEvent } from '../components/EventLens';
 const FlowLens = lazy(() => import('../components/FlowLens'));
@@ -146,13 +142,22 @@ const BENCHMARKS = [
   { market: 'index:NIFTY_SMALLCAP_100_NSEI', label: 'Smallcap 100' },
 ];
 const RsLegendPick = lazy(() => import('../components/RsLegendPick').then((m) => ({ default: m.RsLegendPick })));
+/** The footprint's options, loaded with the first footprint. */
+const FootprintOptions = lazy(() => import('../components/FootprintOptions'));
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
+/** The bars over a pattern and over the journal's trades shown on a chart. */
+const ShownBars = lazy(() => import('../components/ShownBars'));
+/** A stock's trends over its 30-week average, loaded once a chart shows them. */
+const TrendLayer = lazy(() => import('../components/TrendLayer'));
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
 
 
 /** `?debug`: a line of what the engine holds, for a phone with no console to read. */
 const DEBUG = new URLSearchParams(location.search).has('debug');
+
+/** A legend row of the trends (lib/trend-layer): `ws`, or `ws-` and the key that turns its strip off. */
+const isTrend = (sid: string) => sid.startsWith('ws');
 
 /** What each click is for (lib/tool-steps): a table of its own, fetched when a tool is first picked. */
 const [toolSteps, setToolSteps] = createSignal<Record<string, string>>({});
@@ -271,8 +276,9 @@ for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown']) addEventL
  * Of a phone's two charts (`paired`): `lower`, the second, under the first,
  * which alone carries the menu; `barless`, the one not in use, the single
  * bottom bar being the other's. The one in use has its ticker in the accent.
+ * `study`: the Winner Study's chart: no order is placed from it or drawn on it, on paper either, and nothing of the reader's is in its pictures.
  */
-export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingChart; lower?: boolean; barless?: boolean; paired?: boolean }) {
+export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; training?: TrainingChart; lower?: boolean; barless?: boolean; paired?: boolean }) {
   const id = props.panel.id;
   const market = () => marketOf(props.panel);
   const timeframe = () => timeframeOf(props.panel);
@@ -334,7 +340,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   let toWords = false;
   const [noteSpot, setNoteSpot] = createSignal<NoteSpot | null>(null);
   /** The chart's menu, the TPO profile it was opened on, if any, and the bar with no footprint it may fill. */
-  const [menu, setMenu] = createSignal<{ x: number; y: number; tpo?: TpoHover; fill?: number; axis?: boolean; trade?: number } | null>(null);
+  const [menu, setMenu] = createSignal<ChartMenuAt | null>(null);
   /** The workspace's theme with this chart's own look over it (Chart settings). */
   const look = createMemo(() => ({ ...doc.theme, ...props.panel.chartTheme }));
   /** A background of its own: the legend and pane buttons take the chart's colours (styles.css [data-own]), up and down read on it at 4.5:1 once lib/contrast is in. */
@@ -347,8 +353,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const read = (name: string) => lib!.readable(look()[name] ?? UI_THEME.find((t) => t.name === name)!.value, [c], light ? [0, 0, 0] : [255, 255, 255]);
     return { tone: light ? 'light' : 'dark', vars: { '--chart-bg': bg, '--chart-border': look().border ?? CHART_THEME[1]!.value, '--chart-bull': read('ui.bull'), '--chart-bear': read('ui.bear') } };
   });
-  /** The profile menu's prices, folded out. */
-  const [tpoPrices, setTpoPrices] = createSignal(false);
   /** The alert a right-click landed on, and where its menu opens. */
   const [alertMenu, setAlertMenu] = createSignal<{ id: number; x: number; y: number } | null>(null);
   /** The alert whose line is being restyled, and the style shown meanwhile. */
@@ -369,13 +373,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** A folded toolbar's footprint options, open at this x in it. */
   const [footprintMenu, setFootprintMenu] = createSignal<number | null>(null);
   useDismiss(footprintMenu, () => setFootprintMenu(null));
-  useDismiss(menu, () => setMenu(null));
-  useDismiss(alertMenu, () => setAlertMenu(null));
   /** The drawing a right-click landed on, and where its menu opens. */
   const [drawMenu, setDrawMenu] = createSignal<{ id: number; x: number; y: number } | null>(null);
-  /** Its visual order's four moves, folded out. */
-  const [orderOpen, setOrderOpen] = createSignal(false);
-  useDismiss(drawMenu, () => setDrawMenu(null));
   useDismiss(tfMenu, () => setTfMenu(null));
 
   let box!: HTMLDivElement;
@@ -395,6 +394,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** How far a step goes; 0 for one of the chart's own bars. */
   const [replayStepMs, setReplayStepMs] = createSignal(0);
 
+  /** Its closed bars, handed over while the trends or the tester ask for them. */
+  const [bars, setBars] = createSignal<ChartBars | null>(null);
+
   // The panel's canvases and engine slot outlive this mount: see holdChart.
   const chart = holdChart(id, {
     cursor: setCursor,
@@ -408,7 +410,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       if (value.at !== null) setReplayOpen(true);
       if (value.ended) setReplayPlaying(false);
     },
-    bars: (value) => untrack(run)?.setBars(value),
+    bars: (value) => (setBars(value), untrack(run)?.setBars(value)),
   });
   const sid = chart.id;
   // Offered outside the chart too: the alert form's rule lines.
@@ -478,7 +480,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   });
   createEffect(() => {
     const m = ownTrades();
-    if (m) send({ t: 'trades', id: sid, ...m.tradesOf(tradesHere() ? market() : '', look(), replayAt()) });
+    if (m) send({ t: 'trades', id: sid, ...m.tradesOf(tradesHere() && !(props.study && picturing()) ? market() : '', look(), replayAt()) });
   });
   // What the reader really holds of it (Chart settings → My trades): its average, the stop they plan. Never in a replay, which must not know.
   const [mine, setMine] = createSignal<typeof import('../lib/my-position-live') | null>(null);
@@ -490,7 +492,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     else void import('../lib/my-position-live').then((got) => setMine(() => got), () => undefined);
   });
   const mineLines = createMemo(() => (mineHere() && mine()?.mineLines(market(), look(), price()?.price ?? null)) || [], [], { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const mineShown = () => (mine()?.mineDrawn(), chartView().hidePositions || (picturing() && look().minePics !== '1') ? [] : mineLines());
+  const mineShown = () => (mine()?.mineDrawn(), chartView().hidePositions || (picturing() && (props.study || look().minePics !== '1')) ? [] : mineLines());
   /** One of the chart's switches turned over, kept as the workspace has it where that is the same. */
   const flipLook = (key: string, usual: string) => {
     const { [key]: _, ...rest } = props.panel.chartTheme ?? {};
@@ -501,8 +503,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const tradesOn = () => (look().trades ?? '1') === '1';
 
   // ---------------------------------------------------------------- stock info
-  // An Indian stock's info box at the top right of the price pane (components/ChartInfo,
-  // loaded with the first that shows it); every field turned off, it hides and says so here.
+  // The info box at the top right of the price pane (components/ChartInfo, loaded with the first
+  // that shows it): an Indian stock's facts, and the Smoothness of any chart's own bars; every field turned off, it hides and says so here.
   const [infoEmpty, setInfoEmpty] = createSignal(false);
   const hoveredEvent = () => {
     const at = legend()?.event;
@@ -806,7 +808,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     if (style) void import('../trade/live-drag').then((m) => m.dragExit({ side, from: h.y, style, top, priceAt: (y) => call('priceAt', { id: sid, y }), show: setExitDrag, done: () => setOverEntry(null) }));
   };
   // The paper order ticket (trade/ChartTrade): an NSE stock the paper broker trades. Its BUY and SELL buttons are another matter: off until asked for (Chart settings → My trades).
-  const tradable = () => !props.training && !replaying() && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
+  const tradable = () => !props.training && !props.study && !replaying() && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
   // Its paper orders and positions are on the chart whether the buttons are or not.
   createEffect(
     on(createMemo(tradable), (yes) => {
@@ -1019,7 +1021,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         }
         // Escape the engine had no use for (no drawing being placed, nothing selected) restores a
         // maximized pane, on the chart in focus, with no menu open and no tool in hand.
-        if (key === 'Escape' && maxed() && !tool() && focusedPanelId() === id && !document.querySelector('.menu')) {
+        if (key === 'Escape' && maxed() && !tool() && focusedPanelId() === id && !document.querySelector('.menu:not([data-leaving])')) {
           return call('key', { id: sid, key }).then((used) => used || (toggleMax(maxed()!), true));
         }
         return call('key', { id: sid, key });
@@ -1036,6 +1038,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         testerOn: () => !!tester()?.open,
         tester: () => toggleTester(),
       },
+      replaying,
       resetView: () => send({ t: 'resetView', id: sid }),
       showRange: (days) => send({ t: 'range', id: sid, days }),
       undo,
@@ -1185,7 +1188,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   createEffect(() => send({ t: 'tpoEdits', id: sid, value: props.panel.tpoEdits ?? '' }));
   // The profile's own menu, loaded when one of its edits is picked: out of the page's first load.
   const tpoEdit = (change: 'toggleExpanded' | 'mergeLeft' | 'mergeRight' | 'splitProfile', h: TpoHover) => {
-    setMenu(null);
     void import('../lib/tpo-edits').then((m) => patchPanel(id, { tpoEdits: m[change](props.panel.tpoEdits ?? '', h) }));
   };
   createEffect(() => send({ t: 'paneWeights', id: sid, value: paneWeightsSent() }));
@@ -1239,11 +1241,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           .map((d) => ({ id: d.id, kind: d.kind, points: d.points, label: d.label, style: view.lockDrawings ? { ...d.style, locked: true } : d.style, timeframe: d.timeframe })),
         ...(p ? patternParts(p).map((d, i) => ({ id: -1_000_000 - i, ...d, style: { ...d.style, locked: true } })) : []),
         ...(quickMeasure() ? [{ id: -4_000_000, kind: 'measure', points: quickMeasure()!.points, label: null, style: { ...defaultStyle(RULER), ...(quickMeasure()!.pane ? { pane: quickMeasure()!.pane } : {}), locked: true } }] : []),
-        ...(view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
+        ...(props.study || view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
         // The order system's lines that a drag acts on stay unlocked (`live`); the rest the pointer passes through.
-        ...(props.training?.overlay() ?? (view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
+        ...(props.training?.overlay() ?? (props.study || view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
         // Paper orders, positions and the open ticket's lines (trade/paper-lines); a drag acts on those `live`.
-        ...(props.training || (view.hidePositions && !ticket()) ? [] : (paperShapes()[market()] ?? [])).map((d, i) => ({ id: -5_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
+        ...(props.training || props.study || (view.hidePositions && !ticket()) ? [] : (paperShapes()[market()] ?? [])).map((d, i) => ({ id: -5_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
         // What the reader really holds: a drag sets or moves the stop they plan (lib/my-position), never an order.
         ...mineShown().map((d, i) => ({ id: -6_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
       ],
@@ -1997,7 +1999,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 
   const editStudy = (study: string) => setStudyEditing({ panelId: id, id: study });
 
-  const infoAdded = () => !splitList(props.panel.removed).includes(INFO_BOX);
+  /** On an index's or a coin's chart only once turned on, and never on a picture's or the training's. */
+  const infoAdded = () => (stockExchange(market()) || (props.panel.infoShut === false && !props.training && !props.study)) && !splitList(props.panel.removed).includes(INFO_BOX);
 
   /** The built-in layers with a row in the legend. */
   const layers = () => {
@@ -2141,13 +2144,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         locked={chartView().lockIndicators}
         onToggle={() => toggleLayer(sid)}
         // The strategy tester's rows: taken off by the tester, set in it.
-        onRemove={() => (sid === 'bt' ? patchTester({ open: false, alerts: false }) : sid === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(sid))}
-        onSettings={() => (sid.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(sid))}
+        onRemove={() => (sid === 'bt' ? patchTester({ open: false, alerts: false }) : sid === 'bt-trades' ? patchTester({ draw: false }) : isTrend(sid) ? flipLook(sid.slice(3) || 'trends', '1') : removeStudy(sid))}
+        onSettings={() => (sid.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : isTrend(sid) ? openChartSettings({ panelId: id, tab: 'trends' }) : editStudy(sid))}
         // VWAP levels are read off their labels: two dozen figures would fill the row.
         bg={props.panel.chartTheme?.background}
         // Relative strength vs index: its index and chart type to pick from on the row.
         extra={isRs(sid) && !off() && says(sid, ROW.inputs) && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={sid} /> : undefined}
-        values={off() || !says(sid, ROW.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
+        values={off() || !says(sid, ROW.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => (sid.startsWith('ws-') ? tl(line.label) + ' ' : '') + (sid === 'ws-trGrowth' ? '' : (legend()?.values[line.id] ?? '—')) }))}
         stats={off() || !says(sid, ROW.values) || plotStyle(props.panel.studyStyles, sid, 'stats').off ? [] : study().stats}
       />
     );
@@ -2198,55 +2201,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     ),
   );
   /** A footprint's options: on the toolbar while there is room, else in a menu under a button. */
-  const footprintOptions = () => (
-    <>
-      <select
-        class="tb"
-        value={props.panel.footprintMode}
-        data-tip="How a level reads: the two sides apart, their difference, or everything that traded there"
-        onChange={(e) => patchPanel(id, { footprintMode: e.currentTarget.value })}
-      >
-        <For each={FOOTPRINT_MODES}>
-          {(m) => (
-            <option value={m.value} selected={props.panel.footprintMode === m.value}>
-              {tl(m.label)}
-            </option>
-          )}
-        </For>
-      </select>
-      <select
-        class="tb"
-        value={props.panel.footprintUnit}
-        data-tip="Counted in coins, or in dollars at the price each level traded at"
-        onChange={(e) => patchPanel(id, { footprintUnit: e.currentTarget.value })}
-      >
-        <option value="coins" selected={props.panel.footprintUnit !== 'usd'}>
-          {tl('Coins')}
-        </option>
-        <option value="usd" selected={props.panel.footprintUnit === 'usd'}>
-          USD
-        </option>
-      </select>
-      <For each={FOOTPRINT_EXTRAS}>
-        {(extra) => (
-          <button class="tb" classList={{ on: props.panel[extra.key] }} data-tip={extra.tip} onClick={() => patchPanel(id, { [extra.key]: !props.panel[extra.key] })}>
-            {tl(extra.label)}
-          </button>
-        )}
-      </For>
-      <input
-        class="box num"
-        style={{ width: '58px' }}
-        data-tip={tlf('Ticks a row covers — empty fits the rows to the zoom, so every row carries its number. One tick is {0}', recorded().get(market()) ?? 1)}
-        value={props.panel.footprintTicks || ''}
-        placeholder={tl('auto')}
-        onChange={(e) => {
-          const ticks = Number(e.currentTarget.value);
-          patchPanel(id, { footprintTicks: Number.isFinite(ticks) && ticks >= 0 ? Math.min(1_000, Math.round(ticks)) : 0 });
-        }}
-      />
-    </>
-  );
+  const footprintOptions = () => <FootprintOptions panel={props.panel} tick={recorded().get(market()) ?? 1} onReady={fitToolbar} />;
   const isMaximized = () => tabsOf(doc.root, id)?.panels.includes(maximized() ?? '') === true;
 
   return (
@@ -2452,7 +2407,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 
       <Show when={footprintMenu()} keyed>
         {(left) => (
-          <div class="menu fp-menu" ref={fitMenu} style={{ left: `${left}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="menu fp-menu" ref={(el) => (popMenu(el), fitMenu(el))} style={{ left: `${left}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
             <div class="group">{footprintOptions()}</div>
           </div>
         )}
@@ -2460,7 +2415,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 
       <Show when={typeMenu()} keyed>
         {(left) => (
-          <div class="menu type-menu" role="menu" style={{ left: `${Math.max(0, Math.min(left, box.clientWidth - 200))}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="menu type-menu" ref={popMenu} role="menu" style={{ left: `${Math.max(0, Math.min(left, box.clientWidth - 200))}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
             <For each={chartTypes()}>
               {(t) => (
                 <span class="type-row">
@@ -2679,33 +2634,33 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               return;
             }
             const p = local(e);
+            const at = { x: e.clientX, y: e.clientY };
             setDrawMenu(null);
             // On an alert's line or badge: that alert's own menu, not the chart's.
             const over = hoveredAlert();
             if (over) {
               setMenu(null);
-              setAlertMenu({ id: over.alert.id, x: Math.max(0, Math.min(p.x, box.clientWidth - 200)), y: Math.max(0, Math.min(p.y, box.clientHeight - 80)) });
+              setAlertMenu({ id: over.alert.id, ...at });
               return;
             }
             // On the price scale: the scale's own menu.
             if (axisX() > 0 && (p.x < plotLeft() || p.x >= plotRight())) {
-              setMenu({ x: Math.max(0, Math.min(p.x, box.clientWidth - 220)), y: Math.max(0, Math.min(p.y, box.clientHeight - 170)), axis: true });
+              setMenu({ ...at, axis: true });
               return;
             }
             // On a drawing: that drawing's own menu, a locked one's too; else the chart's (with "Buy limit at" on a stock).
-            const at = tradable() ? call('priceAt', { id: sid, y: p.y }).catch(() => null) : Promise.resolve(null);
-            void Promise.all([call('drawingAt', { id: sid, x: p.x, y: p.y }), at]).then(([hit, level]) => {
+            const priceAt = tradable() ? call('priceAt', { id: sid, y: p.y }).catch(() => null) : Promise.resolve(null);
+            void Promise.all([call('drawingAt', { id: sid, x: p.x, y: p.y }), priceAt]).then(([hit, level]) => {
               if (hit !== null && drawings().some((d) => d.id === hit)) {
                 setMenu(null);
-                setOrderOpen(false);
-                setDrawMenu({ id: hit, x: Math.max(0, Math.min(p.x, box.clientWidth - 200)), y: Math.max(0, Math.min(p.y, box.clientHeight - 290)) });
+                setDrawMenu({ id: hit, ...at });
                 return;
               }
               // On a TPO profile: that profile's own menu, over the chart's.
               const profile = tpoShown() ? (legend()?.tpo ?? undefined) : undefined;
               const fill = fillable();
               const trade = typeof level === 'number' && level > 0 ? level : undefined;
-              setMenu({ x: Math.max(0, Math.min(p.x, box.clientWidth - 220)), y: Math.max(0, Math.min(p.y, box.clientHeight - (profile ? 300 : fill === undefined ? 120 : 150) - (trade ? 100 : 0))), tpo: profile, fill, trade });
+              setMenu({ ...at, tpo: profile, fill, trade });
             });
           }}
         >
@@ -2791,44 +2746,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
             </div>
           </Show>
-          <Show when={pattern()}>
-            {(p) => (
-              <div class="pattern-bar" onPointerDown={(e) => e.stopPropagation()}>
-                <span class={p().side === 'bear' ? 'bear' : 'bull'}>{p().side === 'bear' ? '▼' : '▲'} {tl('Three drives')}</span>
-                <span class="dim">
-                  {p().stage === 'line' ? tl('at the line · not confirmed yet') : tlf('score {0}{1}', p().score, p().divergence ? ' · RSI divergence' : '')}
-                  {p().limit ? tlf(' · limit {0}', formatPrice(p().limit!.price, digitsFor(p().market, p().limit!.price))) : ''}
-                </span>
-                <button class="tb" data-tip="Save the line and the circles as drawings on this chart" onClick={() => keepPattern(p())}>
-                  {tl('Keep drawings')}
-                </button>
-                <button class="iconbtn" aria-label={tl('Close the pattern')} data-tip="Close — nothing is saved" onClick={() => setShownPattern(null)}>
-                  <Icon name="close" size={11} />
-                </button>
-              </div>
-            )}
-          </Show>
-          <Show when={traded()}>
-            {(s) => (
-              <div class="pattern-bar" onPointerDown={(e) => e.stopPropagation()}>
-                <span>{tl(s().title)}</span>
-                <span class={s().tone}>{s().summary}</span>
-                <button class="tb" data-tip="Save them as drawings on this chart: pictures of these trades, not new ones" onClick={() => keepTrades(s())}>
-                  {tl('Save drawings')}
-                </button>
-                <button class="iconbtn" aria-label={tl('Close the trades')} data-tip="Close — nothing is saved" onClick={() => setShownTrades(null)}>
-                  <Icon name="close" size={11} />
-                </button>
-              </div>
-            )}
+          <Show when={pattern() || traded()}>
+            <ShownBars pattern={pattern()} trades={traded()} keepPattern={keepPattern} keepTrades={keepTrades} />
           </Show>
           {/* One drawing's: with several picked, they are moved, copied and deleted together, by hand and keys. */}
           <Show when={editing() === null && !typing() && also().length === 0 && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} near={pickedBox()} onRestyle={(patch) => restyle(d(), patch)} onType={() => typeIn(d(), false)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
-          {/* An Indian stock's info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
-          <Show when={infoAdded() && !props.panel.infoShut && stockExchange(market())}>
-            <ChartInfo market={market()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
+          {/* The info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
+          <Show when={infoAdded() && !props.panel.infoShut}>
+            <ChartInfo sid={sid} market={market()} timeframe={timeframe()} bars={bars()} replaying={replaying()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, infoSet(false, !!stockExchange(market())))} onEmpty={setInfoEmpty} />
+          </Show>
+          <Show when={look().trends === '1' && !tpoShown() && !footprintOn()}>
+            <TrendLayer sid={sid} market={market()} bars={bars()} look={look()} replay={replayAt()} />
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>
@@ -2990,9 +2920,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             </Show>
             <Show when={!props.panel.legendShut}>
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label), layer.id)} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
-              {/* An Indian stock's info box: an indicator of the picker's (INFO_BOX), hidden, set and taken off here. */}
-              <Show when={stockExchange(market()) && infoAdded()}>
-                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onRemove={() => removeLayer(INFO_BOX)} onSettings={() => editStudy(INFO_BOX)} />
+              {/* The info box: an indicator of the picker's (INFO_BOX), hidden, set and taken off here. */}
+              <Show when={infoAdded()}>
+                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, infoSet(!!props.panel.infoShut, !!stockExchange(market())))} onRemove={() => removeLayer(INFO_BOX)} onSettings={() => editStudy(INFO_BOX)} />
               </Show>
             </Show>
             <For each={props.panel.legendShut ? [] : topStudies().map((s) => s.id)}>{studyRow}</For>
@@ -3077,288 +3007,47 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             )}
           </For>
           <Show when={drawMenu() && drawings().find((d) => d.id === drawMenu()!.id)} keyed>
-            {(d) => {
-              const m = drawMenu()!;
-              const act = (fn: () => void) => () => {
-                setDrawMenu(null);
-                fn();
-              };
-              const set = (patch: Style) => void changeDrawing(d.id, { style: { ...d.style, ...patch } });
-              return (
-                <div class="menu draw-menu" style={{ left: `${m.x}px`, top: `${m.y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-                  <button onClick={act(() => setEditing(d.id))}>
-                    <Icon name="settings" size={14} />
-                    {tl('Settings')}
-                  </button>
-                  <button onClick={act(() => void saveDrawing({ kind: d.kind, points: d.points, label: d.label, style: d.style, timeframe: d.timeframe }))}>
-                    <Icon name="copy" size={14} />
-                    {tl('Clone')}
-                  </button>
-                  <button onClick={act(() => copyDrawings([d]))}>
-                    <Icon name="clipboard" size={14} />
-                    {tl('Copy')}<span class="dim">Ctrl+C</span>
-                  </button>
-                  <button classList={{ cur: orderOpen() }} onClick={() => setOrderOpen((v) => !v)}>
-                    <Icon name="layers" size={14} />
-                    {tl('Visual order')}<span class="dim">{orderOpen() ? '▾' : '▸'}</span>
-                  </button>
-                  <Show when={orderOpen()}>
-                    <For each={ORDER_MOVES}>
-                      {([move, label]) => (
-                        <button class="sub" onClick={act(() => moveDrawing(d.id, move))}>
-                          {tl(label)}
-                        </button>
-                      )}
-                    </For>
-                  </Show>
-                  <hr />
-                  <button onClick={act(() => set({ locked: !d.style.locked }))}>
-                    <Icon name={d.style.locked ? 'unlock' : 'lock'} size={14} />
-                    {d.style.locked ? tl('Unlock') : tl('Lock')}
-                  </button>
-                  <button
-                    onClick={act(() => {
-                      if (selected() === d.id) setSelected(null);
-                      set({ hidden: true });
-                    })}
-                  >
-                    <Icon name="eyeOff" size={14} />
-                    {tl('Hide')}
-                  </button>
-                  <button onClick={act(() => void deleteDrawing(d.id))}>
-                    <Icon name="trash" size={14} />
-                    {tl('Remove')}<span class="dim">Del</span>
-                  </button>
-                </div>
-              );
-            }}
-          </Show>
-          <Show when={alertMenu()}>
-            {(m) => (
-              <div class="menu" style={{ left: `${m().x}px`, top: `${m().y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-                <button
-                  onClick={() => {
-                    setAlertStyling(m().id);
-                    setAlertMenu(null);
-                  }}
-                >
-                  {tl('Line style…')}<span class="dim">{tl('colour, opacity, thickness')}</span>
-                </button>
-                <hr />
-                <button
-                  onClick={() => {
-                    const id = m().id;
-                    setAlertMenu(null);
-                    deleteAlert(id).catch((err) => toast({ tone: 'warn', title: 'Alert not deleted', body: errorText(err) }));
-                  }}
-                >
-                  {tl('Delete alert')}
-                </button>
-              </div>
+            {(d) => (
+              <DrawingMenu
+                {...drawMenu()!}
+                d={d}
+                settings={() => setEditing(d.id)}
+                clone={() => void saveDrawing({ kind: d.kind, points: d.points, label: d.label, style: d.style, timeframe: d.timeframe })}
+                copy={() => copyDrawings([d])}
+                order={(move) => moveDrawing(d.id, move)}
+                style={(patch) => void changeDrawing(d.id, { style: { ...d.style, ...patch } })}
+                hide={() => {
+                  if (selected() === d.id) setSelected(null);
+                  void changeDrawing(d.id, { style: { ...d.style, hidden: true } });
+                }}
+                remove={() => void deleteDrawing(d.id)}
+                onClose={() => setDrawMenu(null)}
+              />
             )}
           </Show>
-          <Show when={menu()}>
+          <Show when={alertMenu()} keyed>
+            {(m) => <AlertMenu {...m} style={() => setAlertStyling(m.id)} onClose={() => setAlertMenu(null)} />}
+          </Show>
+          <Show when={menu()} keyed>
             {(m) => (
-              <div class="menu" style={{ left: `${m().x}px`, top: `${m().y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-                <Show when={m().axis}>
-                  <ScaleMenu
-                    panel={props.panel}
-                    auto={autoScale()}
-                    autoScale={() => send({ t: 'autoScale', id: sid })}
-                    pick={(patch) => patchPanel(id, patch)}
-                    settings={() => openChartSettings({ panelId: id, tab: 'scales' })}
-                    close={() => setMenu(null)}
-                  />
-                </Show>
-                <Show when={!m().axis}>
-                <Show when={m().trade && tradable() ? m().trade : undefined}>
-                  {(at) => (
-                    <TradeMenu
-                      at={at()}
-                      pick={(side, type) => {
-                        setMenu(null);
-                        openTicket(side, type, at());
-                      }}
-                    />
-                  )}
-                </Show>
-                <Show when={m().tpo}>
-                  {(h) => (
-                    <>
-                      <button onClick={() => tpoEdit('toggleExpanded', h())}>
-                        {h().expanded ? tl('Collapse') : tl('Expand')}
-                        <span class="dim">{h().expanded ? tl('back to its shape') : tl('a column a bracket')}</span>
-                      </button>
-                      <button disabled={h().next === null} onClick={() => tpoEdit('mergeRight', h())}>
-                        {tl('Merge right')}<span class="dim">→|</span>
-                      </button>
-                      <button disabled={h().prev === null} onClick={() => tpoEdit('mergeLeft', h())}>
-                        {tl('Merge left')}<span class="dim">|←</span>
-                      </button>
-                      <button disabled={!h().merged && h().splitAt === null} onClick={() => tpoEdit('splitProfile', h())}>
-                        {tl('Split profile')}<span class="dim">{h().merged ? tl('into its sessions') : h().splitAt !== null ? tl('at the pointer') : tl('expand it first')}</span>
-                      </button>
-                      <button classList={{ cur: tpoPrices() }} onClick={() => setTpoPrices((v) => !v)}>
-                        {tl('Prices')}<span class="dim">{tpoPrices() ? '▾' : '▸'}</span>
-                      </button>
-                      <Show when={tpoPrices()}>
-                        <For each={h().prices}>
-                          {([name, value]) => (
-                            <button
-                              class="sub"
-                              data-tip="Copy it"
-                              onClick={() => {
-                                const text = formatPrice(value, digitsFor(market(), value));
-                                void navigator.clipboard?.writeText(text).then(() => toast({ tone: 'info', title: tlf('{0} copied', name), body: text }, 2_500));
-                                setMenu(null);
-                              }}
-                            >
-                              {name}
-                              <span class="num">{formatPrice(value, digitsFor(market(), value))}</span>
-                            </button>
-                          )}
-                        </For>
-                      </Show>
-                      <button
-                        onClick={() => {
-                          patchPanel(id, { tpoEdits: '' });
-                          send({ t: 'resetView', id: sid });
-                          setMenu(null);
-                        }}
-                      >
-                        {tl('Reset chart')}<span class="dim">{tl('every profile as it was')}</span>
-                      </button>
-                      <hr />
-                    </>
-                  )}
-                </Show>
-                <Show when={m().fill !== undefined}>
-                  <button
-                    onClick={() => {
-                      const time = m().fill!;
-                      setMenu(null);
-                      void hand()?.fill(market(), time, tfMs(timeframe()), recorded().get(market()) ?? 0);
-                    }}
-                  >
-                    {tl('Fill footprint')}<span class="dim">{formatClock(m().fill!).slice(0, 5)}</span>
-                  </button>
-                  <hr />
-                </Show>
-                <button
-                  onClick={() => {
-                    send({ t: 'resetView', id: sid });
-                    setMenu(null);
-                  }}
-                >
-                  {tl('Reset chart view')}<span class="dim">Alt+R</span>
-                </button>
-                <button
-                  data-tip="A double-click on the time axis goes back to it"
-                  disabled={!parseView(props.panel[VIEW_FIELD[viewKind()]])}
-                  onClick={() => {
-                    keepViewDefault(viewKind(), props.panel[VIEW_FIELD[viewKind()]] ?? null);
-                    toast({ tone: 'info', title: tl('Default view set'), body: tl('Double-click the time axis to go back to it') }, 3_000);
-                    setMenu(null);
-                  }}
-                >
-                  {tl('Set zoom and offset as default')}
-                </button>
-                <Show when={viewDefaults()[viewKind()]}>
-                  <button
-                    onClick={() => {
-                      keepViewDefault(viewKind(), null);
-                      setMenu(null);
-                    }}
-                  >
-                    {tl('Clear default view')}
-                  </button>
-                </Show>
-                <Show when={!autoScale()}>
-                  <button
-                    onClick={() => {
-                      send({ t: 'autoScale', id: sid });
-                      setMenu(null);
-                    }}
-                  >
-                    {tl('Auto-scale price')}<span class="dim">{tl('follow the bars')}</span>
-                  </button>
-                </Show>
-                <button
-                  onClick={() => {
-                    patchPanel(id, { log: !props.panel.log, pct: undefined });
-                    setMenu(null);
-                  }}
-                >
-                  {props.panel.log ? tl('Linear price scale') : tl('Logarithmic price scale')}
-                </button>
-                <button
-                  onClick={() => {
-                    setMenu(null);
-                    setOverlay({ kind: 'indicators', panelId: id });
-                  }}
-                >
-                  {tl('Add indicator…')}
-                </button>
-                <button
-                  data-tip="The legend's rows without the settings and figures after each indicator's name"
-                  onClick={() => {
-                    patchPanel(id, { chartTheme: withNamesOnly(doc.theme, props.panel.chartTheme, !namesOnly(doc.theme, props.panel.chartTheme)) });
-                    setMenu(null);
-                  }}
-                >
-                  {namesOnly(doc.theme, props.panel.chartTheme) ? tl('Show indicator values') : tl('Hide indicator values')}
-                </button>
-                <Show when={tradesHere()}>
-                  <button
-                    data-tip="Your own buys and sells on the candles. Chart settings → My trades has the rest"
-                    onClick={() => {
-                      flipLook('trades', '1');
-                      setMenu(null);
-                    }}
-                  >
-                    {tradesOn() ? tl('Hide my trades') : tl('Show my trades')}
-                  </button>
-                  <button
-                    data-tip="Your average, the stop you plan and what you hold, where you hold this stock"
-                    onClick={() => {
-                      flipLook('mine', '1');
-                      setMenu(null);
-                    }}
-                  >
-                    {(look().mine ?? '1') === '1' ? tl('Hide my position') : tl('Show my position')}
-                  </button>
-                </Show>
-                <button
-                  onClick={() => {
-                    setMenu(null);
-                    openChartSettings({ panelId: id });
-                  }}
-                >
-                  {tl('Chart settings…')}
-                </button>
-                <hr />
-                <button
-                  disabled={offline() !== null}
-                  onClick={() => {
-                    setMenu(null);
-                    setTool('horizontal');
-                  }}
-                >
-                  {tl('Draw a level')}<span class="dim">{tl('tool')}</span>
-                </button>
-                <Show when={copied()}>
-                  <button
-                    disabled={offline() !== null}
-                    onClick={() => {
-                      setMenu(null);
-                      pasteDrawing();
-                    }}
-                  >
-                    {tl('Paste drawing')}<span class="dim">Ctrl+V</span>
-                  </button>
-                </Show>
-                </Show>
-              </div>
+              <ChartMenu
+                at={tradable() ? m : { ...m, trade: undefined }}
+                panel={props.panel}
+                market={market()}
+                auto={autoScale()}
+                autoScale={() => send({ t: 'autoScale', id: sid })}
+                resetView={() => send({ t: 'resetView', id: sid })}
+                order={(side, type) => openTicket(side, type, m.trade)}
+                tpoEdit={tpoEdit}
+                fill={(time) => void hand()?.fill(market(), time, tfMs(timeframe()), recorded().get(market()) ?? 0)}
+                view={{ now: !!parseView(props.panel[VIEW_FIELD[viewKind()]]), kept: !!viewDefaults()[viewKind()], keep: (on) => keepViewDefault(viewKind(), on ? (props.panel[VIEW_FIELD[viewKind()]] ?? null) : null) }}
+                own={tradesHere() ? { trades: tradesOn(), mine: (look().mine ?? '1') === '1', flip: (key) => flipLook(key, '1') } : undefined}
+                settings={(tab) => openChartSettings({ panelId: id, tab })}
+                offline={offline() !== null}
+                level={() => setTool('horizontal')}
+                paste={copied() ? pasteDrawing : undefined}
+                onClose={() => setMenu(null)}
+              />
             )}
           </Show>
         </div>

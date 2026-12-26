@@ -6,6 +6,7 @@
  * never sent anywhere.
  */
 import { readPref, writePref } from './prefs';
+import type { Smoothness } from './smoothness';
 
 export interface Holding {
   /** The broker's own name: `CELLECOR-SM`. */
@@ -41,6 +42,8 @@ export interface Health {
   delivery_avg?: number | null;
   /** The 20-day average daily range, in percent. */
   adr?: number | null;
+  /** How cleanly it got here, of daily bars (servers before it was added send none). */
+  smooth?: Smoothness | null;
   /** NSE's price band for the next day: "2", "5", "10", "20" or "No Band". */
   band?: string | null;
   /** Market capitalisation, ₹ crores (NSE's shares × the close). */

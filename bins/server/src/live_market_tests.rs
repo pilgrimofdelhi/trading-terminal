@@ -255,6 +255,13 @@ async fn a_live_reading_at_the_day_s_end_is_the_provisional_build_and_touches_no
         (ltp / (p * 0.5) - 1.0) * 100.0
     };
     assert!((split["change"].as_f64().unwrap() - expected).abs() < 0.02, "the split applied once: {} for {expected}", split["change"]);
+    // Smoothness is of whole days: Friday's still, in the health and in every screen's hits.
+    let smooth = |body: &Value| -> BTreeMap<String, Value> { body["stocks"].as_array().unwrap().iter().map(|h| (h["market"].as_str().unwrap().into(), h["smooth"].clone())).collect() };
+    let friday_s = smooth(&json_of(before[2].clone()));
+    assert!(friday_s.values().all(|s| s["score"].is_u64()) && smooth(&health) == friday_s);
+    let screened = r.body(What::Screens).unwrap();
+    let hits: Vec<&Value> = screened["screens"].as_array().unwrap().iter().flat_map(|s| s["hits"].as_array().unwrap()).collect();
+    assert!(!hits.is_empty() && hits.iter().all(|h| h["smooth"] == friday_s[h["market"].as_str().unwrap()]), "the Screener and the info box say the same");
 
     // A minute on, the same quotes: the same day, counted once, not twice.
     r.set(at(monday(), 11, 1));

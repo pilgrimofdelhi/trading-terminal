@@ -1,5 +1,5 @@
 /* A phone's drawing tools (DrawingSheet): a sheet up from the bottom. */
-.dsheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 41; display: flex; flex-direction: column; max-height: 78dvh; padding-bottom: env(safe-area-inset-bottom); border: 1px solid var(--border); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--surface); color: var(--text); }
+.dsheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 41; display: flex; flex-direction: column; max-height: 78dvh; padding-bottom: env(safe-area-inset-bottom); border: 1px solid var(--border); border-bottom: 0; border-radius: 16px 16px 0 0; animation: sheet-in .18s cubic-bezier(.2, .7, .2, 1); background: var(--surface); color: var(--text); }
 .dsheet > header { position: relative; display: flex; align-items: center; justify-content: center; flex: none; height: 48px; }
 .dsheet .ds-grab { position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--border); }
 .dsheet .ds-title { font-size: .9375rem; font-weight: 700; }

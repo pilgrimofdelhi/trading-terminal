@@ -1,26 +1,5 @@
-/* The settings windows (Settings, Chart settings, TPO settings): one look, loaded with the first of them.
-   Theme tokens only; the narrow screen's rules (styles.css, 760px) keep their layout. */
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) { border-radius: 12px; overflow: hidden; }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) > header { gap: 12px; min-height: 52px; padding: 0 10px 0 20px; background: var(--surface); }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) > header .title { padding: 0; color: var(--text); font-size: .9375rem; font-weight: 600; letter-spacing: 0; text-transform: none; }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) > header .x { display: grid; flex: none; place-items: center; align-self: center; width: 32px; height: 32px; margin-left: auto; padding: 0; color: var(--muted); border-radius: 8px; }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) > header .x:hover { color: var(--text); background: var(--surface-3); }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) :is(.btn, .box, .seg-mini) { border-radius: 6px; }
-
-@media (min-width: 761px) and (min-height: 501px), (min-width: 761px) and (pointer: fine) {
-  .dialog.cs-dialog { max-width: 800px; height: min(680px, 88vh); }
-  .dialog.settings { max-width: 860px; height: min(680px, 88vh); }
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) .set { grid-template-columns: 196px minmax(0, 1fr); }
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-nav { gap: 3px; padding: 12px; overflow-y: auto; background: var(--surface); }
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-nav button { flex: none; gap: 12px; min-height: 38px; padding: 0 12px; font-size: .8125rem; border-radius: 8px; }
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-nav button.on { color: var(--text); font-weight: 600; background: var(--surface-3); box-shadow: none; }
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-nav button.on svg { color: var(--primary-ink); }
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-body { padding: 20px 24px 24px; font-size: .75rem; }
-  .cs-head { margin-bottom: 14px; }
-}
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-nav button svg { flex: none; width: 18px; height: 18px; }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-body h2 { font-size: 1rem; }
-
+/* What the settings windows (Settings, Chart settings, TPO settings) have in their body: rows, cards and switches.
+   The window itself, its tabs and its phone's sheet are every dialog's (styles.css). Theme tokens only. */
 /* What a tab is for, over its rows. */
 .cs-head { display: flex; flex-direction: column; gap: 4px; }
 .cs-head p { margin: 0; color: var(--muted); line-height: 1.5; }
@@ -36,7 +15,6 @@
 .cs-dialog .seg-mini button.on { font-weight: 600; }
 .cs-dialog .cs-body .swatchbtn { width: 34px; height: 28px; padding: 3px; background-clip: content-box; background-origin: content-box; border-radius: 6px; }
 .dialog:is(.settings, .cs-dialog) .set-body input[type='checkbox'] { width: 15px; height: 15px; margin: 0; flex: none; }
-.dialog.settings .set-card { border-radius: 10px; }
 
 /* Show: a card for each part of the chart, its switches down the right. */
 .cs-dialog .cs-shows { column-gap: 14px; }
@@ -64,21 +42,15 @@
 .cs-dialog .cs-group fieldset { padding: 4px 0 2px; }
 .cs-dialog .cs-group .cs-row .label { color: var(--muted); }
 
-.dialog.cs-dialog > header .x { margin-left: 0; }
-.cs-dialog .cs-find { flex-basis: 220px; min-height: 32px; padding-inline: 12px; border-radius: 8px; font-size: .75rem; }
-.cs-dialog .cs-finds button { padding: 9px 12px; border-radius: 6px; font-size: .75rem; }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) > footer { gap: 8px; min-height: 54px; padding: 10px 20px; background: var(--surface); }
-.dialog:is(.cs-dialog, .tpo-dialog) > footer .btn { min-height: 32px; padding-inline: 12px; font-size: .75rem; }
+.cs-find.box { flex-basis: 220px; min-height: 32px; padding-inline: 12px; border-radius: 8px; font-size: .75rem; }
+.cs-finds button { padding: 9px 12px; border-radius: 6px; font-size: .75rem; }
+.dialog > footer .btn { min-height: 32px; padding-inline: 12px; font-size: .75rem; }
 .cs-dialog .cs-apply { padding: 14px 20px; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) { border-radius: 0; }
-  .dialog:is(.settings, .cs-dialog, .tpo-dialog) > header { padding: 0 6px 0 14px; }
-  .dialog:is(.cs-dialog, .tpo-dialog) .set-nav button { gap: 7px; }
   .cs-dialog .cs-show, .cs-dialog .cs-show .set-check, .cs-dialog .cs-group-head { min-height: 42px; }
-  .cs-dialog .cs-find { flex: 1 1 100px; }
+  .cs-find.box { flex: 1 1 100px; min-height: 40px; font-size: 1rem; }
   .cs-dialog .cs-row .grow { flex-basis: 100%; }
   .cs-dialog .seg-mini { flex: 0 1 auto; flex-wrap: wrap; }
   .cs-dialog .seg-mini button { flex: 1 1 auto; }
 }
 .dialog.settings .set-card :is(.btn, select.box, input.box):not([readonly]) { min-height: 30px; padding-inline: 10px; font-size: .75rem; }
-.dialog:is(.settings, .cs-dialog, .tpo-dialog) .set-nav button span { line-height: 1.4; }

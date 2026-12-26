@@ -1,6 +1,7 @@
 /** The strip beside a drawing while it is selected: its colour and width
  *  at hand, its saved styles, its lock, its settings, and delete. A locked one
  *  keeps only the lock and delete: it is not moved or edited until unlocked. */
+import { popMenu } from '../lib/pop-menu';
 import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { useDismiss } from '../lib/dismiss';
 import { StyleMenu } from './StyleMenu';
@@ -58,7 +59,7 @@ export function DrawingToolbar(props: { drawing: Drawing; near: number[]; onRest
             <Icon name="droplet" size={13} />
           </button>
           <Show when={styles()}>
-            <div class="menu" onPointerDown={(e) => e.stopPropagation()}>
+            <div class="menu" ref={popMenu} role="group" aria-label={tl('Saved styles')} onPointerDown={(e) => e.stopPropagation()}>
               <StyleMenu kind={d().kind} style={d().style} onApply={(s) => props.onRestyle(s)} onDone={() => setStyles(false)} />
             </div>
           </Show>

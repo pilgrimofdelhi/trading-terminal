@@ -17,6 +17,9 @@
  * until its stream speaks; the price then glows the way it moved, fading out
  * once it rests.
  */
+import { Menu, MenuGroup, MenuItem } from '../components/Menu';
+import { popMenu } from '../lib/pop-menu';
+import { ask } from '../lib/ask';
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, onCleanup, onMount, Show } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { pointerDrag } from '../lib/drag';
@@ -122,7 +125,6 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   let list!: HTMLDivElement;
   let root!: HTMLDivElement;
 
-  useDismiss(menu, () => setMenu(null));
   useDismiss(setup, () => setSetup(null));
   useDismiss(picker, () => setPicker(null));
   useDismiss(naming, () => setNaming(null));
@@ -412,14 +414,16 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     setSel(new Set<string>());
   };
 
-  const remove = (item: string) => {
+  const remove = async (item: string): Promise<void> => {
     if (isSection(item)) {
       // A section is a list of its own: it goes with its symbols (flags and notes stay).
+      const size = () => sectionEnd(items(), items().indexOf(item)) - items().indexOf(item) - 1;
+      if (!items().includes(item)) return;
+      if (size() > 0 && !(await ask(tlf('Delete the section “{0}” and its {1} symbols? Their flags and notes stay.', sectionName(item), size()), tl('Delete'), true))) return;
+      // The list as it is now it is answered.
       const all = items();
       const at = all.indexOf(item);
       if (at === -1) return;
-      const n = sectionEnd(all, at) - at - 1;
-      if (n > 0 && !confirm(tlf('Delete the section “{0}” and its {1} symbols? Their flags and notes stay.', sectionName(item), n))) return;
       setItems(withoutSection(all, at), collapsed().filter((c) => c !== sectionName(item)));
       setSel(new Set<string>());
       return;
@@ -630,7 +634,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     e.stopPropagation();
     // A right-click on a row not picked picks it alone.
     if (item && !isSection(item) && !sel().has(item)) setSel(new Set<string>());
-    setMenu({ x: Math.min(e.clientX, innerWidth - 220), y: Math.min(e.clientY, innerHeight - 320), item });
+    setMenu({ x: e.clientX, y: e.clientY, item });
   };
 
   /** A menu item's action, with the menu as it was when picked: closing it first ends its `<Show>`. */
@@ -1013,27 +1017,10 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
       </Show>
       <Show when={setup()}>
         {(at) => (
-          <div class="menu wl-menu wl-setup" style={{ position: 'fixed', left: `${at().x}px`, top: `${at().y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+          <div class="menu wl-menu wl-setup" ref={popMenu} role="menu" aria-label={tl('Columns and rows')} style={{ position: 'fixed', left: `${at().x}px`, top: `${at().y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
             <div class="menu-head">{tl('Columns')}</div>
-            <button class="wl-check" disabled role="menuitemcheckbox" aria-checked="true">
-              <i class="wl-box on">
-                <Icon name="check" size={10} stroke={2.6} />
-              </i>
-              <span>{tl('Symbol')}</span>
-              <span class="dim">{tl('always')}</span>
-            </button>
-            <For each={WATCH_PARTS}>
-              {(p) => (
-                <button class="wl-check" role="menuitemcheckbox" aria-checked={on(p.id)} onClick={() => togglePart(p.id)}>
-                  <i class="wl-box" classList={{ on: on(p.id) }}>
-                    <Show when={on(p.id)}>
-                      <Icon name="check" size={10} stroke={2.6} />
-                    </Show>
-                  </i>
-                  <span>{tl(p.label)}</span>
-                </button>
-              )}
-            </For>
+            <MenuItem label={tl('Symbol')} note={tl('always')} on disabled pick={() => {}} />
+            <For each={WATCH_PARTS}>{(p) => <MenuItem stay label={tl(p.label)} on={on(p.id)} pick={() => togglePart(p.id)} />}</For>
             <div class="menu-head">{tl('Rows per section')}</div>
             <div class="group wl-limits">
               <For each={ROW_LIMITS}>
@@ -1045,19 +1032,16 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
               </For>
             </div>
             <hr />
-            <button onClick={() => patchPanel(id, { fade: props.panel.fade === false })}>
-              {tl('Price glow')}
-              <span class="dim">{props.panel.fade === false ? tl('plain') : tl('fading')}</span>
-            </button>
-            <button onClick={() => (setSetup(null), setIo('import'))}>{tl('Import…')}</button>
-            <button onClick={() => (setSetup(null), setIo('export'))}>{tl('Export…')}</button>
+            <MenuItem stay icon="droplet" label={tl('Price glow')} note={props.panel.fade === false ? tl('plain') : tl('fading')} on={props.panel.fade !== false} pick={() => patchPanel(id, { fade: props.panel.fade === false })} />
+            <MenuItem icon="clipboard" label={tl('Import…')} pick={() => (setSetup(null), setIo('import'))} />
+            <MenuItem icon="download" label={tl('Export…')} pick={() => (setSetup(null), setIo('export'))} />
           </div>
         )}
       </Show>
       <Show when={picker()}>{(at) => <ListPicker at={at()} panel={props.panel} onClose={() => setPicker(null)} onIo={(m) => (setPicker(null), setIo(m))} />}</Show>
       <Show when={naming()}>
         {(at) => (
-          <div class="menu wl-pop wl-names" style={{ position: 'fixed', left: `${at().x}px`, top: `${at().y}px` }} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="menu wl-pop wl-names" ref={popMenu} role="dialog" aria-label={tl('Flag colour names')} style={{ position: 'fixed', left: `${at().x}px`, top: `${at().y}px` }} onPointerDown={(e) => e.stopPropagation()}>
             <div class="menu-head">{tl('Flag colour names')}</div>
             <For each={FLAGS}>
               {(c, i) => (
@@ -1099,7 +1083,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
             root.focus({ preventScroll: true });
           };
           return (
-            <div class="menu wl-pop wl-notebox" style={{ position: 'fixed', left: `${n().x}px`, top: `${n().y}px` }} onPointerDown={(e) => e.stopPropagation()}>
+            <div class="menu wl-pop wl-notebox" ref={popMenu} role="dialog" aria-label={tlf('Note on {0}', symbolOf(n().market))} style={{ position: 'fixed', left: `${n().x}px`, top: `${n().y}px` }} onPointerDown={(e) => e.stopPropagation()}>
               <div class="menu-head">{tlf('Note on {0}', symbolOf(n().market))}</div>
               <textarea
                 ref={(el) => {
@@ -1159,73 +1143,67 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           const flagHere = () => (market && !many() ? flags()[item!] : undefined);
           const anyFlag = () => markets().some((x) => flags()[x]);
           return (
-            <div class="menu wl-menu" style={{ position: 'fixed', left: `${m.x}px`, top: `${m.y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+            <Menu x={m.x} y={m.y} class="wl-menu" label={item === null ? tl('Watchlist') : isSection(item) ? sectionName(item) : symbolOf(item)} onClose={() => setMenu(null)}>
               <Show when={market}>
-                <Show when={many()}>
-                  <div class="menu-head">{tlf('{0} picked', picked().length)}</div>
-                </Show>
-                <div class="wl-flags">
-                  <For each={FLAGS}>
-                    {(c, i) => (
-                      <button
-                        class="swatch"
-                        classList={{ on: flagHere() === c }}
-                        style={{ '--flag': FLAG_COLORS[c] }}
-                        data-tip={`${flagHere() === c ? tl('Unflag') : tlf('Flag {0}', flagName(c))} (${i() + 1})`}
-                        aria-label={tlf('Flag {0}', flagName(c))}
-                        onClick={run(() => flagRows(picked(), flagHere() === c ? null : c))}
-                      />
-                    )}
-                  </For>
-                </div>
-                <Show when={picked().some((x) => flags()[x])}>
-                  <button onClick={run(() => flagRows(picked(), null))}>
-                    {many() ? tlf('Unflag {0} symbols', picked().length) : `${tl('Unflag')} ${symbolOf(item!)}`}
-                    <span class="dim">0</span>
-                  </button>
-                </Show>
-                <Show when={!many()}>
-                  <button onClick={run((at) => editNote(item!, at.x, at.y))}>
-                    {notes()[item!] ? tl('Edit note…') : tl('Add a note…')}
-                    <span class="dim">N</span>
-                  </button>
-                </Show>
-                <button onClick={run(({ x, y }) => setNaming({ x, y }))}>{tl('Name the flag colours…')}</button>
-                <hr />
-              </Show>
-              <Show when={!market && anyFlag()}>
-                <button onClick={run(() => flagRows(markets(), null))}>{tl('Unflag every symbol in this list')}</button>
-              </Show>
-              <Show when={item !== null && isSection(item)}>
-                <button onClick={run(() => setEditing(sectionName(item!)))}>{tl('Rename section')}</button>
-                <button onClick={run(() => toggle(sectionName(item!)))}>{collapsed().includes(sectionName(item!)) ? tl('Expand section') : tl('Collapse section')}</button>
-              </Show>
-              <Show when={!flagColor()}>
-                <button onClick={run(() => addSection(item))}>
-                  {tl('Add section')}
-                  <span class="dim">{item === null ? tl('at the end') : tl('above')}</span>
-                </button>
-              </Show>
-              <button onClick={run(() => addSymbol(item !== null && isSection(item) ? sectionEnd(items(), at) : item === null ? at : at + 1))}>
-                {tl('Add symbol…')}
-                <span class="dim">{item !== null && isSection(item) ? tl('to this section') : item === null ? 'Ins' : tl('below')}</span>
-              </button>
-              <hr />
-              <button onClick={run(({ x, y }) => setSetup({ x, y }))}>{tl('Columns and rows…')}</button>
-              <button onClick={run(() => patchPanel(id, { fade: props.panel.fade === false }))}>
-                {tl('Price glow')}
-                <span class="dim">{props.panel.fade === false ? tl('plain') : tl('fading')}</span>
-              </button>
-              <Show when={item !== null}>
-                <hr />
-                <button onClick={run(() => (market ? removeMarkets(picked()) : remove(item!)))}>
-                  {isSection(item!) ? tl('Remove section') : flagColor() ? (many() ? tlf('Unflag {0} symbols', picked().length) : tlf('Unflag {0}', symbolOf(item!))) : many() ? tlf('Remove {0} symbols', picked().length) : tlf('Remove {0}', symbolOf(item!))}
-                  <Show when={market}>
-                    <span class="dim">Del</span>
+                <MenuGroup title={many() ? tlf('{0} picked', picked().length) : undefined}>
+                  <div class="wl-flags">
+                    <For each={FLAGS}>
+                      {(c, i) => (
+                        <button
+                          class="swatch"
+                          role="menuitemcheckbox"
+                          aria-checked={flagHere() === c}
+                          aria-keyshortcuts={`${i() + 1}`}
+                          tabIndex={-1}
+                          classList={{ on: flagHere() === c }}
+                          style={{ '--flag': FLAG_COLORS[c] }}
+                          data-tip={`${flagHere() === c ? tl('Unflag') : tlf('Flag {0}', flagName(c))} (${i() + 1})`}
+                          aria-label={tlf('Flag {0}', flagName(c))}
+                          onClick={run(() => flagRows(picked(), flagHere() === c ? null : c))}
+                        />
+                      )}
+                    </For>
+                  </div>
+                  <Show when={picked().some((x) => flags()[x])}>
+                    <MenuItem icon="close" label={many() ? tlf('Unflag {0} symbols', picked().length) : `${tl('Unflag')} ${symbolOf(item!)}`} keys="0" pick={run(() => flagRows(picked(), null))} />
                   </Show>
-                </button>
+                  <MenuItem icon="pencil" label={tl('Name the flag colours…')} pick={run(({ x, y }) => setNaming({ x, y }))} />
+                </MenuGroup>
+                <Show when={!many()}>
+                  <MenuGroup>
+                    <MenuItem icon="comment" label={notes()[item!] ? tl('Edit note…') : tl('Add a note…')} keys="N" pick={run((at) => editNote(item!, at.x, at.y))} />
+                  </MenuGroup>
+                </Show>
               </Show>
-            </div>
+              <MenuGroup>
+                <Show when={!market && anyFlag()}>
+                  <MenuItem icon="close" label={tl('Unflag every symbol in this list')} pick={run(() => flagRows(markets(), null))} />
+                </Show>
+                <Show when={item !== null && isSection(item)}>
+                  <MenuItem icon="pencil" label={tl('Rename section')} pick={run(() => setEditing(sectionName(item!)))} />
+                  <MenuItem icon={collapsed().includes(sectionName(item!)) ? 'down' : 'up'} label={collapsed().includes(sectionName(item!)) ? tl('Expand section') : tl('Collapse section')} pick={run(() => toggle(sectionName(item!)))} />
+                </Show>
+                <MenuItem icon="plus" label={tl('Add symbol…')} note={item !== null && isSection(item) ? tl('to this section') : item === null ? undefined : tl('below')} keys={item === null ? 'Ins' : undefined} pick={run(() => addSymbol(item !== null && isSection(item) ? sectionEnd(items(), at) : item === null ? at : at + 1))} />
+                <Show when={!flagColor()}>
+                  <MenuItem icon="section" label={tl('Add section')} note={item === null ? tl('at the end') : tl('above')} pick={run(() => addSection(item))} />
+                </Show>
+              </MenuGroup>
+              <MenuGroup>
+                <MenuItem icon="columns" label={tl('Columns and rows…')} pick={run(({ x, y }) => setSetup({ x, y }))} />
+                <MenuItem icon="droplet" label={tl('Price glow')} note={props.panel.fade === false ? tl('plain') : tl('fading')} on={props.panel.fade !== false} pick={run(() => patchPanel(id, { fade: props.panel.fade === false }))} />
+              </MenuGroup>
+              <Show when={item !== null}>
+                <MenuGroup>
+                  <MenuItem
+                    icon="trash"
+                    danger
+                    label={isSection(item!) ? tl('Remove section') : flagColor() ? (many() ? tlf('Unflag {0} symbols', picked().length) : tlf('Unflag {0}', symbolOf(item!))) : many() ? tlf('Remove {0} symbols', picked().length) : tlf('Remove {0}', symbolOf(item!))}
+                    keys={market ? 'Del' : undefined}
+                    pick={run(() => (market ? removeMarkets(picked()) : void remove(item!)))}
+                  />
+                </MenuGroup>
+              </Show>
+            </Menu>
           );
         }}
       </Show>
@@ -1269,10 +1247,10 @@ function ListPicker(props: { at: { x: number; y: number }; panel: WatchlistPanel
     patchWatch((w) => (next = duplicateList(w, l.id)));
     if (next) show(next);
   };
-  const remove = () => {
+  const remove = async () => {
     const l = own();
     if (!l || doc.watch.lists.length <= 1) return;
-    if (!confirm(tlf('Delete the list “{0}” and its {1} symbols? Their flags and notes stay.', l.name, l.items.filter((m) => !isSection(m)).length))) return;
+    if (!(await ask(tlf('Delete the list “{0}” and its {1} symbols? Their flags and notes stay.', l.name, l.items.filter((m) => !isSection(m)).length), tl('Delete'), true))) return;
     let next: string | null = null;
     patchWatch((w) => (next = deleteList(w, l.id)));
     // Every panel that showed it shows the next.
@@ -1281,7 +1259,7 @@ function ListPicker(props: { at: { x: number; y: number }; panel: WatchlistPanel
   };
   const count = (n: number) => <span class="dim num">{n}</span>;
   return (
-    <div class="menu wl-pop wl-lists" role="dialog" aria-label={tl('Lists')} style={{ position: 'fixed', left: `${props.at.x}px`, top: `${props.at.y}px` }} onPointerDown={(e) => e.stopPropagation()}>
+    <div class="menu wl-pop wl-lists" ref={popMenu} role="dialog" aria-label={tl('Lists')} style={{ position: 'fixed', left: `${props.at.x}px`, top: `${props.at.y}px` }} onPointerDown={(e) => e.stopPropagation()}>
       <Show
         when={typing()}
         fallback={

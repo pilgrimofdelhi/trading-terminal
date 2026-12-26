@@ -1,12 +1,11 @@
 /* Keyboard & mouse: sections flowing into columns, a row each shortcut, keys that never wrap. */
 .dialog.hk { max-width: 960px; height: min(80vh, 760px); }
-.dialog.hk > header .q { font-size: .75rem; }
-.hk-sections { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.hk-sections button { padding: 3px 9px; border: 1px solid var(--border); color: var(--muted); font-size: .6875rem; }
+.hk-sections { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.hk-sections button { padding: 5px 11px; border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: .6875rem; }
 .hk-sections button:hover { color: var(--text); border-color: var(--muted); }
-.hk-sections button.on { background: var(--primary); border-color: var(--primary); color: var(--bg); }
+.hk-sections button.on { background: var(--surface-3); color: var(--text); font-weight: 600; }
 /* The sections flow in columns inside the scroller, so they grow down, never sideways. */
-.hk-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 6px 14px 14px; }
+.hk-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 6px 20px 20px; }
 .hk-cols { columns: 2 380px; column-gap: 28px; }
 .hk-section { break-inside: avoid; padding-top: 10px; }
 .hk-section h3 { margin: 0 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--border); color: var(--primary); font-size: .65625rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -29,3 +28,4 @@
 .hk-note h3 { margin: 0 0 6px; color: var(--muted); font-size: .65625rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .hk-note p { margin: 0 0 6px; color: var(--muted); font-size: .6875rem; line-height: 1.5; }
 .hk-note p:last-child { margin-bottom: 0; }
+.hk-note a { color: var(--text); }

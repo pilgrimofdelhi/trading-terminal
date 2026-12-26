@@ -1,0 +1,116 @@
+/* The Winner Study (panels/WinnerStudyPanel, WinnerEye): loaded with its chunk. Theme variables only. */
+.ws { background: var(--surface); }
+.ws h4 { margin: 0; font-size: .8125rem; font-weight: 600; }
+.ws p { margin: 0; }
+.ws-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.ws-name { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; font-size: .9375rem; cursor: pointer; }
+.ws-name:hover { background: var(--raise); }
+.ws-head .seg { flex-wrap: wrap; max-width: 100%; }
+.ws-sector { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-chips, .ws-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.ws-chip { min-height: 24px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 12px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.ws-chip:hover { color: var(--text); }
+.ws-chip.on { border-color: var(--info); color: var(--text); background: color-mix(in oklab, var(--info) 16%, var(--surface)); }
+.ws-chip.more, .ws-chip.add { border-style: dashed; }
+.ws-add { width: 110px; border-radius: 12px; }
+
+.ws-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 190px minmax(0, 1fr) 280px; }
+.ws.no-list .ws-body { grid-template-columns: minmax(0, 1fr) 280px; }
+.ws.no-facts .ws-body { grid-template-columns: 190px minmax(0, 1fr); }
+.ws.no-list.no-facts .ws-body { grid-template-columns: minmax(0, 1fr); }
+.ws-list, .ws-side { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+.ws-list { border-right: 1px solid var(--border); }
+.ws-side { border-left: 1px solid var(--border); }
+.ws-list .el-sel { max-width: none; width: 100%; }
+.ws-list > * { flex: none; }
+.ws-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ws-list ul { list-style: none; margin: 0; padding: 0; }
+.ws-list li button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 6px; width: 100%; padding: 5px 6px; border: 0; border-bottom: 1px solid var(--grid); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ws-list li button:hover { background: var(--raise); }
+.ws-list li button.cur { background: color-mix(in oklab, var(--info) 16%, var(--surface)); box-shadow: inset 2px 0 var(--info); }
+.ws-list li b { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.ws-list li small { color: var(--muted); }
+.ws-rise { font-variant-numeric: tabular-nums; }
+
+.ws-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ws-key { flex: none; display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 5px 10px !important; color: var(--muted); font-size: .6875rem; }
+.ws-key span { display: inline-flex; align-items: center; gap: 5px; }
+.ws-key i { flex: none; width: 10px; height: 10px; border-radius: 2px; }
+.ws-key i.line { height: 2px; width: 14px; }
+.ws-key i.dot { width: 8px; height: 8px; border-radius: 50%; }
+.ws-key i.dash { border: 1px dashed; background: none; }
+.ws-chart { position: relative; flex: 1; min-height: 320px; display: flex; border-top: 1px solid var(--border); }
+.ws-chart > .el-empty { margin: auto; }
+.ws-table { flex: none; max-height: 34%; overflow: auto; padding: 6px 10px; border-top: 1px solid var(--border); }
+.ws-table h4 { margin-bottom: 4px; }
+.ws-table h4 small { margin-left: 8px; font-weight: normal; }
+.ws-trends thead th { position: sticky; top: -6px; z-index: 1; background: var(--surface); }
+.ws-trends th[scope='row'] { text-align: left; color: var(--text); border-bottom: 1px solid var(--grid); }
+.ws-trends th .el-link { min-height: 1.8em; font-weight: 600; }
+.ws-trends tr.false td, .ws-trends tr.false .el-link { color: var(--muted); font-weight: normal; }
+
+.ws-card { flex: none; padding: 8px 10px; }
+.ws-facts { margin: 0; }
+.ws-facts div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--grid); }
+.ws-facts div:last-child { border-bottom: 0; }
+.ws-facts dt { color: var(--muted); }
+.ws-facts dd { margin: 0; flex: none; max-width: 60%; text-align: right; font-variant-numeric: tabular-nums; }
+.ws-facts .now, .ws-two .now { display: inline-block; min-width: 58px; margin-left: 8px; color: var(--info-ink); text-align: right; }
+.ws-two { display: flex; justify-content: flex-end; color: var(--muted); font-size: .6875rem; }
+.ws-more summary { padding: 3px 0; color: var(--info-ink); cursor: pointer; }
+.ws-mine textarea { resize: vertical; min-height: 64px; }
+.ws-mine .seg-mini { align-self: flex-start; }
+
+/* Train my eye */
+.ws-eye { grid-template-columns: minmax(0, 1fr) 300px; }
+.ws.no-list .ws-body.ws-eye { grid-template-columns: minmax(0, 1fr) 300px; }
+.ws-hide { position: absolute; right: 70px; top: 40%; z-index: 4; max-width: 190px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); text-align: center; pointer-events: none; }
+.ws-hide b { display: block; color: var(--text); }
+.ws-ask { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ws-ask .el-btn { min-height: 34px; }
+.ws-ask .el-btn.on { border-color: var(--info); background: color-mix(in oklab, var(--info) 16%, var(--surface)); }
+.ws-was { padding: 8px 10px; border-left: 3px solid var(--info); background: var(--surface-2); line-height: 1.5; }
+
+/* Export */
+.wsx { display: flex; flex-direction: column; gap: 14px; padding: 20px 24px 24px; overflow-y: auto; }
+.wsx fieldset { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 10px 14px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.wsx legend { padding: 0 4px; color: var(--muted); font-size: .6875rem; }
+.wsx .row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+@container (max-width: 1000px) {
+  .ws-body, .ws.no-list .ws-body, .ws.no-list .ws-body.ws-eye { display: flex; flex-direction: column; overflow-y: auto; }
+  .ws-list, .ws-side { overflow: visible; border: 0; }
+  .ws-list { order: 2; border-top: 1px solid var(--border); }
+  .ws-side { order: 1; border-top: 1px solid var(--border); }
+  .ws-main { flex: none; }
+  .ws-chart { flex: none; height: min(620px, 74vh); }
+  .ws-table { max-height: none; }
+  .ws-list ul { max-height: 360px; overflow-y: auto; }
+}
+@container (min-width: 620px) and (max-width: 1000px) {
+  .ws-side { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+}
+@container (max-width: 620px) {
+  .ws-chip, .ws .el-btn, .ws .el-sel, .ws .el-in { min-height: 32px; }
+  .ws-chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  .ws-chips .ws-chip { flex: none; }
+  .ws-list li button { min-height: 40px; }
+  .ws-hide { display: none; }
+}
+/* Its stand-in's name says nothing, and what a chart is passed on or drawn on with is not for a riddle. */
+.ws-eye.asking .legend .title, .ws-eye .rail { display: none; }
+.ws-eye .chartcol > .toolbar { display: none; }
+@media (min-width: 761px) { .dialog.cs-dialog.ws-export { max-width: 720px; height: auto; } }
+/* Every column in sight at a usual width: headings on two lines, close together. Narrower still, the trend's name stays as the rest scrolls. */
+.ws-trends { font-size: .6875rem; }
+.ws-trends thead th { white-space: normal; vertical-align: bottom; line-height: 1.25; }
+.ws-trends td, .ws-trends th { padding: 3px 5px; }
+.ws-trends th:first-child { position: sticky; left: 0; background: var(--surface); }
+.ws-trends thead th:first-child { z-index: 2; }
+.ws-trends tr.on th { background: var(--raise); }
+/* What is drawn: ticks under one button. */
+.ws-pop { position: relative; }
+.ws-show { top: calc(100% + 4px); right: 0; z-index: 60; min-width: 270px; }
+.ws-write { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.ws-write:disabled { opacity: .55; }
+@container (max-width: 620px) { .ws-show { right: auto; left: 0; } }

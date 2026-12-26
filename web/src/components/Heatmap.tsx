@@ -493,7 +493,7 @@ export function Heatmap(own: HeatmapProps) {
       </Show>
         <Show when={props.menu && anchor()}>
           {(at) => (
-          <div class="heatmenu" style={{ left: `${Math.max(8, Math.min(at().left, innerWidth - 328))}px`, top: at().top === undefined ? 'auto' : `${at().top}px`, bottom: at().bottom === undefined ? 'auto' : `${at().bottom}px` }} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="heatmenu" style={{ left: `${Math.max(8, Math.min(at().left, innerWidth - 352))}px`, top: at().top === undefined ? 'auto' : `${at().top}px`, bottom: at().bottom === undefined ? 'auto' : `${at().bottom}px` }} onPointerDown={(e) => e.stopPropagation()}>
             <div class="heat-row heat-head">
               <b>{tl('Heatmap')}</b>
               <Switch on label={tl('Turn the heatmap off')} onChange={() => props.onClose()} />

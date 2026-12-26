@@ -1,27 +1,30 @@
 /**
  * The symbol picker: every market on every venue, searched locally from one
  * catalogue response. Opened by clicking a symbol or simply by typing; the
- * keystroke that opened it is already in the box.
+ * keystroke that opened it is already in the box. With nothing typed, the ones
+ * opened last come first.
  */
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
 import { call } from '../engine/client';
 import { catalog, errorText, type Product } from '../lib/api';
 import { lastOf, watchDay } from '../lib/day-feed';
 import { formatPct, formatPrice, formatTurnover, marketPrice, priceDecimals } from '../lib/format';
-import { ExchangeLogo, exchangeOfVenue, LIVE_EXCHANGES, MarketLogo, type ExchangeId } from '../lib/exchanges';
+import { ExchangeLogo, exchangeOfVenue, kindLabel, LIVE_EXCHANGES, MarketLogo, type ExchangeId } from '../lib/exchanges';
 import { isChartMarket, isMarket, ratioOf, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { categoriesOf, inCategory, popularity, rank, type Category, type Kind, type Sort } from '../lib/symbol-rank';
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
-import { Tabs } from './controls';
-import { idle } from '../app/ui';
+import { recentOf, usedNow } from '../lib/prefs';
+import { Segmented, Tabs } from './controls';
+import { Dialog, SearchHead } from './Dialog';
+import { cryptoOn, idle } from '../app/ui';
 
 const EXCHANGE_IDS = LIVE_EXCHANGES.map((e) => e.id);
 
 const SORTS: { id: Sort; label: string; tip: string }[] = [
-  { id: 'popular', label: 'POPULAR', tip: 'The coins traded most across every exchange first' },
-  { id: 'gainers', label: 'GAINERS', tip: 'Up most in 24 hours — dollar markets turning over a million or more, one per coin' },
-  { id: 'losers', label: 'LOSERS', tip: 'Down most in 24 hours — dollar markets turning over a million or more, one per coin' },
+  { id: 'popular', label: 'Popular', tip: 'The coins traded most across every exchange first' },
+  { id: 'gainers', label: 'Gainers', tip: 'Up most in 24 hours — dollar markets turning over a million or more, one per coin' },
+  { id: 'losers', label: 'Losers', tip: 'Down most in 24 hours — dollar markets turning over a million or more, one per coin' },
 ];
 
 /** A quote currency on its own: `BTC/USDT` is the pair being asked for, not BTC priced in USDT. */
@@ -66,12 +69,23 @@ const PAGE = 50;
 /** How long a result stays highlighted before its candles are fetched. */
 const WARM_MS = 200;
 
+const KINDS: { id: Kind; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'perp', label: 'Perp' },
+  { id: 'spot', label: 'Spot' },
+];
+
+/** The markets opened from here, the last one first: how many are kept, and shown. */
+const RECENT = 'recentSymbols';
+const RECENT_ROWS = 5;
+
 const LOCK_KEY = 'tradoor:searchExchange';
 
 function lockedExchange(): ExchangeId | null {
   try {
     const id = localStorage.getItem(LOCK_KEY) as ExchangeId | null;
-    return id && EXCHANGE_IDS.includes(id) ? id : null;
+    // With crypto off, one of its exchanges would open every search on an empty list.
+    return id && EXCHANGE_IDS.includes(id) && (cryptoOn() || id === 'index') ? id : null;
   } catch {
     return null;
   }
@@ -112,10 +126,12 @@ export function SymbolSearch(props: {
   const [markets, { mutate }] = createResource(() => catalog());
   void catalog(true).then((c) => markets.latest !== c && mutate(c), () => {});
   const products = () => (markets.state === 'ready' ? markets()!.products : []);
+  /** On a server that follows no crypto its markets are not offered, only found by name. */
+  const listed = createMemo(() => (cryptoOn() || query().trim() ? products() : products().filter((p) => p.class)));
   const pop = createMemo(() => popularity(products()));
-  const rows = createMemo(() => rank(products(), query(), kind(), exchange(), sort(), pop(), EXCHANGE_IDS, category()));
+  const rows = createMemo(() => rank(listed(), query(), kind(), exchange(), sort(), pop(), EXCHANGE_IDS, category()));
   /** The groups the catalogue has markets in: a group with none is no tab. */
-  const categories = createMemo(() => categoriesOf(products()));
+  const categories = createMemo(() => categoriesOf(products()).filter((c) => cryptoOn() || c.id !== 'crypto'));
   /** Each exchange's markets in the group and kind picked: an exchange with none is greyed out. Counted only while the list of exchanges is open. */
   const counts = createMemo(() => {
     const out = new Map<string, number>();
@@ -157,7 +173,14 @@ export function SymbolSearch(props: {
   };
   /** The ratio the query spells, first in the list when there is one. */
   const pair = createMemo(() => (props.ratios ? ratio(products(), query()) : null));
-  const first = () => (pair() ? 1 : 0);
+  /** Those opened last, over a list nothing narrows yet; the one on screen is no use in it. */
+  const kept = recentOf(RECENT);
+  const recent = createMemo(() => (query().trim() || kind() !== 'all' || exchange() || sort() !== 'popular' || category() !== 'all' ? [] : kept.filter((m) => m !== props.current).flatMap((m) => products().find((p) => p.market === m) ?? []).slice(0, RECENT_ROWS)));
+  const first = () => (pair() ? 1 : recent().length);
+  const choose = (market: string) => {
+    usedNow(RECENT, market);
+    props.onSelect(market);
+  };
   const typed = () => {
     const q = query().trim();
     return (props.ratios ? isChartMarket(q) : isMarket(q)) ? q : null;
@@ -165,7 +188,7 @@ export function SymbolSearch(props: {
   const pick = (i: number) => {
     const p = pair();
     if (p && i === 0) return ratioOf(p[0].market, p[1].market);
-    return rows()[i - first()]?.market ?? null;
+    return (recent()[i] ?? rows()[i - first()])?.market ?? null;
   };
 
   let input!: HTMLInputElement;
@@ -219,13 +242,12 @@ export function SymbolSearch(props: {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const market = pick(cursor()) ?? typed();
-      if (market) props.onSelect(market);
-    } else if (e.key === 'Escape') {
+      if (market) choose(market);
+    } else if (e.key === 'Escape' && venuesOpen()) {
       e.preventDefault();
       e.stopPropagation();
-      if (venuesOpen()) setVenuesOpen(false);
-      else props.onClose();
-    } else if (e.key === 'Tab') {
+      setVenuesOpen(false);
+    } else if (e.key === 'Tab' && cryptoOn()) {
       e.preventDefault();
       setKind((k) => (k === 'all' ? 'perp' : k === 'perp' ? 'spot' : 'all'));
     }
@@ -233,46 +255,48 @@ export function SymbolSearch(props: {
 
   const unavailable = () => (markets.state === 'ready' ? markets()!.venues.filter((v) => v.count === 0).map((v) => v.label) : []);
 
+  const Row = (r: { p: Product; index: number }) => {
+    const p = r.p;
+    const cur = () => cursor() === r.index;
+    return (
+      <div class="row" role="option" aria-selected={cur()} classList={{ cur: cur() }} data-cur={cur() ? '' : undefined} onMouseMove={() => setCursor(r.index)} onClick={() => choose(p.market)}>
+        <MarketLogo market={p.market} size={22} />
+        <span class="sym">{symbolOf(p.market)}</span>
+        <span class="dim grow">
+          {p.name ?? `${p.base}/${p.quote}`}
+          <Show when={p.market === props.current}>
+            <span class="primary"> {tl('· on screen')}</span>
+          </Show>
+        </span>
+        <span class="venue">
+          <span class="ss-ex">{stockExchange(p.market) ?? exchangeOfVenue(p.venue).name}</span>
+          <span class="ss-kind">{kindLabel(p.market)}</span>
+        </span>
+        <span class="col num">{marketPrice(p.market, priceOf(p), p.priceDecimals ?? priceDecimals(priceOf(p)))}</span>
+        <span class="col s num" classList={{ bull: (p.changePct ?? 0) > 0, bear: (p.changePct ?? 0) < 0 }}>
+          {formatPct(p.changePct)}
+        </span>
+        <span class="col s num dim">{formatTurnover(p.quoteVolume24h)}</span>
+      </div>
+    );
+  };
+
   return (
-    <div class="backdrop" onPointerDown={() => props.onClose()}>
-      <div class="dialog" onPointerDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
-        <header>
-          <span class="title caps">{props.title ?? tl('Symbol')}</span>
-          <input
-            ref={input}
-            class="q"
-            value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
-            placeholder={props.ratios ? tl('ticker — BTC, sol perp, bybit btc… or a ratio: xpl bybit / btc binance') : tl('ticker — BTC, ETHUSDT, sol perp, bybit btc…')}
-            spellcheck={false}
-            autocomplete="off"
-          />
-          <div class="chips">
-            <For each={['all', 'perp', 'spot'] as const}>
-              {(k) => (
-                <button classList={{ on: kind() === k }} onClick={() => setKind(k)}>
-                  {k.toUpperCase()}
-                </button>
-              )}
-            </For>
-            <span class="sep-v" />
-            <For each={SORTS}>
-              {(o) => (
-                <button classList={{ on: sort() === o.id }} data-tip={o.tip} onClick={() => setSort(o.id)}>
-                  {tl(o.label)}
-                </button>
-              )}
-            </For>
-          </div>
-          <button class="x" onClick={() => props.onClose()}>
-            {tl('esc ✕')}
-          </button>
-        </header>
+    <Dialog class="ss" label={props.title ?? tl('Symbol')} focus={false} onKey={onKeyDown} onClose={() => props.onClose()} head={
+      <>
+        <SearchHead ref={(el) => (input = el)} value={query()} label={props.ratios ? tl('Ticker or company: RELIANCE, Tata… or a ratio: TCS / INFY') : tl('Ticker or company: RELIANCE, Tata…')} onInput={setQuery} />
+        <span class="ss-what">{props.title ?? tl('Symbol')}</span>
+      </>
+    }>
         <nav class="ss-groups">
           <Tabs class="ss-tabs" items={categories().map((c) => ({ id: c.id, label: tl(c.label) }))} value={category()} onChange={setCategory} />
+          <Show when={cryptoOn()}>
+            <Segmented class="ss-seg" label={tl('Kind')} items={KINDS.map((k) => ({ id: k.id, label: tl(k.label) }))} value={kind()} onChange={setKind} />
+          </Show>
+          <Segmented class="ss-seg" label={tl('Order')} items={SORTS.map((o) => ({ id: o.id, label: tl(o.label), tip: o.tip }))} value={sort()} onChange={setSort} />
           <button class="ss-venue" classList={{ on: venuesOpen(), picked: !!picked() }} aria-expanded={venuesOpen()} aria-label={picked()?.name ?? tl('All exchanges')} onClick={() => setVenuesOpen((o) => !o)}>
             <Show when={picked()} fallback={<Icon name="filter" size={13} />}>
-              {(x) => <ExchangeLogo exchange={x()} size={15} />}
+              {(x) => <ExchangeLogo exchange={x()} size={16} />}
             </Show>
             <span>{picked()?.name ?? tl('All exchanges')}</span>
             <Show when={locked() && locked() === exchange()}>
@@ -314,24 +338,24 @@ export function SymbolSearch(props: {
             </For>
           </div>
         </Show>
-        <div ref={list} class="list" onScroll={onScroll}>
+        <div ref={list} class="list" role="listbox" aria-label={tl('Markets')} onScroll={onScroll}>
           <Show when={markets.state !== 'errored'} fallback={<div class="empty warn">{tl('▲ The market list is unavailable:')} {errorText(markets.error)}{tl('. A market typed as venue:SYMBOL — binance-perp:BTCUSDT — still opens with Enter.')}</div>}>
             <Show when={markets.state === 'ready'} fallback={<div class="empty">{tl('Loading markets from every venue…')}</div>}>
               <Show when={pair()}>
                 {(p) => (
-                  <div class="row ratio" classList={{ cur: cursor() === 0 }} data-cur={cursor() === 0 ? '' : undefined} onMouseMove={() => setCursor(0)} onClick={() => props.onSelect(ratioOf(p()[0].market, p()[1].market))}>
+                  <div class="row ratio" role="option" aria-selected={cursor() === 0} classList={{ cur: cursor() === 0 }} data-cur={cursor() === 0 ? '' : undefined} onMouseMove={() => setCursor(0)} onClick={() => choose(ratioOf(p()[0].market, p()[1].market))}>
                     <span class="sym">
-                      {p()[0].symbol} / {p()[1].symbol}
+                      {symbolOf(p()[0].market)} / {symbolOf(p()[1].market)}
                     </span>
                     <span class="dim grow">
                       {venueLabel(p()[0].market)} / {venueLabel(p()[1].market)}
                     </span>
-                    <span class="venue" style={{ 'min-width': '84px' }}>
+                    <span class="venue">
                       <ExchangeLogo exchange={exchangeOfVenue(p()[0].venue)} size={13} />
                       <span class="dim">/</span>
                       <ExchangeLogo exchange={exchangeOfVenue(p()[1].venue)} size={13} />
                     </span>
-                    <span class="badge">RATIO</span>
+                    <span class="ss-kind">RATIO</span>
                     <span class="col num muted">{formatPrice(lastRatio(p()), priceDecimals(lastRatio(p()) ?? 0))}</span>
                     <span class="col s" />
                     <span class="col s" />
@@ -339,44 +363,24 @@ export function SymbolSearch(props: {
                 )}
               </Show>
               <Show when={rows().length > 0 || pair()} fallback={<div class="empty">{tl('Nothing matches “')}{query()}”.</div>}>
-                <For each={visible()}>
-                  {(p, i) => (
-                    <div class="row" classList={{ cur: i() + first() === cursor() }} data-cur={i() + first() === cursor() ? '' : undefined} onMouseMove={() => setCursor(i() + first())} onClick={() => props.onSelect(p.market)}>
-                      <span class="sym">{symbolOf(p.market)}</span>
-                      <span class="dim grow">
-                        {p.name ?? `${p.base}/${p.quote}`}
-                        <Show when={p.market === props.current}>
-                          <span class="primary"> {tl('· on screen')}</span>
-                        </Show>
-                      </span>
-                      <span class="venue" style={{ 'min-width': '84px' }}>
-                        <MarketLogo market={p.market} size={13} />
-                        <span class="venue-name">{stockExchange(p.market) ?? exchangeOfVenue(p.venue).name}</span>
-                      </span>
-                      <span class="badge" classList={{ bull: p.kind === 'perp' }}>
-                        {p.kind.toUpperCase()}
-                      </span>
-                      <span class="col num muted">{marketPrice(p.market, priceOf(p), p.priceDecimals ?? priceDecimals(priceOf(p)))}</span>
-                      <span class="col s num" classList={{ bull: (p.changePct ?? 0) > 0, bear: (p.changePct ?? 0) < 0 }}>
-                        {formatPct(p.changePct)}
-                      </span>
-                      <span class="col s num dim">{formatTurnover(p.quoteVolume24h)}</span>
-                    </div>
-                  )}
-                </For>
+                <Show when={recent().length}>
+                  <div class="ss-head">{tl('Recent')}</div>
+                  <For each={recent()}>{(p, i) => <Row p={p} index={i()} />}</For>
+                  <div class="ss-head">{tl('Popular')}</div>
+                </Show>
+                <For each={visible()}>{(p, i) => <Row p={p} index={i() + first()} />}</For>
               </Show>
             </Show>
           </Show>
         </div>
         <footer>
           <span>
-            {rows().length} {tl('of')} {products().length} {tl('markets')}
+            {rows().length} {tl('of')} {listed().length} {tl('markets')}
             {more() ? tlf(' · {0} shown, scroll for more', visible().length) : ''}
             {unavailable().length > 0 ? tlf(' · {0} unavailable', unavailable().join(', ')) : ''}
           </span>
-          <span>{tl('↑↓ move · ↵ open · tab perp/spot · esc close')}</span>
+          <span>{tl(cryptoOn() ? '↑↓ move · ↵ open · tab perp/spot · esc close' : '↑↓ move · ↵ open · esc close')}</span>
         </footer>
-      </div>
-    </div>
+    </Dialog>
   );
 }

@@ -8,6 +8,8 @@
  * breakdowns, a trade drawn on its chart, and ↑/↓ through the trades. See
  * lib/trade-journal and docs/phase-d/design.md.
  */
+import { Icon } from '../lib/icons';
+import { leaving } from '../lib/leave';
 import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import { linePath } from '../lib/breadth-series';
 import { nextLoad, type Loaded, regimeTip, regimeWords, troubleOfLoad, valueOf } from '../lib/trade';
@@ -623,7 +625,7 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
   }
 
   return (
-    <div class="jr-drawer-back" onClick={(e) => e.target === e.currentTarget && props.onClose()}>
+    <div class="jr-drawer-back" ref={(el) => leaving(el)} onClick={(e) => e.target === e.currentTarget && props.onClose()}>
       <aside class="jr-drawer" role="dialog" aria-label="Trade details">
         <Show when={valueOf(d())} fallback={<div class="jr-empty">{troubleOfLoad(d())?.text ?? 'Loading…'}</div>}>
           {(t) => {
@@ -654,7 +656,7 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                     On chart
                   </button>
                   <button class="jr-x" aria-label="Close" onClick={() => props.onClose()}>
-                    ×
+                    <Icon name="close" size={16} />
                   </button>
                 </header>
                 <MiniChart t={t()} />

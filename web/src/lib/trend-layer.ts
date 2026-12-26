@@ -1,0 +1,307 @@
+/**
+ * The trends layer of a chart: a stock's trends over its 30-week average drawn
+ * on the chart's own bars, and the strips under it, as the engine draws a
+ * script's (`set_formula`, crates/render): text for what each part is, numbers
+ * for where. Worked out for whatever bars the chart has. Pure.
+ */
+import type { StrategyDrawing } from '../engine/protocol';
+import { hexRgb, luminance, readable } from './contrast';
+import { limitOf, penOf, restOf, trendColour, TREND_ITEMS, trendOn, WORDS } from './trend-options';
+import { type History, type MarketDay, type Reading, readTrends, type Stretch } from './winner-study';
+import type { Growth } from './winners';
+
+type Look = Record<string, string | undefined>;
+export interface LayerInput {
+  history: History;
+  market: readonly MarketDay[];
+  /** When each closed bar opens, ms. */
+  time: Float64Array;
+  high: Float64Array;
+  low: Float64Array;
+  look: Look;
+  /** A colour of the chart's by name. */
+  theme(name: string): string;
+  tl(s: string): string;
+}
+
+/** A height counted from the pane's top in pixels, and from its foot (crates/render `FROM_TOP`). */
+const TOP = 1e15;
+const top = (px: number) => TOP + px;
+const foot = (px: number) => -TOP - px;
+const DAY = 86_400_000;
+const RIBBON = 19;
+/** Growth on next to nothing runs to thousands: drawn no further than this, its figure written as it is. */
+const GROWTH_MOST = 150;
+
+/** `#rrggbb[aa]` as the engine takes it. */
+export function rgba(c: string, part = 1): number {
+  const hex = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c) ? c.slice(1) : '808080';
+  const a = hex.length === 8 ? parseInt(hex.slice(6), 16) : 255;
+  return ((parseInt(hex.slice(0, 6), 16) * 256 + Math.round(a * part)) >>> 0) as number;
+}
+const sign = (v: number) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(0)}%`;
+
+class Part {
+  private meta: string[] = [];
+  private values: number[] = [];
+  constructor(
+    readonly id: string,
+    readonly label: string,
+    own: boolean,
+  ) {
+    this.meta.push(`pane\t${own ? 1 : 0}`);
+  }
+  private add(row: (string | number)[], values: ArrayLike<number>): void {
+    this.meta.push(row.map((x) => String(x).replace(/[\t\n]/g, ' ')).join('\t'));
+    for (let i = 0; i < values.length; i += 1) this.values.push(values[i]!);
+  }
+  plot(kind: 'line' | 'histogram' | 'level', colour: number, width: number, style: number, title: string, series: ArrayLike<number>): void {
+    this.add(['plot', kind, colour, Math.round(width * 10), style, 0, 0, title], series);
+  }
+  dots(colour: number, on: ArrayLike<number>): void {
+    this.add(['mark', 0, colour, ''], on);
+  }
+  bg(colours: ArrayLike<number>): void {
+    this.add(['bg'], colours);
+  }
+  line(colour: number, width: number, style: number, x1: number, y1: number, x2: number, y2: number): void {
+    this.add(['line', colour, Math.round(width * 10), style, 0], [x1, y1, x2, y2]);
+  }
+  box(fill: number, border: number, x1: number, y1: number, x2: number, y2: number): void {
+    this.add(['box', fill, border, 10], [x1, y1, x2, y2]);
+  }
+  /** `place`: 0 over, 1 under, 4 on it; `plain`: words alone. */
+  say(colour: number, place: number, plain: boolean, text: string, x: number, y: number, size = 1): void {
+    this.add(['label', colour, 0, place, size, plain ? 1 : 0, text], [x, y]);
+  }
+  /** Words over (or under) a stretch at `y`, the longest that fits it, or none. */
+  note(colour: number, above: boolean, texts: string[], from: number, to: number, y: number): void {
+    this.add(['note', above ? 1 : 0, colour, texts.join('\u001f')], [from, to, y]);
+  }
+  ribbon(fill: number, texts: string[], from: number, to: number): void {
+    this.add(['ribbon', fill, 0, texts.join('\u001f')], [from, to]);
+  }
+  done(): StrategyDrawing {
+    return { id: this.id, label: this.label, meta: `${this.meta.join('\n')}\n`, values: Float64Array.from(this.values) };
+  }
+}
+
+/** The bar a day is in: the last to open on it or before; −1 before the first. */
+export function barOf(time: Float64Array, day: string): number {
+  const until = Date.parse(`${day}T00:00:00Z`) + DAY;
+  let [a, b] = [0, time.length];
+  while (a < b) {
+    const m = (a + b) >> 1;
+    if (time[m]! < until) a = m + 1;
+    else b = m;
+  }
+  return a - 1;
+}
+
+/** A figure of certain days, joined from one to the next on the bars between; nothing after the last. */
+function joined(time: Float64Array, points: readonly (readonly [string, number | null])[]): Float64Array {
+  const out = new Float64Array(time.length).fill(NaN);
+  let [was, v] = [-1, NaN];
+  for (const [day, value] of points) {
+    const i = barOf(time, day);
+    const now = value ?? NaN;
+    // Of several days in one bar, the last.
+    if (i >= 0 && i === was) out[i] = now;
+    else if (i >= 0) {
+      for (let k = Math.max(0, was + 1); k <= i; k += 1) out[k] = was < 0 || !Number.isFinite(v) || !Number.isFinite(now) ? (k === i ? now : NaN) : v + ((now - v) * (k - was)) / (i - was);
+    }
+    [was, v] = [i, now];
+  }
+  return out;
+}
+
+/** What a stretch says along the top, the longest that fits. */
+export function ribbonWords(s: Stretch, tl: (s: string) => string): string[] {
+  const wks = `${s.weeks} ${tl(s.weeks === 1 ? 'wk' : 'wks')}`;
+  if (s.kind === 'under') return [`${tl('under')}, ${wks}`, tl('under'), ''];
+  const rise = sign(s.trend!.rise);
+  if (s.kind === 'false') return [`× ${rise}, ${wks}`, `×`, ''];
+  if (s.kind === 'early') return [`${tl('over')}, ${wks}: ${tl('too early to tell')}`, `${tl('over')}, ${wks}`, tl('over'), ''];
+  return [`${tl('TREND')} ${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}`, `${s.trend!.n}`, ''];
+}
+
+export function drawTrends(o: LayerInput): StrategyDrawing[] {
+  const { time, look, theme, tl } = o;
+  const n = time.length;
+  if (!n) return [];
+  const on = (k: string) => trendOn(look, k);
+  const ink = (k: string) => rgba(trendColour(look, TREND_ITEMS.find((i) => i.key === k)!, theme));
+  const pen = (k: string) => penOf(look, k, theme);
+  const words = on(WORDS);
+  /** The market's days, but for those after the last bar: a stock that stopped trading has bars no longer. */
+  const barMs = Math.max(DAY, n > 3 ? Math.min(time[n - 1]! - time[n - 2]!, time[n - 2]! - time[n - 3]!, time[n - 3]! - time[n - 4]!) : DAY);
+  const market = o.market.filter((d) => Date.parse(`${d.day}T00:00:00Z`) < time[n - 1]! + barMs);
+  // Words alone, on the chart's own ground: a colour picked for a line may not read there.
+  const ground = hexRgb(theme('background').slice(0, 7));
+  const legible = (c: string) => rgba(readable(c.slice(0, 7), [ground], luminance(ground) > 0.18 ? [0, 0, 0] : [255, 255, 255]));
+  const read: Reading = readTrends(o.history, limitOf(look), restOf(look));
+  const at = (day: string) => (Date.parse(`${day}T00:00:00Z`) >= time[n - 1]! + barMs ? n : barOf(time, day));
+  // Of what is before the chart's first bar, or after its last, nothing is drawn; what began before begins at its edge.
+  const seen = (i: number) => i >= 0 && i < n;
+  const out: StrategyDrawing[] = [];
+
+  /** Each trend's start and end from `head` pixels under a pane's top to its foot. */
+  const edges = (p: Part, head: number) => {
+    for (const t of read.trends) {
+      const [a, b] = [at(t.start), t.end === null ? -1 : at(t.end)];
+      if (t.kind === 'false') {
+        if (!on('trFalse')) continue;
+        const q = pen('trFalse');
+        if (seen(a)) p.line(rgba(q.colour), q.width, q.line, a, top(head), a, foot(0));
+        continue;
+      }
+      if (on('trStart') && seen(a)) {
+        const q = pen('trStart');
+        p.line(rgba(q.colour), q.width, q.line, a, top(head), a, foot(0));
+      }
+      if (on('trEnd') && seen(b)) {
+        const q = pen('trEnd');
+        p.line(rgba(q.colour), q.width, q.line, b, top(head), b, foot(0));
+      }
+    }
+  };
+
+  // ------------------------------------------------------------ on the candles
+  const main = new Part('ws', tl('Trends'), false);
+  if (on('trOver') || on('trUnder')) {
+    const bg = new Float64Array(n);
+    const [over, under, falses] = [on('trOver') ? ink('trOver') : 0, on('trUnder') ? ink('trUnder') : 0, on('trOver') && on('trFalse') ? rgba(pen('trFalse').colour.slice(0, 7), 0.12) : 0];
+    for (const s of read.stretches) {
+      const [a, b] = [Math.max(0, at(s.from)), s.to === null ? n : at(s.to)];
+      const c = s.kind === 'under' ? under : s.kind === 'false' ? falses : over;
+      for (let i = a; i < b; i += 1) bg[i] = c;
+    }
+    main.bg(bg);
+  }
+  if (on('trRests')) {
+    const q = pen('trRests');
+    const c = rgba(q.colour);
+    for (const t of read.trends) {
+      for (const r of t.rests) {
+        const [a, b] = [at(r.from), Math.min(n - 1, at(r.to))];
+        if (!seen(b) || a >= n) continue;
+        const x = Math.max(0, a);
+        main.box(rgba(q.colour.slice(0, 7), 0.08), 0, x, r.high, b, r.low);
+        for (const [x1, y1, x2, y2] of [[x, r.high, b, r.high], [x, r.low, b, r.low], [x, r.high, x, r.low], [b, r.high, b, r.low]] as const) main.line(c, q.width, q.line, x1, y1, x2, y2);
+if (words) {
+          const [wks, depth] = [`${r.weeks} ${tl('wks')}`, sign(r.depth)];
+          main.note(legible(q.colour), false, [`${tl(r.on ? 'resting' : 'rest')} ${wks}, ${depth}`, `${wks}, ${depth}`], x, b, r.low);
+        }
+      }
+    }
+  }
+  edges(main, on('trRibbon') ? RIBBON : 0);
+  if (words) {
+    for (const t of read.trends) {
+      const [a, b] = [at(t.start), t.end === null ? -1 : at(t.end)];
+      if (t.kind === 'false') {
+        if (on('trFalse') && seen(a)) main.say(legible(pen('trFalse').colour), 4, true, '×', a, foot(12), 2);
+        continue;
+      }
+      const name = t.n === null ? '' : ` ${t.n}`;
+      if (on('trStart') && seen(a)) main.say(rgba(pen('trStart').colour), 4, false, `${tl('START')}${name}`, a, foot(12));
+      // A row up: the next start is often close behind.
+      if (on('trEnd') && seen(b)) main.say(rgba(pen('trEnd').colour), 4, false, `${tl('END')}${name}`, b, foot(32));
+    }
+  }
+  if (on('trAvg')) {
+    const q = pen('trAvg');
+    main.plot('line', rgba(q.colour), q.width, q.line, tl('30-week average'), joined(time, o.history.weeks.map((w) => [w.day, w.average] as const)));
+  }
+  if (on('trPivot')) {
+    const dots = new Float64Array(n);
+    for (const d of o.history.pivots) {
+      const i = at(d);
+      if (seen(i)) dots[i] = 1;
+    }
+    main.dots(ink('trPivot'), dots);
+  }
+  for (const t of read.trends) {
+    if (t.kind === 'false') continue;
+    const [s, k] = [t.setup ? at(t.setup.day) : -1, at(t.top)];
+    if (on('trSetup') && seen(s)) main.say(ink('trSetup'), 1, false, words ? tl('SETUP') : '▴', s, o.low[s]!);
+    // Of one still going the highest so far is no top yet.
+    if (on('trTop') && t.ended !== 'open' && seen(k)) main.say(ink('trTop'), 0, false, words ? tl('TOP') : '▾', k, o.high[k]!);
+  }
+  if (on('trRibbon')) {
+    const c = { trend: rgba(pen('trStart').colour), early: rgba(pen('trStart').colour, 0.55), under: rgba(pen('trEnd').colour, 0.45), false: rgba(pen('trFalse').colour, 0.45) };
+    for (const s of read.stretches) {
+      const [a, b] = [Math.max(0, at(s.from)), s.to === null ? n : at(s.to)];
+      if (b > a) main.ribbon(c[s.kind], words ? ribbonWords(s, tl) : [''], a, b);
+    }
+  }
+  out.push(main.done());
+
+  // ------------------------------------------------------------ the strips
+  if (on('trBreadth')) {
+    const p = new Part('ws-trBreadth', tl('Stocks above their average, %'), true);
+    edges(p, 0);
+    p.line(rgba(theme('text'), 0.4), 1, 2, 0, 50, n, 50);
+    for (const [k, name, get] of [['tr200', '200-day', (w: MarketDay) => w.above200], ['tr50', '50-day', (w: MarketDay) => w.above50], ['tr20', '20-day', (w: MarketDay) => w.above20]] as const) {
+      if (!on(k)) continue;
+      const q = pen(k);
+      p.plot('line', rgba(q.colour), q.width, q.line, tl(name), joined(time, market.map((w) => [w.day, get(w)] as const)));
+    }
+    out.push(p.done());
+  }
+  if (on('trMovers')) {
+    const p = new Part('ws-trMovers', tl('Stocks up and down 4% a day'), true);
+    edges(p, 0);
+    const [up, down] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
+    // A day's own count; of a longer bar, its days' average.
+    const count = new Uint16Array(n);
+    for (const d of market) {
+      const i = at(d.day);
+      if (!seen(i)) continue;
+      const k = (count[i]! += 1);
+      up[i] = k === 1 ? d.up4 : up[i]! + (d.up4 - up[i]!) / k;
+      down[i] = k === 1 ? -d.down4 : down[i]! + (-d.down4 - down[i]!) / k;
+    }
+    if (on('trUp4')) p.plot('histogram', ink('trUp4'), 1, 0, tl('Up 4%'), up);
+    if (on('trDown4')) p.plot('histogram', ink('trDown4'), 1, 0, tl('Down 4%'), down);
+    out.push(p.done());
+  }
+  if (on('trGrowth')) {
+    const p = new Part('ws-trGrowth', tl('Growth on the year before, %'), true);
+    edges(p, 0);
+    // Bars stand on nought, whatever is in view: a line there, which the scale holds.
+    p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
+    const [sales, profit] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
+    const reports = growthsOf(o.history);
+    const drawn = (v: number | null) => (v === null ? NaN : Math.max(-GROWTH_MOST, Math.min(GROWTH_MOST, v)));
+    reports.forEach((g, k) => {
+      const a = Math.max(0, at(g.day));
+      const b = k + 1 < reports.length ? at(reports[k + 1]!.day) : n;
+      if (b <= a) return;
+      for (let i = a; i < b; i += 1) [sales[i], profit[i]] = [drawn(g.sales), drawn(g.profit)];
+      const mid = a + (b - a) / 2;
+      const gap = Math.min(1, (b - a) * 0.06);
+      for (const [key, v, x1, x2] of [['trSales', g.sales, a, mid], ['trProfit', g.profit, mid, b]] as const) {
+        if (v === null || !on(key)) continue;
+        p.box(ink(key), 0, x1 + gap, 0, x2 - gap, drawn(v));
+if (words) {
+          const text = v > 999.5 ? '>+999%' : sign(v);
+          p.note(legible(pen(key).colour), v >= 0, g.yearly ? [`${text} ${tl('yr')}`] : [text], x1, x2, drawn(v));
+        }
+      }
+    });
+    // Not stroked: they give the pane its scale, which a box does not.
+    if (on('trSales')) p.plot('line', ink('trSales'), 0, 0, tl('Sales'), sales);
+    if (on('trProfit')) p.plot('line', ink('trProfit'), 0, 0, tl('Profit'), profit);
+    out.push(p.done());
+  }
+  return out;
+}
+
+/** The quarters, and before the first of them the full years: never both of one time. */
+export function growthsOf(h: Pick<History, 'quarters' | 'years'>): (Growth & { yearly: boolean })[] {
+  const known = (l: readonly Growth[]) => l.filter((g) => g.sales !== null || g.profit !== null);
+  const quarters = known(h.quarters);
+  const first = quarters[0]?.day ?? '9999';
+  return [...known(h.years).filter((g) => g.day < first).map((g) => ({ ...g, yearly: true })), ...quarters.map((g) => ({ ...g, yearly: false }))];
+}

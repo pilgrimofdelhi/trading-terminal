@@ -2,6 +2,7 @@
  * The shell: a command bar, the workspace, a status line, and the dialogs.
  * Keyboard shortcuts go to the focused panel.
  */
+import { ask, asked } from '../lib/ask';
 import { Brand } from '../components/Brand';
 import { drawFavs, FavBar, favsOnChart } from '../panels/DrawingRail';
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
@@ -55,13 +56,14 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { type Bar, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAC, MAGNET_KEY, chartView, setChartView, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, toggleMarkup, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { type Bar, setCryptoOn, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAC, MAGNET_KEY, chartView, setChartView, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, toggleMarkup, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { quietError } from './errors';
 import { tl, tlf, tlx } from '../lib/i18n';
 
 // Dialogs opened now and then load when first opened: nobody needs them to see a chart.
+const Ask = lazy(() => import('../components/Ask'));
 const SymbolSearch = lazy(() => import('../components/SymbolSearch').then((m) => ({ default: m.SymbolSearch })));
 const Help = lazy(() => import('../components/Help').then((m) => ({ default: m.Help })));
 const CommandPalette = lazy(() => import('../components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
@@ -84,7 +86,7 @@ const Training = lazy(() => import('../training/Training').then((m) => ({ defaul
 const TicketHost = lazy(() => import('../components/OrderTicket'));
 const IntervalInput = lazy(() => import('../components/ChartJump').then((m) => ({ default: m.IntervalInput })));
 const GoToDate = lazy(() => import('../components/ChartJump').then((m) => ({ default: m.GoToDate })));
-ready(SymbolSearch, Settings, CommandPalette, IndicatorPicker, Help, LayoutPicker, LayoutsMenu, TpoSettings, IntervalInput, GoToDate);
+ready(Ask, SymbolSearch, Settings, CommandPalette, IndicatorPicker, Help, LayoutPicker, LayoutsMenu, TpoSettings, IntervalInput, GoToDate);
 
 
 function addNear(type: PanelType, zone: DropZone): void {
@@ -96,7 +98,7 @@ function addNear(type: PanelType, zone: DropZone): void {
 
 /** A picked market lands in the panel that asked: a watchlist gains a row, anything else switches. */
 function pickMarket(panelId: string | null, market: string, at?: number): void {
-  const panel = (panelId && doc.panels[panelId]) || targetChart();
+  const panel = (panelId && (doc.panels[panelId] ?? detached[panelId])) || targetChart();
   if (!panel) return;
   if (panel.type === 'watchlist') {
     addMarket(panel, market, at);
@@ -148,8 +150,8 @@ function commands(): Command[] {
     {
       group: 'App',
       label: 'Reset workspace to default',
-      run: () => {
-        if (confirm('Replace this workspace with the default layout?')) resetWorkspace();
+      run: async () => {
+        if (await ask(tl('Replace this workspace with the default layout?'), tl('Replace it'), true)) resetWorkspace();
       },
     },
   );
@@ -329,7 +331,7 @@ function onKeyDown(e: KeyboardEvent): void {
     // box takes them once it is there, and before that the first letter's search
     // opens with them (it reads `initial` as it is made), so "eth" is never just "E".
     if (open.kind === 'symbol' && e.key.length === 1) {
-      const box = document.querySelector<HTMLInputElement>('.dialog input.q');
+      const box = document.querySelector<HTMLInputElement>('.dialog input.q:not([data-leaving] *)');
       if (box) box.focus();
       else {
         e.preventDefault();
@@ -525,7 +527,9 @@ function Health() {
   const [state, setState] = createSignal<'checking' | 'ok' | 'db' | 'down'>('checking');
   const check = async () => {
     try {
-      setState((await api.health()).ok ? 'ok' : 'db');
+      const health = await api.health();
+      setCryptoOn(health.crypto !== false);
+      setState(health.ok ? 'ok' : 'db');
     } catch {
       setState('down');
     }
@@ -960,6 +964,9 @@ export function App() {
         <FavBar />
       </Show>
       <Overlays />
+      <Show when={asked()} keyed>
+        {(q) => <Ask q={q} />}
+      </Show>
       {/* Keyed: opened again on another formula, it starts over on that one. */}
       <Show when={editing()} keyed>
         {(e) => <FormulaEditor id={e.id} seed={e.seed} panelId={e.panelId} />}

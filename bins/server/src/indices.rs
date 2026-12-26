@@ -975,6 +975,15 @@ pub struct Ask {
 /// `GET /api/index/candles?symbol=TOTAL2&interval=1h&end=&limit=`: an index's
 /// bars, as the exchanges answer theirs (see `Indices::bars`).
 pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<Ask>) -> ApiResult<Response> {
+    // A chart of Train my eye, by its false name: to the owner alone (winner_study.rs).
+    if ask.symbol.starts_with(crate::winner_study::EYE) {
+        let (caller, who) = crate::brokers::caller_of(&state, &headers).await;
+        crate::brokers::owner_only(caller, who.as_deref(), "use the Winner Study")?;
+        let study = state.winner_study.clone();
+        let (symbol, interval, start, end, limit) = (ask.symbol.clone(), ask.interval.clone(), ask.start, ask.end, ask.limit.unwrap_or(500));
+        let bars = tokio::task::spawn_blocking(move || study.eye_bars(&symbol, &interval, start, end, limit as usize)).await.map_err(|e| ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(private_json(bars.ok_or_else(|| ApiError::not_found("no such chart"))?.to_string().into()));
+    }
     // NSE's bars shorter than a day, from the intraday store, to an account only.
     let account = signed_in(&state, &headers);
     // A stock or index the backfill has not reached (or a range it has not):

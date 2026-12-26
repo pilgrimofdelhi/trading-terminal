@@ -8,6 +8,7 @@
 import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_WINNER_STORIES, MOCK_WINNERS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
+import { wsAnswer, wsBars } from './mock-winner-study.mjs';
 
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 11, 15, 6, 0);
@@ -133,6 +134,15 @@ const STOCKS = [
   ['GRSE', 'Ship Building & Allied Services', 'Capital Goods', ['Defence', 'PSU']],
 ];
 
+/** Smoothness as the server sends it (crates/screens smooth.rs): every word of it among the stocks, the third falling, one too new. */
+const SMOOTH_WORDS = [['Very smooth', 88], ['Choppy', 31], ['Smooth', 67], ['Average', 48], ['Very choppy', 9], ['Hard to trade', 12], ['Too new', null]];
+const smoothOf = (k) => {
+  const [word, score] = SMOOTH_WORDS[k % SMOOTH_WORDS.length];
+  return score === null
+    ? { score, word, way: 'sideways', straight: 0, swings: 0, depth: 0, since: NOW - 60 * DAY, moved: 0, count: 0, deep: 0, rest: 0, from: NOW - 60 * DAY, bars: 41, stuck: 0 }
+    : { score, word, way: k % 7 === 2 ? 'falling' : 'rising', straight: Math.min(100, score + 6), swings: Math.max(0, score - 9), depth: score, since: NOW - 280 * DAY, moved: k % 7 === 2 ? -31.5 : 84.2, count: 7 - Math.round(score / 15), deep: +(25 - score / 5).toFixed(1), rest: 15, from: NOW - 364 * DAY, bars: 250, stuck: word === 'Hard to trade' ? 27.5 : 0 };
+};
+
 function health([sym, industry, sector, themes], i) {
   const r = seeded(sym);
   const close = sym === 'MACPOWER' ? 2480.4 : +(200 + r() * 9800).toFixed(2);
@@ -157,6 +167,7 @@ function health([sym, industry, sector, themes], i) {
     delivery: +(20 + r() * 60).toFixed(1),
     delivery_avg: +(20 + r() * 60).toFixed(1),
     adr: +(1 + r() * 5).toFixed(2),
+    smooth: smoothOf(i),
     band: i % 3 ? '20' : 'No Band',
     mcap: sym === 'RELIANCE' ? 18_45_678.9 : sym === 'MACPOWER' ? 2481 : Math.round(500 + r() * 1_50_000),
     industry,
@@ -243,7 +254,7 @@ export function sectorSeasonStocks(market) {
   return { market, name: hit.name, groups, nseFrom: Date.UTC(2018, 0, 1), stocks: members.map(([t]) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, closes: monthCloses(t, t === 'SAILIFE' ? 2023 : 2014, t === 'SAILIFE' ? 3 : 0) })) };
 }
 
-const pick = (t, score, tags, k) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, close: 1_234.5 + k * 321, change: k % 2 ? -2.35 : 4.2, volume: 12_34_567 * (k + 1), vol_ratio: 2.1, rs: 92 - k, note: `Score ${score} · VCP tightening near the 52-week high`, sector: 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', pick: { score, parts: [['RS', 22, 25], ['Earnings', 19, 25], ['Setup', 14, 20], ['Demand', 11, 15], ['Sector', 8, 10], ['Screens', 4, 5]], tags, stop: 1_180.25, risk: 4.4, why: 'Profit +62% · Sales +28% (Sep 2026) · ROCE 24% · Order book ₹1,23,456 Cr' } });
+const pick = (t, score, tags, k) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, close: 1_234.5 + k * 321, change: k % 2 ? -2.35 : 4.2, volume: 12_34_567 * (k + 1), vol_ratio: 2.1, rs: 92 - k, smooth: smoothOf(k), note: `Score ${score} · VCP tightening near the 52-week high`, sector: 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', pick: { score, parts: [['RS', 22, 25], ['Earnings', 19, 25], ['Setup', 14, 20], ['Demand', 11, 15], ['Sector', 8, 10], ['Screens', 4, 5]], tags, stop: 1_180.25, risk: 4.4, why: 'Profit +62% · Sales +28% (Sep 2026) · ROCE 24% · Order book ₹1,23,456 Cr' } });
 
 const BREADTH_DAY = (i) => ({ day: Math.floor((NOW - (29 - i) * DAY) / DAY), stocks: 2_000, advancing: 900 + i * 13, declining: 1_000 - i * 11, up4: 120 + i, down4: 80, up25q: 300, down25q: 120, up13x34: 400, down13x34: 220, above50: 1_000 + i * 5, of50: 1_900, above200: 950, of200: 1_800, highs: 64, lows: 21, above20: 1_100, of20: 1_950, near_high: 230 });
 
@@ -303,7 +314,7 @@ export function exportAnswer(screens, id) {
     const ath = top ? high52 : high52 * (1 + r() * 0.25);
     return {
       market: h.market, ticker: sym, name: COMPANY[sym] ?? h.name ?? sym, close: h.close, change: h.change,
-      mcap: sym === 'RELIANCE' ? 18_45_678.9 : Math.round(500 + r() * 1_50_000), rs: h.rs, rvol: h.vol_ratio, delivery: +(20 + r() * 60).toFixed(1),
+      mcap: sym === 'RELIANCE' ? 18_45_678.9 : Math.round(500 + r() * 1_50_000), rs: h.rs, rvol: h.vol_ratio, smooth: h.smooth, delivery: +(20 + r() * 60).toFixed(1),
       dayHigh: top ? +ath.toFixed(2) : dayHigh, dayLow: +(last[3] * scale).toFixed(2), ath: +ath.toFixed(2), high52: +high52.toFixed(2), low52: +(Math.min(...bars.map((b) => b[3])) * scale * 0.8).toFixed(2),
       ret1m: +((closes.at(-1) / closes[0] - 1) * 100).toFixed(2), ret3m: +((h.close / (bars.at(-64)[4] * scale) - 1) * 100).toFixed(2), closes,
       quarter: k === 4 ? null : 'Sep 2026', salesYoy: k === 4 ? null : +((r() - 0.2) * 80).toFixed(1), profitYoy: k === 4 ? null : +((r() - 0.3) * 140).toFixed(1), pe: +(12 + r() * 80).toFixed(1), roe: +(5 + r() * 30).toFixed(1),
@@ -407,10 +418,13 @@ export function answer(path, q) {
   }
   const health1 = STOCKS.map(health);
   switch (path) {
-    case '/api/index/candles':
+    case '/api/index/candles': {
+      const own = wsBars(q.get('symbol'), q.get('interval'), q.get('end') ? Number(q.get('end')) : null, Number(q.get('limit')) || 500);
+      if (own) return own;
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
+    }
     // The owner's own trades (Chart settings → My trades, Holdings → Realised and Analytics): invented (mock-tradebook.mjs),
     // on stocks no scene's chart shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
     case '/api/tradebook':
@@ -572,6 +586,7 @@ export function answer(path, q) {
     case '/api/workspaces/default':
       return undefined;
     default:
+      if (path.startsWith('/api/winner-study/')) return wsAnswer(path, q);
       if (path === `/api/edgelab/runs/${EL_MOM_RUN.id}`) return EDGE_LAB.momRun;
       if (path === `/api/edgelab/runs/${MOCK_MY_ENTRY.id}`) return MOCK_MY_ENTRY;
       if (path.startsWith('/api/edgelab/tracks/')) return MOCK_TRACK;

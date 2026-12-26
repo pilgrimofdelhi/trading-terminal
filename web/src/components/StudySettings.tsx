@@ -7,6 +7,10 @@
  * parameters, so a new length swaps it for the study of that length, its style
  * and its place in the legend kept.
  */
+import { MenuItem } from './Menu';
+import { popMenu } from '../lib/pop-menu';
+import { leaving } from '../lib/leave';
+import { FloatActs, FloatHead } from './FloatPanel';
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from 'solid-js';
 import { byChart, floatWindow } from '../lib/float-window';
 import { bareName, namesOnly, ROW, withNamesOnly } from '../lib/legend-names';
@@ -619,7 +623,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   return (
     <Portal>
       <div
-        ref={box}
+        ref={(el) => leaving((box = el))}
         class="dsettings study-settings ind-settings"
         role="dialog"
         aria-label={about()?.name}
@@ -631,13 +635,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
         }}
         onWheel={(e) => e.stopPropagation()}
       >
-        <header onPointerDown={win.drag}>
-          <span class="title">{about()?.name ?? ''}</span>
-          <span class="spacer" />
-          <button class="x" data-tip="Cancel (esc)" aria-label={tl('Cancel')} onClick={cancel}>
-            ✕
-          </button>
-        </header>
+        <FloatHead title={about()?.name ?? ''} drag={win.drag} onCancel={cancel} />
         <Tabs
           items={[
             ...(hasInputs() ? [{ id: 'inputs' as const, label: tl('Inputs') }] : []),
@@ -706,30 +704,18 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
               {tl('Defaults')} ▾
             </button>
             <Show when={menu()}>
-              <div class="menu dmenu" role="menu">
-                <button role="menuitem" data-tip={saved() ? 'Back to the inputs and styles saved as its default' : 'Its usual inputs and colours'} onClick={() => reset(false)}>
-                  {tl('Reset settings')}
-                </button>
+              <div class="menu dmenu" ref={popMenu} role="menu" aria-label={tl('Defaults')}>
+                <MenuItem icon="reset" label={tl('Reset settings')} tip={saved() ? 'Back to the inputs and styles saved as its default' : 'Its usual inputs and colours'} pick={() => reset(false)} />
                 <Show when={!layer}>
-                  <button role="menuitem" data-tip="Added to a chart from now on, it starts with these inputs and styles" onClick={saveAsDefault}>
-                    {tl('Save as default')}
-                  </button>
+                  <MenuItem icon="pin" label={tl('Save as default')} tip="Added to a chart from now on, it starts with these inputs and styles" pick={saveAsDefault} />
                 </Show>
                 <Show when={saved()}>
-                  <button role="menuitem" data-tip="Forgets the saved default: its usual inputs and colours again" onClick={forget}>
-                    {tl('Back to Stonky’s defaults')}
-                  </button>
+                  <MenuItem icon="undo" label={tl('Back to Stonky’s defaults')} tip="Forgets the saved default: its usual inputs and colours again" pick={forget} />
                 </Show>
               </div>
             </Show>
           </div>
-          <span class="spacer" />
-          <button class="dbtn" onClick={cancel}>
-            {tl('Cancel')}
-          </button>
-          <button class="dbtn primary" onClick={() => props.onClose()}>
-            {tl('Ok')}
-          </button>
+          <FloatActs onCancel={cancel} onOk={() => props.onClose()} />
         </footer>
       </div>
     </Portal>

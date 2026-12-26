@@ -64,14 +64,13 @@ span.jr-eq-n { color: var(--warn); }
 .jr-list { display: flex; flex-direction: column; gap: 4px; }
 .jr-list-head { display: flex; align-items: center; gap: 6px; }
 
-.jr-drawer-back { position: absolute; inset: 0; background: color-mix(in oklab, var(--bg) 45%, transparent); display: flex; justify-content: flex-end; z-index: 5; }
-.jr-drawer { width: min(520px, 100%); height: 100%; overflow-y: auto; background: var(--surface); border-left: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: -8px 0 24px rgb(0 0 0 / 25%); }
+.jr-drawer-back { position: absolute; inset: 0; background: color-mix(in oklab, var(--bg) 45%, transparent); display: flex; justify-content: flex-end; z-index: 5; animation: shade-in .14s ease-out; }
+.jr-drawer { width: min(520px, 100%); height: 100%; overflow-y: auto; background: var(--surface); border-left: 1px solid var(--border); padding: 12px 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: -8px 0 24px var(--shade, #000a); animation: side-in .16s cubic-bezier(.2, .7, .2, 1); }
 /* Its parts at their own heights, the drawer scrolling: shrunk to fit, the mini chart's canvas spilled over the figures below it. */
 .jr-drawer > * { flex: none; }
-.jr-d-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.jr-d-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .jr-d-sub { color: var(--muted); }
 .jr-d-r { font-size: 1rem; }
-.jr-x { background: none; border: 0; color: var(--muted); font-size: 1.125rem; cursor: pointer; }
 .jr-chart { position: relative; min-height: 60px; min-width: 0; }
 .jr-chart canvas { width: 100%; display: block; }
 .jr-legend { display: flex; gap: 10px; font-size: .6875rem; color: var(--muted); }

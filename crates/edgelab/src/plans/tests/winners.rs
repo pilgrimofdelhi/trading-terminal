@@ -542,3 +542,83 @@ fn how_often_chance_is_called_something() {
     let rate = |of: &dyn Fn(&WinnersResult) -> [usize; 2]| { let (n, w) = all.iter().fold((0, 0), |t, r| { let x = of(&r.1); (t.0 + x[0], t.1 + x[1]) }); w as f64 / n.max(1) as f64 * 100.0 };
     println!("winners before {:.0}%, after {:.0}%", rate(&|r| [r.all_checks.before.n, r.all_checks.before.won]), rate(&|r| [r.all_checks.after.n, r.all_checks.after.won]));
 }
+
+#[test]
+fn a_rating_by_its_steps_is_the_screens_own() {
+    let mut u = unit(3);
+    for n in [0, 1, 2, 3, 50, 98, 99, 100, 197, 1_237] {
+        // Some alike, as closes' ratios can be.
+        let scores: Vec<f32> = (0..n).map(|_| ((u() * 400.0).round() / 100.0) as f32).collect();
+        let mut sorted: Vec<f64> = scores.iter().map(|s| *s as f64).collect();
+        sorted.sort_by(f64::total_cmp);
+        let of: find::Ratings = serde_json::from_value(serde_json::json!([find::Ratings::steps(scores)])).unwrap();
+        for k in -5..=410 {
+            let score = (k as f64 / 100.0) as f32 as f64;
+            assert_eq!(of.of(0, score), tradoor_screens::rate(&sorted, score), "{n} {score}");
+        }
+    }
+}
+
+/// The module's trends of a stock are the study's cases, field by field: one source of what a trend, a setup and a top are.
+#[test]
+fn a_stock_s_history_has_the_study_s_own_cases_and_reads_nothing_ahead() {
+    use super::super::winners::stock;
+    let mut k = market(13, 0.0035, 60, 900);
+    results(&mut k, 3);
+    k.delivery = k.m.stocks.iter().map(|(s, b)| (s.clone(), b.iter().enumerate().map(|(i, b)| (b.day, 30.0 + (i % 37) as f64, 1.0)).collect())).collect();
+    let r = study(&k);
+    let days = stock::days(&k, &AtomicBool::new(false)).unwrap();
+    // As it is kept and read back.
+    let days: stock::Days = serde_json::from_str(&serde_json::to_string(&days).unwrap()).unwrap();
+    let infos = k.stocks();
+    let of = |s: &StockInfo, until| stock::history(&k, &days, &s.symbol, Some(s), 60, until).unwrap();
+    let mut cases: Vec<CaseRow> = Vec::new();
+    let (mut shorter, mut early) = (0, 0);
+    let upto = k.m.nifty[702].day;
+    let short = cut(&k, upto);
+    let short_days = stock::days(&short, &AtomicBool::new(false)).unwrap();
+    for s in &infos {
+        let h = of(s, None);
+        assert_eq!(h.weeks.last().map(|w| d(&w.day) <= d(&h.to)), Some(true));
+        // Every trend begins over the average after a week under it, and the next one after it ended.
+        for (a, b) in h.trends.iter().zip(h.trends.iter().skip(1)) {
+            assert!(a.end.as_ref().is_some_and(|e| d(e) < d(&b.start)));
+        }
+        for t in &h.trends {
+            let w = h.weeks.iter().position(|w| w.day == t.start).unwrap();
+            assert!(h.weeks[w].price[3] > h.weeks[w].average.unwrap() && h.weeks[w - 1].price[3] < h.weeks[w - 1].average.unwrap());
+            assert!(t.end.is_none() == (t.ended == "open") && t.rise >= 0.0 && (t.setup.is_some() || t.case.is_none()));
+            if let (Some(c), Some(s)) = (&t.case, &t.setup) {
+                assert!(c.start == t.start && c.end == t.end && c.setup == s.day && c.setups == s.kinds && c.traits == s.traits && c.rise_start <= t.rise);
+            }
+            early += (t.setup.is_none() && d(&t.start) < k.m.nifty[200].day) as usize;
+        }
+        cases.extend(h.trends.into_iter().filter_map(|t| t.case));
+        // Results stand on the day they count from, not on an estimated one before it.
+        let counted: Vec<String> = reports(&k.quarters[&s.symbol], &k.came, Some(60)).iter().map(|r| day_str(r.known)).collect();
+        assert!(!h.quarters.is_empty() && h.quarters.iter().any(|g| g.source == "estimated") && h.quarters.iter().all(|g| counted.contains(&g.day)));
+        // As of a day: what a market that ended on it says, its results and figures as well.
+        let (then, there) = (of(s, Some(upto)), stock::history(&short, &short_days, &s.symbol, Some(s), 60, None).unwrap());
+        assert_eq!(then, there);
+        assert!(then.weeks.iter().all(|w| d(&w.day) <= upto) && then.quarters.iter().all(|g| d(&g.day) <= upto));
+        shorter += then.trends.len();
+    }
+    assert!(shorter > 40 && early > 0, "{shorter} {early}");
+    assert_eq!(days.sessions(Some(upto)), short_days.sessions(None));
+    let key = |c: &CaseRow| (c.setup.clone(), c.symbol.clone());
+    cases.sort_by_key(key);
+    let mut theirs = r.cases.clone();
+    theirs.sort_by_key(key);
+    assert_eq!(cases, theirs);
+    // The breadth by the day is the study's by the week, on a week's last, and a case's figures on its setup's.
+    let by_day: HashMap<String, stock::MarketDay> = days.sessions(None).into_iter().map(|d| (d.0.clone(), d)).collect();
+    assert!(r.market.iter().all(|w| (w.above20, w.above50, w.above200) == (by_day[&w.day].1, by_day[&w.day].2, by_day[&w.day].3)));
+    let trait_of = |id: &str| TRAITS.iter().position(|t| t.id == id).unwrap();
+    for c in &cases {
+        let d = &by_day[&c.setup];
+        for (id, day) in [("above20", d.1), ("above50", d.2), ("above200", d.3)] {
+            assert!(c.traits[trait_of(id)].is_none_or(|v| (v - day.unwrap()).abs() < 0.06), "{id} {} {:?}", c.setup, c.traits[trait_of(id)]);
+        }
+    }
+    assert!(stock::history(&k, &days, "NOBODY_NS", None, 60, None).is_none());
+}

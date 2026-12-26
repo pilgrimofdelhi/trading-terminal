@@ -7,7 +7,8 @@
  * reactions, delivery over three months, sector strength, peers, deals,
  * announcements) stays as it is.
  */
-import { defaultInfoPrefs, isShown, shownFacts, type InfoPrefs } from './info-fields';
+import { defaultInfoPrefs, isShown, type InfoPrefs } from './info-fields';
+import { shownFacts } from './stock-info';
 
 /** Which of Stock 360's header pieces show, each by the info box field it repeats. */
 export interface Stock360Parts {

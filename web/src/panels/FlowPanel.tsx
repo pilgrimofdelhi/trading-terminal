@@ -15,6 +15,8 @@
  *
  * The server reads a reader's own coins on every exchange it reads BTC on.
  */
+import { popMenu } from '../lib/pop-menu';
+import { ask } from '../lib/ask';
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { api, errorText, type FlowCoin, type FlowEvent, type FlowMarket, type FlowSpan, type FlowState } from '../lib/api';
@@ -192,7 +194,7 @@ export function FlowPanel(props: { panel: FlowPanelState }) {
   };
 
   const stop = async (name: string) => {
-    if (!confirm(tlf("Stop following {0}'s flow? What is recorded so far is kept for two days.", name))) return;
+    if (!(await ask(tlf("Stop following {0}'s flow? What is recorded so far is kept for two days.", name), tl('Stop following')))) return;
     try {
       await api.flowUnfollow(name);
       if (coin() === name) choose('BTC');
@@ -388,7 +390,7 @@ export function FlowPanel(props: { panel: FlowPanelState }) {
       </Show>
 
       <Show when={settings()}>
-        <div class="menu fl-menu" onPointerDown={(e) => e.stopPropagation()}>
+        <div class="menu fl-menu" ref={popMenu} role="group" aria-label={tl('Tell me when a minute’s flow passes')} onPointerDown={(e) => e.stopPropagation()}>
           <div class="cap">{tl('Tell me when a minute’s flow passes')}</div>
           <For each={markets()} fallback={<div class="empty">{error() ?? tl('This server follows no market’s flow.')}</div>}>
             {(m) => (

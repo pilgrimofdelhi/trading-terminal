@@ -6,6 +6,12 @@
 //! company asked for by the page goes ahead of the rest. Screener turning the
 //! server away leaves it alone for an hour.
 //!
+//! **Older periods stay.** A page shows about thirteen quarters and a dozen years. Read again,
+//! what it still has is as it is now; the quarters and years it had before and no longer shows
+//! are kept beside them ([`keep`]), the group's figures and the company's own never joined.
+//! What a page shows it shows as restated: after a demerger or a restatement the growth of the
+//! next year may set new figures against older ones that are not alike.
+//!
 //! A page gives the top ratios (market cap, P/E, ROCE, ROE…) and its tables:
 //! quarterly results, profit and loss, balance sheet, cash flow, ratios and
 //! shareholding, each a row of periods and a row of figures a line.
@@ -308,12 +314,109 @@ impl Financials {
         let mut c = got.ok_or_else(|| anyhow::anyhow!("no page on screener.in for {ticker}"))?;
         c.ticker = ticker.to_string();
         c.fetched_at = now_ms();
-        let path = self.path(ticker);
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&c)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(c)
+        keep(&self.path(ticker), c)
     }
+}
+
+/// A company's page written to its file, with the older periods read before that the page no longer shows: about thirteen
+/// quarters are on it, and each new one pushes the oldest off for good. The group's figures and the company's own are never
+/// joined: each kind not read this time waits in `other/`, in a file of its own, so that a stop at any moment loses nothing.
+fn keep(path: &std::path::Path, new: Company) -> anyhow::Result<Company> {
+    let write = |p: &std::path::Path, c: &Company| -> anyhow::Result<()> {
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(c)?)?;
+        Ok(std::fs::rename(&tmp, p)?)
+    };
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let others = path.parent().unwrap_or(std::path::Path::new(".")).join("other");
+    let aside = |consolidated: bool| others.join(format!("{name}.{}.json", if consolidated { "group" } else { "own" }));
+    // One that cannot be made sense of is set aside, for its periods may be got back by hand; one that cannot be read now stays.
+    let read = |p: &std::path::Path| -> anyhow::Result<Option<Company>> {
+        let b = match std::fs::read(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            b => b?,
+        };
+        if let Ok(c) = serde_json::from_slice(&b) {
+            return Ok(Some(c));
+        }
+        std::fs::create_dir_all(&others)?;
+        let to = others.join(format!("{}.unreadable-{}", p.file_name().unwrap_or_default().to_string_lossy(), now_ms()));
+        std::fs::rename(p, &to)?;
+        tracing::warn!(file = %to.display(), "financials: a file that could not be made sense of was set aside");
+        Ok(None)
+    };
+    let was = read(path)?;
+    // The other kind's to its own file first, with what waits there: only then is its place taken.
+    if let Some(old) = was.as_ref().filter(|c| c.consolidated != new.consolidated) {
+        let at = aside(old.consolidated);
+        let old = read(&at)?.map_or_else(|| old.clone(), |o| with_older(old.clone(), &o));
+        std::fs::create_dir_all(&others)?;
+        write(&at, &old)?;
+    }
+    let waiting = read(&aside(new.consolidated))?;
+    let c = [was.filter(|c| c.consolidated == new.consolidated), waiting].iter().flatten().fold(new, with_older);
+    write(path, &c)?;
+    Ok(c)
+}
+
+/// `new` with the periods of `old` it does not have, by date: where both have one, all of it is `new`'s.
+fn with_older(mut new: Company, old: &Company) -> Company {
+    for (id, was) in &old.tables {
+        match new.tables.get_mut(id) {
+            Some(t) if !t.columns.is_empty() => join(t, was),
+            _ => {
+                new.tables.insert(id.clone(), was.clone());
+            }
+        }
+    }
+    new
+}
+
+fn join(t: &mut Table, was: &Table) {
+    let have: std::collections::HashSet<i64> = t.columns.iter().filter_map(|c| period_end(c)).collect();
+    // A column that is no date (`TTM`, `Mar 2014 15m`) is of its own reading alone.
+    if have.is_empty() {
+        return;
+    }
+    let mut older: Vec<(i64, usize)> = was.columns.iter().enumerate().filter_map(|(i, c)| Some((period_end(c)?, i))).filter(|(d, _)| !have.contains(d)).collect();
+    older.sort_unstable();
+    older.dedup_by_key(|x| x.0);
+    if older.is_empty() {
+        return;
+    }
+    // Each new place's column: an older one's by its place there, or the page's own.
+    let mut order: Vec<Result<usize, usize>> = Vec::new();
+    let mut left = older.into_iter().peekable();
+    for (i, c) in t.columns.iter().enumerate() {
+        // `TTM` stands last: what is older than nothing dated goes before the first date after it.
+        if let Some(end) = period_end(c) {
+            while let Some((_, k)) = left.next_if(|(d, _)| *d < end) {
+                order.push(Err(k));
+            }
+        } else if t.columns[i..].iter().all(|c| period_end(c).is_none()) {
+            order.extend(left.by_ref().map(|(_, k)| Err(k)));
+        }
+        order.push(Ok(i));
+    }
+    order.extend(left.map(|(_, k)| Err(k)));
+    let old_line = |label: &str| was.rows.iter().find(|r| r.label.eq_ignore_ascii_case(label));
+    let mut rows: Vec<Row> = t
+        .rows
+        .iter()
+        .map(|r| {
+            let old = old_line(&r.label);
+            Row { label: r.label.clone(), values: order.iter().map(|at| match at { Ok(i) => r.values.get(*i).copied().flatten(), Err(k) => old.and_then(|o| o.values.get(*k).copied().flatten()) }).collect() }
+        })
+        .collect();
+    // A line the page no longer has keeps the periods only it was read for.
+    for r in was.rows.iter().filter(|r| !t.rows.iter().any(|n| n.label.eq_ignore_ascii_case(&r.label))) {
+        let values: Vec<Option<f64>> = order.iter().map(|at| at.err().and_then(|k| r.values.get(k).copied().flatten())).collect();
+        if values.iter().any(Option::is_some) {
+            rows.push(Row { label: r.label.clone(), values });
+        }
+    }
+    t.columns = order.iter().map(|at| match at { Ok(i) => t.columns[*i].clone(), Err(k) => was.columns[*k].clone() }).collect();
+    t.rows = rows;
 }
 
 /// Text of an HTML fragment: tags out, entities read, spaces folded.
@@ -406,6 +509,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stop_in_between_two_kinds_loses_nothing_and_a_damaged_file_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("tradoor-keep-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ABC.json");
+        let page = |consolidated: bool, columns: &[&str], from: f64| Company {
+            ticker: "ABC".into(),
+            consolidated,
+            tables: [("quarters".to_string(), Table { columns: columns.iter().map(|c| c.to_string()).collect(), rows: vec![Row { label: "Sales".into(), values: (0..columns.len()).map(|i| Some(from + i as f64)).collect() }] })].into_iter().collect(),
+            ..Company::default()
+        };
+        let columns = |c: &Company| c.tables["quarters"].columns.clone();
+        keep(&path, page(true, &["Mar 2023", "Jun 2023"], 10.0)).unwrap();
+        keep(&path, page(false, &["Jun 2023", "Sep 2023"], 20.0)).unwrap();
+        // The group's again: its older quarters come back, and are in a file of their own until its place is written.
+        let waits = dir.join("other/ABC.group.json");
+        let held = std::fs::read(&waits).unwrap();
+        let c = keep(&path, page(true, &["Sep 2023", "Dec 2023"], 30.0)).unwrap();
+        assert_eq!(columns(&c), ["Mar 2023", "Jun 2023", "Sep 2023", "Dec 2023"]);
+        assert_eq!(c.tables["quarters"].rows[0].values, [Some(10.0), Some(11.0), Some(30.0), Some(31.0)]);
+        assert_eq!(std::fs::read(&waits).unwrap(), held, "a stop before the last write would have lost them");
+        assert_eq!(columns(&serde_json::from_slice(&std::fs::read(dir.join("other/ABC.own.json")).unwrap()).unwrap()), ["Jun 2023", "Sep 2023"]);
+        // Half a file: kept under another name, never written over.
+        std::fs::write(&path, "{half").unwrap();
+        assert_eq!(columns(&keep(&path, page(true, &["Mar 2024"], 40.0)).unwrap()), ["Mar 2023", "Jun 2023", "Mar 2024"]);
+        let bad: Vec<_> = std::fs::read_dir(dir.join("other")).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("unreadable")).collect();
+        assert_eq!((bad.len(), std::fs::read_to_string(bad[0].path()).unwrap().as_str()), (1, "{half"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_company_whose_page_fails_holds_up_no_other() {
         let by_size = || vec!["BIG".to_string(), "MID".to_string(), "SMALL".to_string()];
         let due = |t: &str| t != "MID";
@@ -418,6 +551,67 @@ mod tests {
         assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 1_000 + FAILED_RETRY).as_deref(), Some("BIG"), "asked again a day on");
         wanted.extend(["BIG".to_string(), "ASKED".to_string()]);
         assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 2_000).as_deref(), Some("ASKED"), "a page's ask first, a resting one passed over");
+    }
+
+    fn page(consolidated: bool, quarters: &[(&str, f64)], extra: &[(&str, &[(&str, f64)])]) -> Company {
+        let table = |l: &[(&str, f64)]| Table { columns: l.iter().map(|x| x.0.to_string()).collect(), rows: vec![Row { label: "Sales".into(), values: l.iter().map(|x| Some(x.1)).collect() }] };
+        let mut c = Company { ticker: "X".into(), consolidated, ..Company::default() };
+        c.tables.insert("quarters".into(), table(quarters));
+        extra.iter().for_each(|(id, l)| { c.tables.insert(id.to_string(), table(l)); });
+        c
+    }
+
+    fn sales(c: &Company, id: &str) -> Vec<(String, Option<f64>)> {
+        let t = &c.tables[id];
+        t.columns.iter().cloned().zip(t.rows[0].values.iter().copied()).collect()
+    }
+
+    #[test]
+    fn a_quarter_pushed_off_the_page_is_kept_and_the_newest_reading_wins() {
+        let old = page(true, &[("Mar 2023", 1.0), ("Jun 2023", 2.0), ("Sep 2023", 3.0)], &[("profit-loss", &[("Mar 2013", 5.0), ("Mar 2014", 6.0), ("TTM", 7.0)]), ("ratios", &[("Mar 2023", 9.0)])]);
+        let new = page(true, &[("Jun 2023", 20.0), ("Sep 2023", 30.0), ("Dec 2023", 40.0)], &[("profit-loss", &[("Mar 2014", 60.0), ("Mar 2015", 61.0), ("TTM", 70.0)])]);
+        let c = with_older(new, &old);
+        let of = |l: &[(&str, f64)]| l.iter().map(|x| (x.0.to_string(), Some(x.1))).collect::<Vec<_>>();
+        assert_eq!(sales(&c, "quarters"), of(&[("Mar 2023", 1.0), ("Jun 2023", 20.0), ("Sep 2023", 30.0), ("Dec 2023", 40.0)]));
+        // The last twelve months are the new page's, and stay last.
+        assert_eq!(sales(&c, "profit-loss"), of(&[("Mar 2013", 5.0), ("Mar 2014", 60.0), ("Mar 2015", 61.0), ("TTM", 70.0)]));
+        // A table the page came without this time is not lost.
+        assert_eq!(sales(&c, "ratios"), of(&[("Mar 2023", 9.0)]));
+        // A quarter missing between goes in its place; nothing twice; read again, the same.
+        let gap = with_older(page(true, &[("Mar 2023", 1.5), ("Dec 2023", 4.0)], &[]), &c);
+        assert_eq!(sales(&gap, "quarters"), of(&[("Mar 2023", 1.5), ("Jun 2023", 20.0), ("Sep 2023", 30.0), ("Dec 2023", 4.0)]));
+        assert_eq!(with_older(gap.clone(), &gap), gap);
+    }
+
+    #[test]
+    fn lines_are_joined_by_name_and_one_that_went_keeps_its_own_periods() {
+        let row = |label: &str, v: &[Option<f64>]| Row { label: label.into(), values: v.to_vec() };
+        let mut t = Table { columns: vec!["Jun 2023".into(), "Sep 2023".into()], rows: vec![row("Net Profit", &[Some(2.0), None]), row("New line", &[Some(8.0), Some(9.0)])] };
+        join(&mut t, &Table { columns: vec!["Mar 2023".into(), "Jun 2023".into()], rows: vec![row("Gone line", &[Some(5.0), Some(6.0)]), row("net profit", &[Some(1.0), Some(1.9)])] });
+        assert_eq!(t.columns, ["Mar 2023", "Jun 2023", "Sep 2023"]);
+        assert_eq!(t.rows, [row("Net Profit", &[Some(1.0), Some(2.0), None]), row("New line", &[None, Some(8.0), Some(9.0)]), row("Gone line", &[Some(5.0), None, None])]);
+    }
+
+    #[test]
+    fn the_group_s_figures_and_the_company_s_own_are_never_joined() {
+        let dir = std::env::temp_dir().join(format!("stonky-fin-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("X.json");
+        let names = |c: &Company| c.tables["quarters"].columns.clone();
+        keep(&path, page(true, &[("Mar 2023", 1.0), ("Jun 2023", 2.0)], &[])).unwrap();
+        // The company's own this time: nothing of the group's in it.
+        let own = keep(&path, page(false, &[("Jun 2023", 0.2), ("Sep 2023", 0.3)], &[])).unwrap();
+        assert_eq!((names(&own), sales(&own, "quarters")[0].1), (vec!["Jun 2023".to_string(), "Sep 2023".into()], Some(0.2)));
+        // The group's again, two quarters on: its own older ones are back, the company's are not among them.
+        let group = keep(&path, page(true, &[("Sep 2023", 3.0), ("Dec 2023", 4.0)], &[])).unwrap();
+        assert_eq!(sales(&group, "quarters").iter().map(|x| x.1.unwrap()).collect::<Vec<_>>(), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(serde_json::from_slice::<Company>(&std::fs::read(&path).unwrap()).unwrap(), group);
+        // And the company's own waits its turn.
+        let own = keep(&path, page(false, &[("Dec 2023", 0.4)], &[])).unwrap();
+        assert_eq!(names(&own), ["Jun 2023", "Sep 2023", "Dec 2023"]);
+        // What is aside is no company of its own to the screens.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|e| e == "json")).count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -112,6 +112,8 @@ pub fn row(hit: &Value, health: Option<&Value>, days: &[Candle], fin: Option<&Fu
         "rs": hit.get("rs").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| h("rs")),
         "rvol": hit.get("vol_ratio").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| h("vol_ratio")),
         "delivery": h("delivery"),
+        // How smoothly it got here (tradoor-screens smooth.rs), the hit's own or the health's.
+        "smooth": hit.get("smooth").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| h("smooth")),
         // The newest day's range, to tell a stock that made its high (or low) today.
         "dayHigh": f(days.last().map(|d| d.high)),
         "dayLow": f(days.last().map(|d| d.low)),
@@ -147,10 +149,10 @@ mod tests {
 
     const SCREENS: &str = r#"{"exchange":"NSE","asOf":1765929600000,"builtAt":1765960000000,"provisional":null,"screens":[
         {"id":"high52","group":"Classic","name":"52-week high","about":"x","hits":[
-            {"market":"index:AAA_NS","ticker":"AAA","name":"Aaa Ltd","close":150.0,"change":1.5,"volume":1,"vol_ratio":2.5,"rs":91,"note":""},
+            {"market":"index:AAA_NS","ticker":"AAA","name":"Aaa Ltd","close":150.0,"change":1.5,"volume":1,"vol_ratio":2.5,"rs":91,"note":"","smooth":{"score":78}},
             {"market":"index:BBB_NS","ticker":"BBB","name":null,"close":50.0,"change":-1.0,"volume":1,"vol_ratio":0.8,"rs":null,"note":""}]},
         {"id":"empty","group":"Classic","name":"Empty","about":"x","hits":[]}]}"#;
-    const HEALTH: &str = r#"{"stocks":[{"market":"index:AAA_NS","mcap":1234.5,"rs":91,"vol_ratio":2.5,"delivery":44.0},{"market":"index:BBB_NS","mcap":null,"rs":12,"vol_ratio":0.8,"delivery":null}]}"#;
+    const HEALTH: &str = r#"{"stocks":[{"market":"index:AAA_NS","mcap":1234.5,"rs":91,"vol_ratio":2.5,"delivery":44.0},{"market":"index:BBB_NS","mcap":null,"rs":12,"vol_ratio":0.8,"delivery":null,"smooth":{"score":null,"word":"Too new"}}]}"#;
 
     fn fin() -> Fundamentals {
         Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some(50.0), profit_yoy: Some(100.0), pe: Some(31.0), roe: Some(15.4), ..Fundamentals::default() }
@@ -175,6 +177,7 @@ mod tests {
         assert!((a["low52"].as_f64().unwrap() - 124.0 * 0.99).abs() < 1e-9, "the lowest low of the last 252 days");
         assert_eq!((a["mcap"].clone(), a["rs"].clone(), a["rvol"].clone(), a["delivery"].clone()), (json!(1234.5), json!(91), json!(2.5), json!(44.0)));
         assert_eq!((a["salesYoy"].clone(), a["profitYoy"].clone(), a["quarter"].clone(), a["pe"].clone()), (json!(50.0), json!(100.0), json!("Sep 2026"), json!(31.0)));
+        assert_eq!((&a["smooth"]["score"], &v["rows"][1]["smooth"]["word"]), (&json!(78), &json!("Too new")), "the hit's own, else the health's");
         // A stock with no days and no figures: nulls, never a made-up number.
         let b = &v["rows"][1];
         assert_eq!((b["ath"].clone(), b["ret1m"].clone(), b["salesYoy"].clone(), b["mcap"].clone()), (Value::Null, Value::Null, Value::Null, Value::Null));

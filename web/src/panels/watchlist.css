@@ -54,7 +54,7 @@
 
 /* Popovers: the list picker, colour names, a note. */
 .menu.wl-pop { z-index: 70; width: 240px; }
-.wl-q { display: block; width: calc(100% - 12px); margin: 6px; padding: 3px 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: .6875rem; outline: 0; }
+.wl-q { display: block; width: calc(100% - 8px); height: 32px; margin: 4px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); font-size: .6875rem; outline: 0; }
 .wl-q:focus { border-color: var(--primary); }
 .wl-q::placeholder, .wl-notebox textarea::placeholder { color: var(--dim); }
 .wl-typing { display: flex; align-items: center; gap: 4px; padding-right: 6px; }
@@ -63,21 +63,20 @@
 .wl-listscroll { max-height: min(320px, 50vh); overflow-y: auto; }
 .menu .group.wl-listacts { gap: 2px; padding: 3px 6px; }
 .menu .group.wl-listacts button { flex: 1; justify-content: center; border: 1px solid var(--border); }
-.wl-namerow { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
-.wl-namerow input { flex: 1; min-width: 0; padding: 2px 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: .6875rem; outline: 0; }
+.wl-namerow { display: flex; align-items: center; gap: 10px; padding: 3px 10px; }
+.wl-namerow input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text); font-size: .6875rem; outline: 0; }
 .wl-namerow input:focus { border-color: var(--primary); }
 .wl-namerow input::placeholder { color: var(--muted); }
 .menu.wl-notebox { width: 264px; }
-.wl-notebox textarea { display: block; width: calc(100% - 12px); margin: 4px 6px; padding: 4px 6px; resize: vertical; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: .6875rem; outline: 0; }
+.wl-notebox textarea { display: block; width: calc(100% - 8px); margin: 4px; padding: 8px 10px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); font: inherit; font-size: .6875rem; outline: 0; }
 .wl-notebox textarea:focus { border-color: var(--primary); }
 .wl-notefoot { display: flex; align-items: center; gap: 4px; padding: 2px 6px 6px; font-size: .625rem; }
 
 /* Import and export. */
 .dialog.wl-io { max-width: 560px; }
-.wl-iotabs { margin-left: 8px; }
-.wl-iobody { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; overflow-y: auto; font-size: .6875rem; color: var(--text); }
+.wl-iobody { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px 20px; overflow-y: auto; font-size: .75rem; color: var(--text); }
 .wl-iobody p { margin: 0; line-height: 1.45; }
-.wl-iotext { width: 100%; min-height: 120px; padding: 6px; resize: vertical; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: .6875rem/1.4 var(--font); outline: 0; }
+.wl-iotext { width: 100%; min-height: 120px; padding: 10px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); font: .6875rem/1.4 var(--font); outline: 0; }
 .wl-iotext:focus { border-color: var(--primary); }
 .wl-iotext::placeholder { color: var(--dim); }
 .wl-iorow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -85,9 +84,14 @@
 .wl-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .wl-file:focus-within { outline: 1px solid var(--primary); }
 .wl-radio { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
-.wl-ioname { width: 140px; padding: 2px 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: .6875rem; outline: 0; }
+.wl-iobody .tb { min-height: 30px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; }
+.wl-iobody .tb.on { border-color: var(--info); background: var(--info); color: var(--bg); }
+.wl-iotabs { padding: 2px; border: 1px solid var(--border); border-radius: 8px; }
+.wl-iotabs .tb { height: 26px; padding: 0 12px; border-radius: 6px; }
+.wl-iotabs .tb.on { background: var(--surface-3); color: var(--text); }
+.wl-ioname { width: 160px; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text); font-size: .6875rem; outline: 0; }
 .wl-iostat { display: flex; flex-direction: column; gap: 4px; min-height: 2.4em; }
 .wl-unmatched { color: var(--warn); line-height: 1.6; }
 .wl-unmatched code { margin-right: 4px; padding: 0 3px; background: var(--surface-3); color: var(--text); }
-.wl-pop .wl-notefoot button, .wl-pop .wl-typing button { flex: none; width: auto; padding: 2px 8px; }
+.wl-pop .wl-notefoot button, .wl-pop .wl-typing button { flex: none; width: auto; min-height: 28px; padding: 2px 10px; border-radius: 6px; }
 .wl-notefoot .dim { white-space: nowrap; }

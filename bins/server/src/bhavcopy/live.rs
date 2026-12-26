@@ -162,14 +162,14 @@ impl Bhavcopy {
     }
 
     /// A live reading of `day` from the broker's quotes (by symbol, of that day alone),
-    /// `nifty` NIFTY 50's price with them. A stock's price is its last traded one, after the
+    /// `nifty` NIFTY 50's price with them, taken `at`, the day `whole` by then or still trading. A stock's price is its last traded one, after the
     /// close too: the quote's `close` may still be the previous day's then, and one that
     /// differs from the close kept here (a base the broker took provisionally, a demerger's
     /// or a rights issue's new base) would pass for today's. `None` when fewer than
     /// `min_share` of the base's stocks were quoted. A stock not traded today is in no
     /// count, but its health stands at its last close, unmoved: a holding of it is not
     /// worth nothing. Reads the kept NIFTY days and nothing else; writes nothing.
-    pub fn live_day(&self, base: &Base, day: i64, quotes: &HashMap<String, EodQuote>, nifty: Option<f64>, at: i64, min_share: f64) -> anyhow::Result<Option<LiveDay>> {
+    pub fn live_day(&self, base: &Base, day: i64, quotes: &HashMap<String, EodQuote>, nifty: Option<f64>, (at, whole): (i64, bool), min_share: f64) -> anyhow::Result<Option<LiveDay>> {
         let picked: Vec<&Row> = base.rows.iter().collect();
         let known = self.known_live(base, day);
         let due = |r: &Row| due_actions(&known, if base.chains.known_by_isin { &r.isin } else { &r.symbol }, base.newest, day);
@@ -209,6 +209,14 @@ impl Bhavcopy {
         });
         let mut worked = work_out(self.exch, &mut tracker, &listed, day, &base.inputs, &older, bench.as_ref());
         worked.healths.extend(base.healths.iter().filter(|h| still.contains(&h.market)).cloned().map(|h| screens::Health { change: 0.0, vol_ratio: h.vol_ratio.map(|_| 0.0), ..h }));
+        // Smoothness is of whole days, as the daily chart measures it: the last close's while this one trades.
+        let smooth: HashMap<&str, _> = base.healths.iter().map(|h| (h.market.as_str(), &h.smooth)).collect();
+        let hits = worked.screens.iter_mut().flat_map(|s| &mut s.hits).map(|h| (&h.market, &mut h.smooth));
+        for (market, now) in worked.healths.iter_mut().map(|h| (&h.market, &mut h.smooth)).chain(hits).filter(|_| !whole) {
+            if let Some(&closed) = smooth.get(market.as_str()) {
+                now.clone_from(closed);
+            }
+        }
         let [screens, breadth, health, sectors] = worked.bodies(self.exch, day, at, None, &tracker.breadth)?;
         let regime = if self.exch == Exch::Nse && nifty.is_some() { crate::regime::reading(&tracker.breadth, &tracker.hits, bench.as_ref(), &base.fits) } else { None };
         Ok(Some(LiveDay { stocks: rows.len(), screens, breadth, health, sectors, regime }))

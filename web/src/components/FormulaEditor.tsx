@@ -4,6 +4,7 @@
  * line and column, and a formula that checks lists its settings and lines.
  * Saved in this browser; added to the chart it was opened from.
  */
+import { Dialog } from './Dialog';
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
 import type { FormulaDescription } from '../engine/protocol';
 import { EXAMPLES, NEW_FORMULA } from '../lib/formula-sources';
@@ -171,7 +172,6 @@ export function FormulaEditor(props: { id?: string; seed?: { name: string; sourc
 
   const onKey = (e: KeyboardEvent) => {
     e.stopPropagation();
-    if (e.key === 'Escape') close();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       void save();
@@ -202,17 +202,7 @@ export function FormulaEditor(props: { id?: string; seed?: { name: string; sourc
   };
 
   return (
-    <div class="backdrop" onPointerDown={close}>
-      <div class="dialog fx" tabIndex={-1} onPointerDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
-        <header>
-          <span class="title caps fx-title">
-            <Icon name="ice" size={13} /> {tl('Frost Script')}
-          </span>
-          <span class="spacer" />
-          <button class="x" onClick={close}>
-            {tl('esc ✕')}
-          </button>
-        </header>
+    <Dialog class="fx" title={tl('Frost Script')} onClose={close} onKey={onKey}>
         <div class="fx-body">
           <aside class="fx-list">
             <button class="fx-new" onClick={() => open({ name: 'My script', source: NEW_FORMULA })}>
@@ -445,7 +435,6 @@ export function FormulaEditor(props: { id?: string; seed?: { name: string; sourc
             </button>
           </Show>
         </footer>
-      </div>
-    </div>
+    </Dialog>
   );
 }

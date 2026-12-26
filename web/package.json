@@ -73,6 +73,12 @@
       "gzip": true
     },
     {
+      "name": "smoothness wasm (lazy: the info box)",
+      "path": "dist/assets/smooth-*.wasm",
+      "limit": "26 kB",
+      "gzip": true
+    },
+    {
       "name": "order signer wasm",
       "path": "dist/assets/trade-*.wasm",
       "limit": "32 kB",

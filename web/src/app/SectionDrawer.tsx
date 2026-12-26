@@ -6,6 +6,7 @@
  * one in use; Esc or the section's button again closes it. Its width is
  * dragged at its left edge and kept in this browser. Fetched on first open.
  */
+import { leaving } from '../lib/leave';
 import { createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { unwrap } from 'solid-js/store';
 import { pointerDrag } from '../lib/drag';
@@ -20,6 +21,8 @@ import { isTypingTarget, overlay } from './ui';
 import './section-drawer.css';
 
 const WIDTH_KEY = 'sectionDrawerWidth';
+/** The Winner Study has a chart, a list and facts side by side: a width of its own, all there is to begin with. */
+const WIDE = 'winnerstudy';
 
 export default function SectionDrawer(props: { type: PanelType; onClose(): void }) {
   const id = drawerId(props.type);
@@ -28,8 +31,9 @@ export default function SectionDrawer(props: { type: PanelType; onClose(): void 
     const from = targetChart();
     holdDetached({ ...newPanel(props.type, from ? { link: from.link, market: marketOf(from), timeframe: timeframeOf(from) } : undefined), id });
   }
+  const widthKey = props.type === WIDE ? `${WIDTH_KEY}.${WIDE}` : WIDTH_KEY;
   const panel = () => detached[id] as Panel | undefined;
-  const [width, setWidth] = createSignal(drawerWidth(Number(readPref(WIDTH_KEY) ?? defaultDrawerWidth(innerWidth)), innerWidth));
+  const [width, setWidth] = createSignal(drawerWidth(Number(readPref(widthKey) ?? (props.type === WIDE ? innerWidth : defaultDrawerWidth(innerWidth))), innerWidth));
 
   const pin = () => {
     const p = panel();
@@ -48,7 +52,7 @@ export default function SectionDrawer(props: { type: PanelType; onClose(): void 
     const w0 = width();
     pointerDrag(
       (m) => setWidth(drawerWidth(w0 + (x0 - m.clientX), innerWidth)),
-      () => writePref(WIDTH_KEY, String(width())),
+      () => writePref(widthKey, String(width())),
     );
   };
 
@@ -68,7 +72,7 @@ export default function SectionDrawer(props: { type: PanelType; onClose(): void 
   });
 
   return (
-    <aside class="sdr" style={{ width: `${width()}px` }} role="dialog" aria-label={tl(PANEL_TITLE[props.type])}>
+    <aside class="sdr" ref={(el) => leaving(el)} style={{ width: `${width()}px` }} role="dialog" aria-label={tl(PANEL_TITLE[props.type])}>
       <div class="sdr-grip" role="separator" aria-orientation="vertical" data-tip="Drag to widen or narrow" onPointerDown={startResize} />
       <header class="sdr-head">
         <span class="sdr-title">{tl(PANEL_TITLE[props.type])}</span>
@@ -77,7 +81,7 @@ export default function SectionDrawer(props: { type: PanelType; onClose(): void 
           {tl('Pin to workspace')}
         </button>
         <button class="iconbtn" aria-label={tl('Close')} data-tip="Close (Esc)" onClick={() => props.onClose()}>
-          <Icon name="close" size={13} />
+          <Icon name="close" size={16} />
         </button>
       </header>
       <div class="sdr-body">

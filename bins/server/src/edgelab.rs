@@ -119,6 +119,8 @@ pub type Actions = Arc<dyn Fn(&str) -> Daily + Send + Sync>;
 /// Every kept day's delivery by NSE ticker (bhavcopy.rs's delivery files).
 pub type Delivery = Arc<dyn Fn() -> HashMap<String, Vec<(i64, f64, f64)>> + Send + Sync>;
 
+/// One ticker's delivery, as the server holds it.
+pub type DeliveryOf = Arc<dyn Fn(&str) -> Vec<(i64, f64, f64)> + Send + Sync>;
 /// What NSE and the filings say of a ticker's results days: its board meetings, and what it filed (results_days.rs).
 pub type Came = Arc<dyn Fn(&str) -> [Vec<crate::results_days::Candidate>; 2] + Send + Sync>;
 
@@ -143,6 +145,7 @@ pub struct ServerSource {
     delivery: Option<Delivery>,
     companies: Option<Arc<Companies>>,
     came: Option<Came>,
+    delivery_of: Option<DeliveryOf>,
 }
 
 fn market(symbol: &str) -> Option<MarketRef> {
@@ -168,6 +171,7 @@ impl ServerSource {
             delivery: None,
             companies: None,
             came: None,
+            delivery_of: None,
         }
     }
 
@@ -183,6 +187,12 @@ impl ServerSource {
         self
     }
 
+    /// With one stock's delivery at hand, for the Winner Study's module.
+    pub fn with_delivery_of(mut self, d: DeliveryOf) -> Self {
+        self.delivery_of = Some(d);
+        self
+    }
+
     /// With the days results came out, for the Winners study.
     pub fn with_results(mut self, c: Came) -> Self {
         self.came = Some(c);
@@ -192,6 +202,12 @@ impl ServerSource {
     fn page(&self, symbol: &str) -> Option<crate::financials::Company> {
         let bytes = std::fs::read(self.financials.join(financials_file(&self.ticker_of(symbol)))).ok()?;
         serde_json::from_slice(&bytes).ok()
+    }
+
+    fn info(&self, symbol: String) -> StockInfo {
+        let ticker = self.ticker_of(&symbol);
+        let class = crate::sectors::Map::get().class_of(&ticker);
+        StockInfo { symbol, ticker, sector: class.sector, industry: class.industry }
     }
 
     fn ticker_of(&self, symbol: &str) -> String {
@@ -260,11 +276,7 @@ impl DataSource for ServerSource {
             .filter_map(Result::ok)
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
             .filter(|s| s.ends_with("_NS") && dir.join(s).join("1d").is_dir())
-            .map(|symbol| {
-                let ticker = self.ticker_of(&symbol);
-                let class = crate::sectors::Map::get().class_of(&ticker);
-                StockInfo { symbol, ticker, sector: class.sector, industry: class.industry }
-            })
+            .map(|symbol| self.info(symbol))
             .collect();
         out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         out
@@ -312,6 +324,17 @@ impl DataSource for ServerSource {
         let Some(d) = &self.delivery else { return HashMap::new() };
         let by_ticker = d();
         self.tickers.iter().filter_map(|(symbol, ticker)| by_ticker.get(ticker).map(|v| (symbol.clone(), v.clone()))).collect()
+    }
+
+    fn one(&self, symbol: &str) -> Option<StockInfo> {
+        symbol.ends_with("_NS").then(|| self.info(symbol.to_string()))
+    }
+
+    fn delivery_of(&self, symbol: &str) -> Vec<(Day, f64, f64)> {
+        match &self.delivery_of {
+            Some(d) => d(&self.ticker_of(symbol)),
+            None => self.delivery().remove(symbol).unwrap_or_default(),
+        }
     }
 
     fn companies(&self) -> Vec<StockInfo> {
@@ -532,6 +555,11 @@ impl EdgeLab {
         Arc::new(me)
     }
 
+    #[cfg(test)]
+    pub fn sources(&self) -> Sources {
+        self.source.clone()
+    }
+
     fn runs_dir(&self) -> PathBuf {
         self.dir.join("runs")
     }
@@ -631,6 +659,15 @@ impl EdgeLab {
 
     pub fn defaults(&self) -> RunConfig {
         (self.defaults)()
+    }
+
+    /// The newest finished Winners study.
+    pub fn newest_winners(&self) -> Option<String> {
+        self.metas().into_iter().find(|m| m.status == "done" && m.mode == Mode::Winners).map(|m| m.id)
+    }
+
+    pub fn winners_of(&self, id: &str) -> Option<tradoor_edgelab::plans::winners::WinnersResult> {
+        self.load(id)?.result?.winners
     }
 
     /// How long a track begun now would need, from the newest result of My entry and exit.
@@ -978,4 +1015,4 @@ async fn track_end(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

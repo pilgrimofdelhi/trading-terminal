@@ -5,6 +5,7 @@
  * the charts (app/SectionDrawer, fetched on first open), which can pin it in.
  * The labels fold to icons when the window is narrow (styles.css, `tsb-`).
  */
+import { popMenu } from '../lib/pop-menu';
 import { createSignal, For, Show } from 'solid-js';
 import { useDismiss } from '../lib/dismiss';
 import { Icon } from '../lib/icons';
@@ -42,12 +43,12 @@ export function TopSections() {
         )}
       </For>
       <span class="layout-at">
-        <button class="item tsb-btn" classList={{ on: more() || moreOn() }} data-tip="More India sections: breadth, sectors, holdings, Stock 360, financials, seasonality, announcements, Edge Lab" aria-label={tl('More sections')} aria-expanded={more()} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMore(!more())}>
+        <button class="item tsb-btn" classList={{ on: more() || moreOn() }} data-tip="More India sections, down to the Winner Study" aria-label={tl('More sections')} aria-expanded={more()} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMore(!more())}>
           <Icon name="more" size={12} />
           <span class="tsb-lbl">{tl('More')}</span>
         </button>
         <Show when={more()}>
-          <div class="menu tsb-menu" onPointerDown={(e) => e.stopPropagation()}>
+          <div class="menu tsb-menu" ref={popMenu} role="group" aria-label={tl('More sections')} onPointerDown={(e) => e.stopPropagation()}>
             <For each={MORE}>
               {(type) => (
                 <button

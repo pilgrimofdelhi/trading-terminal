@@ -35,6 +35,14 @@ mod slots;
 #[cfg(test)]
 mod edges;
 
+/// A height of a script's shape at least this is as many pixels under its pane's top; at most minus this, over its foot.
+/// No market's price is near it. The page's own drawings count from it (web/src/lib/trend-layer.ts `TOP`).
+const FROM_TOP: f64 = 1e15;
+/// A note's letters, of the chart's.
+const NOTE_SIZE: f32 = 0.9;
+/// How tall a script's ribbon stands along the top of its pane.
+const RIBBON_PX: f32 = 19.0;
+
 const TIME_AXIS_HEIGHT: f32 = 22.0;
 const MIN_AXIS_WIDTH: f32 = 56.0;
 const MIN_PANE_HEIGHT: f32 = 40.0;
@@ -1371,7 +1379,7 @@ impl Chart {
     /// over the forming bar too, one value more a series. Values for other bars
     /// than these — the window moved since — are let go.
     pub fn set_formula(&mut self, id: &str, label: &str, meta: &str, values: &[f64], live: bool) {
-        use tradoor_core::studies::{ArtBox, ArtCell, ArtLabel, ArtLine, FormulaArt, StudyLine, StudyMarker, FORMULA_FILLS, FORMULA_LINES, FORMULA_MARKS};
+        use tradoor_core::studies::{ArtBox, ArtCell, ArtLabel, ArtLine, ArtNote, ArtRibbon, FormulaArt, StudyLine, StudyMarker, FORMULA_FILLS, FORMULA_LINES, FORMULA_MARKS, FORMULA_PANES};
         let n = self.candles.len() + usize::from(live);
         let place = self.formulas.iter().position(|s| s.id == id).unwrap_or(self.formulas.len());
         let mut study = ComputedStudy {
@@ -1404,7 +1412,7 @@ impl Chart {
         for row in meta.lines() {
             let f: Vec<&str> = row.split('\t').collect();
             match f.as_slice() {
-                ["pane", own] => study.group = if *own == "1" { Group::Formula((place % 8) as u8) } else { Group::Price },
+                ["pane", own] => study.group = if *own == "1" { Group::Formula((place % FORMULA_PANES.len()) as u8) } else { Group::Price },
                 ["plot", kind, color, width, style, offset, per_bar, title] => {
                     let Some(series) = take(n) else { return };
                     let series = series.to_vec();
@@ -1539,6 +1547,14 @@ impl Chart {
                     let Some(&[x1, y1, x2, y2]) = take(4) else { return };
                     art.boxes.push(ArtBox { x1, y1, x2, y2, fill: int(fill), border: int(border), width: int(width) as f32 / 10.0 });
                 }
+                ["ribbon", fill, ink, words] => {
+                    let Some(&[from, to]) = take(2) else { return };
+                    art.ribbon.push(ArtRibbon { from, to, fill: int(fill), text_color: int(ink), texts: words.split('\u{1f}').map(str::to_string).collect() });
+                }
+                ["note", above, color, words] => {
+                    let Some(&[from, to, y]) = take(3) else { return };
+                    art.notes.push(ArtNote { from, to, y, above: *above == "1", color: int(color), texts: words.split('\u{1f}').map(str::to_string).collect() });
+                }
                 ["table", down, across] => art.table = Some((small(down), small(across))),
                 ["overlay", height, gap] => art.overlay = Some((int(height).min(80) as f32 / 100.0, int(gap).min(50) as f32 / 100.0)),
                 ["band"] => art.band = true,
@@ -1553,7 +1569,7 @@ impl Chart {
         }
         if place < self.formulas.len() {
             self.formulas[place] = study;
-        } else if self.formulas.len() < 8 {
+        } else if self.formulas.len() < FORMULA_PANES.len() {
             self.formulas.push(study);
         }
         self.touch();
@@ -2858,6 +2874,10 @@ impl Chart {
                 // Profiles are read by their shape: every pixel of height is another row.
                 margins = (margins.0.min(TPO_MARGINS.0), margins.1.min(TPO_MARGINS.1));
             }
+            // And under a script's ribbon, with room for a high's own label.
+            if *g == Group::Price && self.visible_studies().any(|(_, s)| s.group == Group::Price && s.art.as_ref().is_some_and(|a| !a.ribbon.is_empty())) {
+                margins.0 = margins.0.max(f64::from(RIBBON_PX + 8.0) / f64::from(h.max(1.0))).min(0.4);
+            }
             // The candles keep above the overlays and the gap over them.
             if *g == Group::Price && !overlays.is_empty() {
                 margins.1 = margins.1.max(f64::from(Self::overlay_room(&overlays)));
@@ -3061,15 +3081,17 @@ impl Chart {
         if tall <= 0.0 || hi <= lo {
             return (lo, hi);
         }
-        let arts = self.visible_studies().filter(|(_, s)| self.pane_group(s) == pane.group).filter_map(|(_, s)| s.art.as_ref());
+        let arts = || self.visible_studies().filter(|(_, s)| self.pane_group(s) == pane.group).filter_map(|(_, s)| s.art.as_ref());
         // Each label's point, whether above it, and the share of the pane it needs.
-        let wants: Vec<(f64, bool, f64)> = arts
+        let notes = arts().flat_map(|a| &a.notes).filter(|n| n.to >= i0 as f64 && n.from <= i1 as f64).map(|n| (n.y, n.above, f64::from(t.font_px * NOTE_SIZE * 1.3 + 6.0) / tall));
+        let wants: Vec<(f64, bool, f64)> = arts()
             .flat_map(|a| &a.labels)
-            .filter(|l| l.place <= 1 && l.x >= i0 as f64 && l.x <= i1 as f64 && l.y.is_finite())
+            .filter(|l| l.place <= 1 && l.x >= i0 as f64 && l.x <= i1 as f64 && l.y.abs() < FROM_TOP)
             .map(|l| {
                 let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
                 (l.y, l.place == 0, f64::from(l.text.split('\n').count() as f32 * size * 1.3 + 6.0 + 7.0 + 2.0) / tall)
             })
+            .chain(notes)
             .filter(|w| w.2 < 0.5)
             .collect();
         // Room above moves the room below and back: a few rounds settle both.
@@ -3576,7 +3598,8 @@ impl Chart {
         let t = &self.theme;
         // A place counted from the right edge (`rightedge`) is worked out here, so it holds as the chart is zoomed.
         let x = |l: f64| if l > FROM_EDGE { (self.time.width - (RIGHT_EDGE - l) * self.time.bar_spacing) as f32 } else { self.time.x(l) as f32 };
-        let y = |p: f64| pane.scale.y(p) as f32;
+        // As a place is counted from the right edge, a height can be from the pane's top or foot, in pixels.
+        let y = |p: f64| if p >= FROM_TOP { pane.plot.y + (p - FROM_TOP) as f32 } else if p <= -FROM_TOP { pane.plot.bottom() + (p + FROM_TOP) as f32 } else { pane.scale.y(p) as f32 };
         let newest = self.candles.len() as f64 - 1.0;
         for b in &art.boxes {
             let (x0, x1, y0, y1) = (x(b.x1).min(x(b.x2)), x(b.x1).max(x(b.x2)), y(b.y1).min(y(b.y2)), y(b.y1).max(y(b.y2)));
@@ -3611,9 +3634,22 @@ impl Chart {
                 _ => f.line(a.0, a.1, b.0, b.1, l.width, color),
             }
         }
+        // Each stretch as wide as its time, its words in the middle of what is in view of it.
+        for r in &art.ribbon {
+            let (x0, x1) = (x(r.from).max(pane.plot.x), x(r.to).min(pane.plot.right()));
+            if x1 <= x0 {
+                continue;
+            }
+            f.rect(x0, pane.plot.y, x1 - x0, RIBBON_PX, self.ink(r.fill));
+            let size = t.font_px * 0.95;
+            if let Some(text) = r.texts.iter().find(|s| glyphs::cells(s) * self.char_width * size / t.font_px + 8.0 <= x1 - x0) {
+                let ink = if r.text_color != 0 { self.ink(r.text_color) } else { self.ink(r.fill).over(t.background).ink() };
+                f.text((x0 + x1) / 2.0, pane.plot.y + RIBBON_PX / 2.0, text.clone(), ink, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
+            }
+        }
         // `clipspikes`: a point past the scale stands at its edge, where its bar is cut.
         let span = (pane.scale.untransform(pane.scale.range.0), pane.scale.untransform(pane.scale.range.1));
-        let pin = |p: f64| if art.clip && !pane.scale.invert && p.is_finite() { p.clamp(span.0, span.1) } else { p };
+        let pin = |p: f64| if art.clip && !pane.scale.invert && p.abs() < FROM_TOP { p.clamp(span.0, span.1) } else { p };
         // Labels above or under a point already drawn, so the next keeps off them.
         let mut taken: Vec<(f32, f32, f32, f32)> = Vec::new();
         // Those under or over a bar on the price chart are `bar_marks`'.
@@ -3689,6 +3725,22 @@ impl Chart {
             for (k, line) in lines.iter().enumerate() {
                 f.text(left + w / 2.0, top + pad_y + leading * (k as f32 + 0.5), (*line).to_string(), ink, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
             }
+        }
+        // Words that fit their stretch and stand clear of the labels, on the pane's own ground: the rest are left out.
+        for n in &art.notes {
+            let (x0, x1) = (x(n.from).max(pane.plot.x), x(n.to).min(pane.plot.right()));
+            let size = t.font_px * NOTE_SIZE;
+            let wide = |s: &String| glyphs::cells(s) * self.char_width * size / t.font_px + 6.0;
+            let Some(text) = n.texts.iter().find(|s| wide(s) <= x1 - x0) else { continue };
+            let (w, h) = (wide(text), size * 1.3 + 2.0);
+            let left = (x0 + x1 - w) / 2.0;
+            let top = (if n.above { y(n.y) - h - 2.0 } else { y(n.y) + 2.0 }).within(pane.plot.y + 1.0, (pane.plot.bottom() - h - 1.0).max(pane.plot.y + 1.0));
+            if taken.iter().any(|(ol, ot, ow, oh)| left < ol + ow && *ol < left + w && top < ot + oh && *ot < top + h) {
+                continue;
+            }
+            taken.push((left, top, w, h));
+            f.rect(left, top, w, h, t.background.with_alpha(215));
+            f.text(left + w / 2.0, top + h / 2.0, text.clone(), self.ink(n.color), Align::Center, Baseline::Middle, size, None, Some(pane.plot));
         }
         // A volume band's table stands on the price pane, as its backgrounds lie there.
         let home = if art.band { self.panes[0] } else { *pane };
@@ -8461,6 +8513,64 @@ mod tests {
         c.render(1_800_000_000_000);
         let (bottom, pane) = top(&c, "fx-trend");
         assert!(bottom > pane.plot.h / 2.0, "at the bottom");
+    }
+
+    #[test]
+    fn a_ribbon_stands_along_the_top_over_the_bars_and_a_height_can_count_from_the_top_or_the_foot() {
+        use tradoor_core::studies::FORMULA_PANES;
+        let mut c = chart();
+        let n = c.candles().len();
+        let (green, grey) = (0x0899_81ff_u32, 0x8888_88ff_u32);
+        let draw = |c: &mut Chart, from: f64, ribbon: bool| {
+            let mut values = vec![from, n as f64 + 5.0, n as f64 - 3.0, FROM_TOP + 30.0, n as f64 - 3.0, -FROM_TOP - 10.0];
+            let mut meta = String::new();
+            if ribbon {
+                meta.push_str(&format!("ribbon\t{green}\t0\tTREND 1 with a great many words that never fit\x1fT1\n"));
+            } else {
+                values.drain(..2);
+            }
+            meta.push_str(&format!("line\t{grey}\t20\t0\t0\n"));
+            c.set_formula("ws", "Trends", &meta, &values, false);
+            c.render(1_800_000_000_000);
+            let text = c.render(1_800_000_000_000).texts.iter().filter(|t| t.text.starts_with('T') && t.y < RIBBON_PX).map(|t| t.text.clone()).collect::<Vec<_>>();
+            (c.panes[0], text)
+        };
+        let (plain, none) = draw(&mut c, 0.0, false);
+        assert!(none.is_empty());
+        let top_of = |c: &Chart, pane: &PaneView| (c.candles().iter().map(|b| b.high).fold(0.0, f64::max), pane.scale).1.y(c.candles().iter().map(|b| b.high).fold(0.0, f64::max));
+        let (pane, words) = draw(&mut c, n as f64 - 6.0, true);
+        assert_eq!(words, ["T1"], "the longest that fits");
+        assert!(top_of(&c, &pane) >= f64::from(pane.plot.y + RIBBON_PX), "the bars keep under it");
+        assert!(top_of(&c, &pane) >= top_of(&c, &plain) - 1e-6);
+        // The heights are no prices: the scale is as without them.
+        assert!(pane.scale.price(0.0).is_finite() && pane.scale.price(0.0) < 1e9);
+        // As many as the panes named for them, each in its own.
+        for k in 0..FORMULA_PANES.len() + 2 {
+            c.set_formula(&format!("s{k}"), "One", "pane\t1\n", &[], false);
+        }
+        let groups: std::collections::BTreeSet<_> = c.formulas.iter().map(|s| format!("{:?}", s.group)).collect();
+        assert_eq!((c.formulas.len(), groups.len()), (FORMULA_PANES.len(), FORMULA_PANES.len()));
+    }
+
+    #[test]
+    fn a_note_is_written_where_it_fits_its_stretch_and_no_label_is_in_the_way() {
+        let mut c = chart();
+        let n = c.candles().len() as f64;
+        let draw = |c: &mut Chart, width: f64, label: bool| {
+            let mut meta = "pane\t1\nplot\tline\t4278190335\t0\t0\t0\t0\tA\nnote\t1\t4278190335\trest 10 wks, -8%\x1f10 wks\n".to_string();
+            let mut values: Vec<f64> = (0..n as usize).map(|i| (i % 7) as f64).collect();
+            values.extend([n - 3.0 - width, n - 3.0, 3.0]);
+            if label {
+                meta.push_str("label\t4278190335\t0\t0\t1\t0\tSETUP\n");
+                values.extend([n - 3.0 - width / 2.0, 3.0]);
+            }
+            c.set_formula("ws", "Trends", &meta, &values, false);
+            c.render(1_800_000_000_000).texts.iter().map(|t| t.text.clone()).filter(|t| t.contains("wks")).collect::<Vec<_>>()
+        };
+        c.time.bar_spacing = 6.0;
+        assert_eq!(draw(&mut c, 40.0, false), ["rest 10 wks, -8%"]);
+        assert_eq!(draw(&mut c, 9.0, false), ["10 wks"], "the longest that fits");
+        assert!(draw(&mut c, 3.0, false).is_empty() && draw(&mut c, 40.0, true).is_empty());
     }
 
     #[test]

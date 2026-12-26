@@ -7,6 +7,8 @@
  * Nothing here draws or fetches: all of it is tested on its own.
  */
 
+import type { Smoothness } from './smoothness';
+
 /** One stock as the server answers it: null where a figure is not known. */
 export interface SheetRow {
   market: string;
@@ -19,6 +21,8 @@ export interface SheetRow {
   rs: number | null;
   rvol: number | null;
   delivery: number | null;
+  /** How cleanly it got here, of daily bars; servers before it was added send none. */
+  smooth?: Smoothness | null;
   /** The newest day's range: a stock that made its high (or low) that day. */
   dayHigh: number | null;
   dayLow: number | null;
@@ -296,6 +300,10 @@ export function sheetCsv(rows: readonly SheetRow[], ext: Extreme, quality?: Read
     'ATH',
     'Delivery %',
     'Day change %',
+    'Smoothness',
+    'Smoothness word',
+    'Swings',
+    'Swing depth %',
     'Market',
   ];
   const lines = rows.map((r, i) => {
@@ -323,6 +331,10 @@ export function sheetCsv(rows: readonly SheetRow[], ext: Extreme, quality?: Read
       round2(r.ath),
       round2(r.delivery),
       round2(r.change),
+      r.smooth?.score ?? null,
+      r.smooth ? `${r.smooth.word}${r.smooth.score === null || r.smooth.way === 'rising' ? '' : `, ${r.smooth.way}`}` : null,
+      r.smooth?.score == null ? null : r.smooth.count,
+      r.smooth?.score == null ? null : round2(r.smooth.deep),
       r.market,
     ]
       .map(csvCell)

@@ -3,29 +3,44 @@
  * server's health (lib/live-market: today so far while the market is open), Dhan's circuit limits, the live RVol
  * (lib/rvol), the broker's MTF list (lib/mtf), screener.in's figures
  * (lib/financials) and NSE's board meetings (lib/calendar), the fields chosen
- * in the workspace (lib/info-fields). Loaded with the first stock chart that
+ * in the workspace (lib/info-fields). Smoothness is of the chart's own bars
+ * (lib/smooth-bars); an index or a coin has that row alone. Loaded with the first stock chart that
  * shows the box, not with the page: the box waits on the server's answers
  * anyway, and this asks for them in the same moment.
  *
  * panels/ChartPanel mounts it while the box is on for a stock, and places it.
  */
-import { createEffect, createResource, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from 'solid-js';
+import { engineRun, send } from '../engine/client';
+import type { ChartBars } from '../engine/protocol';
 import { authHeaders, session } from '../lib/owner';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 import { financialsOf, keyFigures } from '../lib/financials';
-import { shownFacts } from '../lib/info-fields';
 import { type ChartRoom, infoStyle } from '../lib/info-place';
 import { useFeed } from '../lib/live-market';
 import { healthFeed } from '../lib/market-feeds';
 import { stockExchange } from '../lib/markets';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
-import { circuitOf, facts, resultsFact, withCircuit } from '../lib/stock-info';
+import { measure, type SmoothWasm } from '../lib/smooth-bars';
+import { circuitOf, facts, resultsFact, shownFacts, smoothFact, withCircuit } from '../lib/stock-info';
+import { formatAlertTime } from '../lib/timezone';
+import { loadWasm } from '../lib/wasm-load';
+import smoothUrl from '../wasm/smooth/smooth.wasm?url';
 import { doc } from '../workspace/store';
 import StockInfoBox from './StockInfoBox';
 
+let module: Promise<SmoothWasm | null> | undefined;
+/** The measure (crates/smooth-wasm), once for every chart; asked for again after a failure. */
+const smoothWasm = () => (module ??= loadWasm<SmoothWasm>(smoothUrl).catch(() => ((module = undefined), null)));
+
 export default function ChartInfo(props: {
+  sid: string;
   market: string;
+  timeframe: string;
+  /** The chart's closed bars, once asked for; in a bar replay, those before its cursor. */
+  bars: ChartBars | null;
+  replaying: boolean;
   /** The last traded price, for the circuit limits' distance. */
   last: number | undefined;
   /** The stock's chart events, for its last results' move. */
@@ -88,20 +103,45 @@ export default function ChartInfo(props: {
   };
   // Which of its fields the box shows, one choice for every chart (the Info box row's gear).
   const infoOn = (field: string) => !doc.infoBox?.hidden.includes(field);
+  // Smoothness of the chart's own bars. A stock's daily chart says the Screener's own figure, today's day in it once
+  // the market has closed; in a replay, and on every other timeframe, it is worked out here, again with each bar that closes.
+  const ownBars = () => infoOn('Smoothness') && (!exchange() || (!!stockHealth() && (props.timeframe !== '1d' || props.replaying)));
+  createEffect(
+    on([ownBars, engineRun], ([own]) => {
+      if (!own) return;
+      let gone = false;
+      queueMicrotask(() => !gone && send({ t: 'watchBars', id: props.sid, on: true, by: 'info' }));
+      onCleanup(() => {
+        gone = true;
+        send({ t: 'watchBars', id: props.sid, on: false, by: 'info' });
+      });
+    }),
+  );
+  const [wasm] = createResource(
+    () => ownBars() || null,
+    smoothWasm,
+  );
+  const smooth = createMemo(() => {
+    const [x, b, tf] = [wasm(), props.bars, props.timeframe];
+    if (!ownBars() || !x || b?.market !== props.market || b.timeframe !== tf) return null;
+    const s = measure(x, b);
+    return s && (/[smh]$/.test(tf) ? smoothFact(s, tf, (ms) => formatAlertTime(ms), exchange() !== null) : smoothFact(s, tf));
+  });
   const rows = () => {
     const h = stockHealth();
+    if (!exchange()) return shownFacts(smooth() ? [smooth()!] : [], doc.infoBox);
     if (!h) return [];
     const fin = financials();
     const results = resultsFact(props.events);
-    return shownFacts([...withLiveRvol(withCircuit(facts(h, health.live()?.open), circuitAnswer(), props.last), liveRvol()), ...(fin?.market === props.market ? keyFigures(fin.company) : []), ...(results ? [results] : []), ...nextResultsFact()], doc.infoBox);
+    return shownFacts([...withLiveRvol(withCircuit(facts(h, health.live()?.open, ownBars() ? smooth() : undefined), circuitAnswer(), props.last), liveRvol()), ...(fin?.market === props.market ? keyFigures(fin.company) : []), ...(results ? [results] : []), ...nextResultsFact()], doc.infoBox);
   };
   /** Nothing left to show, every field turned off: the box hides itself. */
-  const empty = () => !!stockHealth() && !rows().length && !infoOn('sector') && !(infoOn('mtf') && mtfState());
+  const empty = () => (exchange() ? !!stockHealth() : !infoOn('Smoothness')) && !rows().length && (!exchange() || (!infoOn('sector') && !(infoOn('mtf') && mtfState())));
   createEffect(() => props.onEmpty(empty()));
   onCleanup(() => props.onEmpty(false));
   return (
-    <Show when={!empty() && stockHealth()}>
-      {(h) => <StockInfoBox health={h()} rows={rows()} sector={infoOn('sector')} mtf={infoOn('mtf') ? mtfState() : null} at={doc.infoBox?.at ?? 'tr'} style={infoStyle(doc.infoBox?.at ?? 'tr', props.room)} onHide={() => props.onHide()} />}
+    <Show when={!empty() && (exchange() ? stockHealth() : rows().length > 0)}>
+      <StockInfoBox health={stockHealth()} rows={rows()} sector={infoOn('sector')} mtf={infoOn('mtf') ? mtfState() : null} at={doc.infoBox?.at ?? 'tr'} style={infoStyle(doc.infoBox?.at ?? 'tr', props.room)} onHide={() => props.onHide()} />
     </Show>
   );
 }

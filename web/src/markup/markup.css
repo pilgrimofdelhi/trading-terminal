@@ -20,12 +20,12 @@ main.marking { isolation: isolate; }
 :root[data-shooting] .mk-bar { visibility: hidden; }
 
 /* A palette about as wide as it is tall: its bar to drag it by, the tools, what the mark is drawn with, what is done to it, the picture. */
-.mk-bar { position: fixed; z-index: 46; top: 60px; right: 84px; display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; width: 264px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; padding: 0 8px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 8px 28px var(--shade, #0009); }
+.mk-bar { position: fixed; z-index: 46; top: 60px; right: 84px; display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; width: 264px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; padding: 0 10px 10px; color: var(--text); }
 .mk-bar.placed { right: auto; }
-.mk-head { display: flex; flex: none; align-items: center; gap: 8px; margin: 0 -8px; padding: 0 10px; height: 28px; border-bottom: 1px solid var(--border); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.mk-head { display: flex; flex: none; align-items: center; gap: 8px; margin: 0 -10px; padding: 0 12px; height: 40px; border-bottom: 1px solid var(--border); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .mk-head:active { cursor: grabbing; }
 .mk-grip { flex: none; width: 10px; height: 14px; background: radial-gradient(circle, var(--dim) 1px, transparent 1.5px) 0 0 / 5px 5px; }
-.mk-name { font-size: .6875rem; font-weight: 600; }
+.mk-name { font-size: .8125rem; font-weight: 600; }
 .mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .mk-set { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
 .mk-tools { display: grid; flex: none; grid-template-columns: repeat(5, 1fr); }
@@ -40,7 +40,7 @@ main.marking { isolation: isolate; }
 .mk-acts { flex: none; }
 .mk-acts > .mk-w { margin-left: auto; }
 .mk-end { display: grid; flex: none; grid-template-columns: 1fr 1fr; gap: 4px; }
-.mk-b, .mk-w { display: flex; flex: none; align-items: center; justify-content: center; min-width: 28px; height: 28px; border-radius: 5px; color: var(--muted); }
+.mk-b, .mk-w { display: flex; flex: none; align-items: center; justify-content: center; min-width: 30px; height: 30px; border-radius: 8px; color: var(--muted); }
 .mk-w { padding: 0 8px; font-size: .6875rem; white-space: nowrap; }
 .mk-end .mk-w { border: 1px solid var(--border); color: var(--text); }
 .mk-b:hover:not(:disabled), .mk-w:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
@@ -59,7 +59,7 @@ main.marking { isolation: isolate; }
 /* A finger or a Pencil: targets it can hit. */
 @media (pointer: coarse) {
   .mk-bar { width: 320px; }
-  .mk-head { height: 36px; }
+  .mk-head { height: 40px; }
   .mk-b, .mk-w { min-width: 40px; height: 40px; }
   .mk-bar .mk-any { width: 38px; height: 32px; }
 }

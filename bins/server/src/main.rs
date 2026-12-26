@@ -89,6 +89,7 @@ mod trades;
 mod tradebook;
 mod training;
 mod vol;
+mod winner_study;
 mod workspaces;
 
 use std::net::SocketAddr;
@@ -516,7 +517,7 @@ async fn main() -> anyhow::Result<()> {
             // The automatic trade journal: built from the paper journal and Dhan's trade book, under {data}/journal (private).
             let auto_journal = journal::auto::AutoJournal::start(&cli.data_dir, intraday.clone());
             // Edge Lab: backtests over the stores, its runs under {data}/edgelab (private).
-            let edgelab = {
+            let (edgelab, winner_study) = {
                 let (data, intraday, indices_for_listing, indices_for_actions) = (cli.data_dir.clone(), intraday.clone(), indices.clone(), indices.clone());
                 let listing: edgelab::Listing = Arc::new(move || {
                     indices_for_listing.nse_stocks().map(|b| b.maps().2.into_iter().map(|(ticker, symbol)| (symbol, ticker)).collect()).unwrap_or_default()
@@ -533,14 +534,17 @@ async fn main() -> anyhow::Result<()> {
                 // For the Winners study: a year of delivery, and the days results came out.
                 let (of_delivery, of_results) = (indices.clone(), indices.clone());
                 let delivery: edgelab::Delivery = Arc::new(move || of_delivery.nse_stocks().map(|b| b.delivery_history()).unwrap_or_default());
+                let of_one = indices.clone();
+                let one: edgelab::DeliveryOf = Arc::new(move |ticker: &str| of_one.nse_stocks().and_then(|b| b.delivery_of(ticker)).unwrap_or_default());
                 let came: edgelab::Came = Arc::new(move |ticker: &str| {
                     let Some(b) = of_results.nse_stocks() else { return Default::default() };
                     results_days::candidates(&b.results_meetings_of(ticker), &b.announcements_of(ticker))
                 });
-                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_companies(companies.clone()).with_delivery(delivery.clone()).with_results(came.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
+                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_companies(companies.clone()).with_delivery(delivery.clone()).with_delivery_of(one.clone()).with_results(came.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
                 let (trade_settings, charges_path) = (trade.clone(), cli.data_dir.join("journal").join("charges.json"));
                 let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
-                let lab = edgelab::EdgeLab::open(&cli.data_dir, sources, defaults);
+                let lab = edgelab::EdgeLab::open(&cli.data_dir, sources.clone(), defaults);
+                let study = winner_study::WinnerStudy::open(&cli.data_dir, sources, lab.clone());
                 // Paper tracking goes on when a day's own files, the stocks' and the indices', are built.
                 let of_settled = indices.clone();
                 let settled: edgelab::tracking::Settled = Arc::new(move || {
@@ -549,7 +553,7 @@ async fn main() -> anyhow::Result<()> {
                     Some(([stocks.0, index.0], stocks.1.min(index.1)))
                 });
                 lab.tracks.follow(settled, brokers.clock.clone());
-                lab
+                (lab, study)
             };
             // Volatility forecasts after each daily build, under {data}/vol (private).
             let vol = {
@@ -581,6 +585,7 @@ async fn main() -> anyhow::Result<()> {
                 vol,
                 quality,
                 edgelab,
+                winner_study,
                 depth,
                 auto_journal,
                 tradebook: tradebook::Tradebook::new(&cli.data_dir),

@@ -6,7 +6,7 @@ import type { CaptureTitle } from './capture';
 import { groundOf, headOf, paintHead } from './picture-head';
 
 /** The head's height, CSS pixels. */
-const HEAD = 44;
+export const HEAD = 44;
 
 /** Stonky's logo, as the live chart shows it; none if it will not load. */
 async function logo(): Promise<HTMLImageElement | null> {

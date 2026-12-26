@@ -35,6 +35,7 @@ use traits::{EIGHT, PROFIT, SALES, SIGNS, STATES, Stock, TEN, TRAITS, on_year, r
 
 pub mod find;
 pub mod judge;
+pub mod stock;
 pub mod traits;
 
 /// Changes with what the study works out.
@@ -440,6 +441,23 @@ fn follow(s: &Stock, info: (&str, Option<&StockInfo>), torn: &[(usize, f64)], tr
 
 // ------------------------------------------------------------------ all of them
 
+/// The market on each week that is over; `index`: a price of every session.
+fn market_weeks(breadth: &Market, days: &[Day], index: &[DayBar]) -> Vec<MarketWeek> {
+    let mut by_week: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    days.iter().enumerate().for_each(|(i, d)| by_week.entry(find::week_of(*d)).or_default().push(i));
+    let known_weeks: BTreeSet<i64> = weeks(index, days).iter().map(|w: &Week| w.id).collect();
+    by_week
+        .into_iter()
+        .filter(|(id, _)| known_weeks.contains(id))
+        .map(|(_, at)| {
+            let last = at[at.len() - 1];
+            let a_day = |v: &[u32]| to(at.iter().map(|i| v[*i]).sum::<u32>() as f64 / at.len() as f64, 1);
+            let [above20, above50, above200] = [0, 1, 2].map(|k| breadth.above[k][last].map(|v| to(v, 1)));
+            MarketWeek { day: day_str(days[last]), above20, above50, above200, up4: a_day(&breadth.up4), down4: a_day(&breadth.down4) }
+        })
+        .collect()
+}
+
 /// What a case is, of those looked at.
 type Word<'a> = dyn Fn(&Case) -> Option<&'static str> + 'a;
 
@@ -521,6 +539,43 @@ fn choose(early: &[(Vec<Point>, Judged)], cases: &[Case], word: &Word) -> Vec<(u
     out
 }
 
+/// The sectors a stock is read among. An industry and a sector may have one name: the screens read the industry's, else the
+/// sector's.
+fn groups_of(info: Option<&StockInfo>) -> [Option<String>; 2] {
+    [info.and_then(|s| s.industry.as_ref()).map(|g| format!("i:{g}")), info.and_then(|s| s.sector.as_ref()).map(|g| format!("s:{g}"))]
+}
+
+/// Every company once: its trends, and of all of them the ratings and the market by session.
+fn survey(stocks: &Stocks, infos: &std::collections::HashMap<String, StockInfo>, cancel: &AtomicBool, report: &dyn Fn(usize)) -> Result<(Vec<Scan>, Ratings, Market), RunError> {
+    let (market, sessions) = (&stocks.market, stocks.market.days.len());
+    let groups: BTreeSet<String> = stocks.names.iter().flat_map(|n| groups_of(infos.get(n)).into_iter().flatten()).collect();
+    let tally = Tally::new(sessions, groups.into_iter());
+    let scans: Vec<Scan> = each(stocks.names.len(), cancel, report, |i| {
+        let bars = (stocks.bars)(i);
+        find::scan(&Path::new(&bars, market), market, &groups_of(infos.get(&stocks.names[i])), &tally)
+    })?;
+    let ratings = Ratings::new(sessions, &scans);
+    Ok((scans, ratings, Market::new(tally, market)))
+}
+
+/// All that is read of one stock, for `with`: the days its price tore apart, and whether it stopped trading.
+#[allow(clippy::too_many_arguments)]
+fn read<T>(src: &dyn DataSource, name: &str, info: Option<&StockInfo>, bars: &[DayBar], market: &Calendar, breadth: &Market, ratings: &Ratings, delivery: &[(Day, f64, f64)], lag: i64, with: impl FnOnce(&Stock, &[(usize, f64)], bool) -> T) -> T {
+    let days = &market.days;
+    let p = Path::new(bars, market);
+    let (seen, wk) = (seen_of(bars), weeks(bars, days));
+    let average = averages(&wk);
+    // A company that has left: its ticker may be another's by now, and no page of its results is kept.
+    let kept = |of: &dyn Fn(&str) -> Option<Vec<crate::data::Quarter>>| info.and_then(|s| of(&s.symbol)).unwrap_or_default();
+    let (quarters, years) = (kept(&|s| src.quarters(s)), kept(&|s| src.years(s)));
+    let results = if quarters.is_empty() && years.is_empty() { Vec::new() } else { src.results_days(name, bars) };
+    let (pivot, snort) = traits::marks(&seen);
+    let sector = groups_of(info).iter().flatten().find_map(|g| breadth.groups.get(g)).map(Vec::as_slice);
+    let s = Stock { p: &p, seen: &seen, weeks: &wk, average: &average, pivot, snort, quarters: reports(&quarters, &results, Some(lag)), years: reports(&years, &results, None), delivery, sector, market: breadth, ratings };
+    let gone = days.last().is_some_and(|l| bars.last().is_some_and(|b| l - b.day > FRESH));
+    with(&s, &trade::torn(bars), gone)
+}
+
 pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<RunResult, RunError> {
     let tell = |phase: &str, done: usize, total: usize| progress(Progress { phase: phase.into(), done, total, ..Progress::default() });
     let (stocks, left_companies) = everyone(src, cancel, &tell)?;
@@ -528,19 +583,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let (days, n) = (&market.days, stocks.names.len());
     let sessions = days.len();
     let infos: std::collections::HashMap<String, StockInfo> = src.companies().into_iter().map(|s| (s.symbol.clone(), s)).collect();
-    // An industry and a sector may have one name: the screens read the industry's, else the sector's.
-    let groups_of = |i: usize| -> [Option<String>; 2] {
-        let info = infos.get(&stocks.names[i]);
-        [info.and_then(|s| s.industry.as_ref()).map(|g| format!("i:{g}")), info.and_then(|s| s.sector.as_ref()).map(|g| format!("s:{g}"))]
-    };
-    let groups: BTreeSet<String> = (0..n).flat_map(|i| groups_of(i).into_iter().flatten()).collect();
-    let tally = Tally::new(sessions, groups.into_iter());
-    let scans: Vec<Scan> = each(n, cancel, &|d| tell("winfind", d, n), |i| {
-        let bars = (stocks.bars)(i);
-        find::scan(&Path::new(&bars, market), market, &groups_of(i), &tally)
-    })?;
-    let ratings = Ratings::new(sessions, &scans);
-    let breadth = Market::new(tally, market);
+    let (scans, ratings, breadth) = survey(&stocks, &infos, cancel, &|d| tell("winfind", d, n))?;
     let mut left = LeftOut::default();
     let mut found: Vec<(usize, Vec<(find::Trend, find::Hit)>)> = Vec::new();
     for (i, scan) in scans.into_iter().enumerate() {
@@ -562,21 +605,10 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let followed = each(found.len(), cancel, &|d| tell("winread", d, found.len()), |k| {
         let (i, trends) = &found[k];
         let (name, bars) = (&stocks.names[*i], (stocks.bars)(*i));
-        let p = Path::new(&bars, market);
-        let (seen, wk) = (seen_of(&bars), weeks(&bars, days));
-        let average = averages(&wk);
-        let info = infos.get(name);
-        // A company that has left: its ticker may be another's by now, and no page of its results is kept.
-        let kept = |of: &dyn Fn(&str) -> Option<Vec<crate::data::Quarter>>| info.and_then(|s| of(&s.symbol)).unwrap_or_default();
-        let (quarters, years) = (kept(&|s| src.quarters(s)), kept(&|s| src.years(s)));
-        let results = if quarters.is_empty() && years.is_empty() { Vec::new() } else { src.results_days(name, &bars) };
-        let (pivot, snort) = traits::marks(&seen);
-        let sector = groups_of(*i).iter().flatten().find_map(|g| breadth.groups.get(g)).map(Vec::as_slice);
-        let s = Stock { p: &p, seen: &seen, weeks: &wk, average: &average, pivot, snort, quarters: reports(&quarters, &results, Some(cfg.fundamentals_lag_days)), years: reports(&years, &results, None), delivery: delivery.get(name).map_or(&[], Vec::as_slice), sector, market: &breadth, ratings: &ratings };
-        let torn = trade::torn(&bars);
-        let gone = days.last().is_some_and(|l| bars.last().is_some_and(|b| l - b.day > FRESH));
-        let all: Vec<Followed> = trends.iter().map(|(t, h)| follow(&s, (name, info), &torn, t, h, gone)).collect();
-        (*i as u32, [!quarters.is_empty(), !years.is_empty()], all)
+        read(src, name, infos.get(name), &bars, market, &breadth, &ratings, delivery.get(name).map_or(&[], Vec::as_slice), cfg.fundamentals_lag_days, |s, torn, gone| {
+            let all: Vec<Followed> = trends.iter().map(|(t, h)| follow(s, (name, infos.get(name)), torn, t, h, gone)).collect();
+            (*i as u32, [!s.quarters.is_empty(), !s.years.is_empty()], all)
+        })
     })?;
     tell("winjudge", 0, 1);
     let mut cases: Vec<Case> = Vec::new();
@@ -683,19 +715,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         rise: told(&|r| Some(r.rise)),
         back: told(&|r| r.back),
     };
-    let mut by_week: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-    days.iter().enumerate().for_each(|(i, d)| by_week.entry(find::week_of(*d)).or_default().push(i));
-    let known_weeks: BTreeSet<i64> = weeks(&src.index_daily(), days).iter().map(|w: &Week| w.id).collect();
-    let market_weeks = by_week
-        .into_iter()
-        .filter(|(id, _)| known_weeks.contains(id))
-        .map(|(_, at)| {
-            let last = at[at.len() - 1];
-            let a_day = |v: &[u32]| to(at.iter().map(|i| v[*i]).sum::<u32>() as f64 / at.len() as f64, 1);
-            let [above20, above50, above200] = [0, 1, 2].map(|k| breadth.above[k][last].map(|v| to(v, 1)));
-            MarketWeek { day: day_str(days[last]), above20, above50, above200, up4: a_day(&breadth.up4), down4: a_day(&breadth.down4) }
-        })
-        .collect();
+    let market_weeks = market_weeks(&breadth, days, &src.index_daily());
     let torn_days = mine::torn_list(&stocks.names, torn.into_iter());
     let result = WinnersResult {
         from: day_str(days[0]),

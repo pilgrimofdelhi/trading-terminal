@@ -66,6 +66,8 @@ const PANELS = [
   ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
   ['chart-pine', { type: 'chart', studies: 'fx-tradoor.emaribbon,fx-tradoor.dpz,fx-tradoor.rsiribbon,fx-tradoor.trendstrength' }],
   ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
+  // An index's chart with the info box turned on: Smoothness alone.
+  ['chart-index-info', { type: 'chart', market: 'index:NIFTY_BANK_NSEI', link: null, infoShut: false }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
@@ -107,6 +109,8 @@ const PANELS = [
   ['edgelab-tracking', { type: 'edgelab', tab: 'tracking' }],
   ['edgelab-parts', { type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }],
   ['edgelab-my-entry', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }],
+  ['winnerstudy', { type: 'winnerstudy', market: 'index:CO16_NS' }],
+  ['winnerstudy-eye', { type: 'winnerstudy', market: 'index:CO16_NS', ws: { mode: 'eye' } }],
   ['edgelab-winners', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
@@ -404,8 +408,25 @@ const SCENES = [
     await page.locator('.sdr .tp-btn', { hasText: /order/i }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }],
+  ['symbol-search', '.dialog.ss', async (page) => {
+    await page.keyboard.press('Control+k');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(900);
+  }],
+  ['indicators', '.dialog.picker', async (page) => {
+    await page.keyboard.press('/');
+    await page.waitForTimeout(900);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-menu', '.menu.at-point', async (page) => {
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
+    await page.waitForTimeout(500);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
   // The Screener's Export menu, under its button, on the screen whatever its width.
+  // Smoothness's filter, and the Screener with its six months' column.
+  ['smoothness-menu', '.sm-menu', click('.tabs .panelbody .sm-btn'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],
   ['screener-export-menu', '.sc-exp-menu', click('.tabs .panelbody .sc-exp'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],
   // Holdings → Analytics' Export dialog.
   ['analytics-export', '.ta-exp', click('.tabs .panelbody .ta-export'), { doc: workspaceWith({ type: 'holdings', source: 'csv', view: 'analytics' }) }],
@@ -446,6 +467,8 @@ const SCENES = [
     await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
     await page.waitForTimeout(500);
   }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }) }],
+  ['winnerstudy-export', '.wsx', click('.ws-head .el-btn'), { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
+  ['winnerstudy-settings', '.cs-dialog', async (page) => { await click('.ws-pop > button')(page); await page.locator('.ws-show button', { hasText: 'All settings' }).click(); await page.waitForTimeout(1200); }, { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
   ['edgelab-winners-story', '.wn-strips', async (page) => {
     await page.locator('.wn-cases .pick').first().click({ timeout: 6000 });
     await page.waitForSelector('.wn-strips', { timeout: 6000 });
@@ -562,7 +585,7 @@ const SCENES = [
     const box = await page.locator('.chartcol canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(800);
-    await page.locator('.chartcol .menu button', { hasText: 'Sell limit at' }).first().click({ timeout: 4000 });
+    await page.locator('.menu.at-point button', { hasText: 'Sell limit at' }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-advanced', '.ct-dock', async (page) => {
