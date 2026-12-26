@@ -65,14 +65,14 @@ range, so every tight base reads as choppy, which is what a swing trader waits f
 
 ## How the marks were set
 
-By eye on NSE's own daily files, December 2024 to 24 December 2026: 1,910
+By eye on NSE's own daily files, December 2024 to 24 December 2026: 1,900
 liquid stocks (₹20 and ₹50 lakh a day), with sheets of 40 charts at a time
-sorted by the number.
+sorted by the number. As the server then works them out:
 
 | | Very smooth | Smooth | Average | Choppy | Very choppy | Hard to trade | Too new |
 |---|---|---|---|---|---|---|---|
-| All liquid | 5% | 7% | 14% | 30% | 35% | 2% | 7% |
-| Up 30% or more in the year (350) | 13% | 18% | 29% | 27% | 9% | 5% | – |
+| All liquid | 5% | 7% | 15% | 30% | 34% | 2% | 7% |
+| Up 30% or more in the year (389) | 14% | 17% | 29% | 25% | 10% | 5% | – |
 
 Most stocks went nowhere in that year, and a stock going nowhere is choppy; the
 words are spread for the ones that rose. From one day to the next the number

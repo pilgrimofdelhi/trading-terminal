@@ -438,6 +438,7 @@ const SCENES = [
   // Holdings → Analytics' Export: what the file holds, over the panel.
   ['analytics-export', '.ta-exp', { type: 'holdings', source: 'csv', view: 'analytics' }, click('.tabs .panelbody .ta-export', 1500)],
   // The Screener's Export menu: a picture or a CSV of the list.
+  ['smoothness-menu', '.sm-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sm-btn', 600)],
   ['screener-export-menu', '.sc-exp-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sc-exp', 600)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
   ['symbol-search', '.dialog', { type: 'chart' }, async (page) => {

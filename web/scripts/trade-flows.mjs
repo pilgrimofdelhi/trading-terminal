@@ -95,6 +95,9 @@
  *   is written to the server and still so after a reload; the panel says it
  *   applies to Auto mode's own orders too.
  *
+ * - Smoothness: the info box's row after ATR; the Screener's column and its sort, "Hide choppy stocks" and a least
+ *   number, the six months' column, kept over a reload and shared with Market Pulse (--smooth-shot DIR keeps pictures).
+ *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
  *   the list as shown; a long list in pages.
@@ -2159,8 +2162,8 @@ async function infoBoxFields(browser) {
   check('info box: six places, each inside the chart and on its side', inside && sides && seen.tl.underLegend && seen.br.top >= seen.mr.top && seen.mr.top >= seen.tr.top && seen.bl.bottom < seen.tl.bottom + 1, JSON.stringify(seen));
   await page.locator('.info-settings .info-at select').selectOption('br');
   const listed = await page.locator('.info-settings .dplot[data-field]').count();
-  check('info box: the settings list a box per field, every one ticked', listed === 21 && (await page.locator('.info-settings .dplot input:checked').count()) === 21, `${listed}`);
-  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 21);
+  check('info box: the settings list a box per field, every one ticked', listed === 22 && (await page.locator('.info-settings .dplot input:checked').count()) === 22, `${listed}`);
+  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 22);
   await field('RVol').uncheck();
   // By keyboard: the focus on Sector's box, Space unticks it.
   await field('sector').focus();
@@ -3823,6 +3826,62 @@ async function ticketSliders(browser) {
   check('ticket sliders: the order sent is the plan', !!body && body.side === 'buy' && body.kind === 'limit' && body.qty === qty && Math.abs(body.stop - shownStop) < 0.001 && Math.abs(body.target - shownTarget) < 0.001 && Math.abs(body.price - entry) < 0.001 && /^st-/.test(body.tag ?? ''), JSON.stringify(body));
   check('ticket sliders: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
+}
+
+/**
+ * Smoothness (lib/smoothness): the info box's row after ATR; the Screener's column, sorted; "Hide choppy stocks",
+ * off to begin with, then choppy, falling and hard-to-trade stocks gone and counted, one too new to judge kept, the
+ * choice there after a reload and in Market Pulse; a least number; the six months as a column.
+ */
+async function smoothnessFlow(browser) {
+  const box = await open(browser, CHART, async () => null);
+  await box.page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 10_000 });
+  const facts = await box.page.evaluate(() => [...document.querySelectorAll('.chartcol .stock-info .si-row')].map((r) => [r.children[0].textContent, r.children[1].textContent, r.getAttribute('data-tip')]));
+  const at = facts.findIndex((f) => f[0] === 'Smoothness');
+  check('smoothness: the info box has it after ATR', at > 0 && facts[at - 1][0] === 'ATR' && /^(Very smooth|Smooth|Average|Choppy|Very choppy|Hard to trade)(, \w+)? · \d+$/.test(facts[at][1]), facts.map((f) => f.slice(0, 2).join(' ')).join(' | '));
+  check('smoothness: its parts and six months on hover', /straightness \d+.*pullbacks|bounces \d+.*progress \d+/.test(facts[at]?.[2] ?? '') && facts[at][2].includes('Last 6 months'), facts[at]?.[2]);
+  const shotDir = args.includes('--smooth-shot') ? args[args.indexOf('--smooth-shot') + 1] : null;
+  if (shotDir) {
+    await box.page.locator('.stock-info .si-row', { hasText: 'Smoothness' }).hover();
+    await box.page.waitForTimeout(900);
+    await box.page.screenshot({ path: `${shotDir}/info-box.png` });
+  }
+  await box.context.close();
+
+  const { context, page, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'minervini' }, async () => null);
+  await page.waitForSelector('.sc-row', { timeout: 10_000 });
+  const column = (n) => page.evaluate((k) => [...document.querySelectorAll('.sc-row')].map((r) => r.children[k].textContent), n);
+  const all = await column(5);
+  check('smoothness: a figure a row, ↓ after one that fell, – for one too new', all.length === 14 && all.includes('88') && all.includes('67↓') && all.includes('–'), all.join(' '));
+  await page.locator('.sc-head .sc-sort', { hasText: 'Smooth' }).click();
+  const sorted = (await column(5)).map((v) => (v === '–' ? -1 : parseInt(v, 10)));
+  check('smoothness: sorts, the smoothest first', sorted.every((v, i) => !i || v <= sorted[i - 1]), sorted.join(' '));
+  const btn = page.locator('.sc .sm-btn');
+  await btn.click();
+  if (shotDir) await page.screenshot({ path: `${shotDir}/screener-menu.png` });
+  await page.locator('.sm-menu').getByLabel('Hide choppy stocks').check();
+  const kept = await column(5);
+  check('smoothness: hidden, the choppy, the falling and the hard to trade; the rest and the new stay', kept.join(' ') === '88 88 48 48 – –' && /^8 choppy hidden/.test(await btn.innerText()), `${kept.join(' ')} · ${await btn.innerText()}`);
+  await page.locator('.sm-menu').getByLabel('Smoothness at least').fill('60');
+  await page.keyboard.press('Tab');
+  check('smoothness: at least 60 over the year', (await column(5)).join(' ') === '88 88', (await column(5)).join(' '));
+  await page.locator('.sm-menu').getByLabel('6-month column').check();
+  check('smoothness: the six months a column of their own', (await column(6)).join(' ') === '28 28' && (await page.locator('.sc-head').innerText()).includes('6M'), (await column(6)).join(' '));
+  await page.reload();
+  await page.waitForSelector('.sc-row', { timeout: 15_000 });
+  check('smoothness: kept over a reload', (await column(5)).join(' ') === '88 88', (await column(5)).join(' '));
+  await page.locator('.sc .sm-btn').click();
+  await page.locator('.sm-menu button', { hasText: 'Show every stock' }).click();
+  await page.keyboard.press('Escape');
+  check('smoothness: every stock back, the column left', (await page.locator('.sc-row').count()) === 14 && (await page.locator('.sc-list.sc-six').count()) === 1 && (await page.locator('.sm-menu').count()) === 0);
+  if (shotDir) await page.screenshot({ path: `${shotDir}/screener.png` });
+  check('smoothness: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+
+  const pulse = await open(browser, { type: 'pulse' }, async () => null, { 'tradoor:smooth-filter': '{"hide":true}' });
+  await pulse.page.waitForSelector('.pl-wide .pl-score', { timeout: 10_000 });
+  check('smoothness: Market Pulse’s Top Picks hide them too', (await pulse.page.locator('.pl-wide .pl-score').count()) === 4 && /^4 choppy hidden/.test(await pulse.page.locator('.pl-wide .sm-btn').innerText()), await pulse.page.locator('.pl-wide').innerText());
+  await pulse.context.close();
 }
 
 /**
@@ -7595,7 +7654,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['winner study module', winnerStudy], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['winner study module', winnerStudy], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

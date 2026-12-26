@@ -408,6 +408,8 @@ const SCENES = [
   }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
   // The Screener's Export menu, under its button, on the screen whatever its width.
+  // Smoothness's filter, and the Screener with its six months' column.
+  ['smoothness-menu', '.sm-menu', click('.tabs .panelbody .sm-btn'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],
   ['screener-export-menu', '.sc-exp-menu', click('.tabs .panelbody .sc-exp'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],
   // Holdings → Analytics' Export dialog.
   ['analytics-export', '.ta-exp', click('.tabs .panelbody .ta-export'), { doc: workspaceWith({ type: 'holdings', source: 'csv', view: 'analytics' }) }],

@@ -7,9 +7,8 @@ import { createResource, For, Show } from 'solid-js';
 import type { Health } from '../lib/holdings';
 import { Icon } from '../lib/icons';
 import { tl } from '../lib/i18n';
-import { shownFacts } from '../lib/info-fields';
 import { authHeaders } from '../lib/owner';
-import { classLine, type Fact } from '../lib/stock-info';
+import { classLine, type Fact, shownFacts } from '../lib/stock-info';
 import { volFact, volRowOf } from '../lib/vol-fact';
 import { doc } from '../workspace/store';
 
@@ -29,9 +28,9 @@ export default function StockInfoBox(props: {
   const rows = () => {
     const v = vol.latest;
     if (!v || v.market !== props.health.market) return props.rows;
-    // After ATR, its neighbour, where the box's own order is kept; a placed order sorts it anyway.
+    // After ATR and Smoothness, its neighbours, where the box's own order is kept; a placed order sorts it anyway.
     const rows = [...props.rows];
-    const at = rows.findIndex((r) => r.label === 'ATR');
+    const at = rows.findLastIndex((r) => r.label === 'ATR' || r.label === 'Smoothness');
     rows.splice(at < 0 ? rows.length : at + 1, 0, volFact(v));
     return shownFacts(rows, doc.infoBox);
   };

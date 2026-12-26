@@ -10,6 +10,7 @@
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { KeyedFor } from '../components/KeyedFor';
 import { MarketNote } from '../components/MarketNote';
+import { SmoothCell, SmoothFilterButton } from '../components/Smoothness';
 import { MarketLogo } from '../lib/exchanges';
 import { loadHoldings, marketOfHolding, positions, summarise } from '../lib/holdings';
 import { calendarOf, dealCrores, dealsOf, whenFrom } from '../lib/calendar';
@@ -18,6 +19,7 @@ import { sessionAt } from '../lib/market-clock';
 import { istDay } from '../lib/screen-export';
 import { useFeed } from '../lib/live-market';
 import { breadthFeed, healthFeed, screensFeed, sectorsFeed } from '../lib/market-feeds';
+import { keeps, smoothFilter } from '../lib/smoothness';
 import { tl } from '../lib/i18n';
 import type { PulsePanelState } from '../workspace/model';
 import { doc, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
@@ -102,7 +104,8 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
     return list.filter((d) => d.at === latest).sort((a, b) => dealCrores(b) - dealCrores(a)).slice(0, 10);
   });
   const topPicks = () => screens.value()?.screens.find((s) => s.id === 'top-picks');
-  const picks = createMemo(() => (topPicks()?.hits ?? []).slice(0, 10));
+  const steady = createMemo(() => (topPicks()?.hits ?? []).filter((h) => keeps(smoothFilter(), h.smooth)));
+  const picks = createMemo(() => steady().slice(0, 10));
   const marketNote = createMemo(() => topPicks()?.market);
   const orders = createMemo(() => (ok(news) ?? []).filter((f) => f.category === 'order').slice(0, 8));
   const results = createMemo(() => (ok(news) ?? []).filter((f) => f.category === 'results').slice(0, 8));
@@ -245,9 +248,9 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
           </section>
           <section class="pl-card pl-wide">
             <h4>
-              ★ {tl('Top Picks')} <span class="dim">{tl('the day’s best, scored out of 100')}</span>
+              ★ {tl('Top Picks')} <span class="dim">{tl('the day’s best, scored out of 100')}</span> <SmoothFilterButton hidden={(topPicks()?.hits.length ?? 0) - steady().length} />
             </h4>
-            <Show when={picks().length} fallback={<p class="dim">{tl('No Top Picks yet: the screens are built after each evening’s Bhavcopy.')}</p>}>
+            <Show when={picks().length} fallback={<p class="dim">{topPicks()?.hits.length ? tl('Every stock here is choppy or not rising: “Hide choppy” hides them.') : tl('No Top Picks yet: the screens are built after each evening’s Bhavcopy.')}</p>}>
               <KeyedFor each={picks()} by={(h) => h.market}>
                 {(h) => (
                   <button class="pl-row pl-link" onClick={() => open(h().market)} data-tip={h().pick?.why}>
@@ -261,6 +264,10 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
                     </span>
                     <span class="num" classList={{ bull: h().change > 0, bear: h().change < 0 }}>{signed(h().change)}</span>
                     <span class="num dim">RS {h().rs ?? '–'}</span>
+                    <span class="num dim">
+                      <span class="pl-word">{tl('Smooth')} </span>
+                      <SmoothCell of={h().smooth} />
+                    </span>
                   </button>
                 )}
               </KeyedFor>

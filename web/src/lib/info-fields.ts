@@ -10,7 +10,6 @@
  * The fields left out are kept, not the ones shown: a workspace saved before
  * there was a choice, and a field added later, show.
  */
-import type { Fact } from './stock-info';
 
 /** Where the box stands in the price pane; the top right unless chosen (lib/info-place). */
 export type InfoPlace = 'tl' | 'tr' | 'ml' | 'mr' | 'bl' | 'br';
@@ -44,9 +43,3 @@ export function readInfoPrefs(raw: unknown): InfoPrefs {
 }
 
 export const isShown = (p: InfoPrefs, field: string): boolean => !p.hidden.includes(field);
-
-/** The box's rows, the hidden ones left out (no gap: the box shrinks) and the rest in the order chosen; a row not in it keeps its place after them. */
-export function shownFacts<T extends Pick<Fact, 'label'>>(rows: readonly T[], p: InfoPrefs = defaultInfoPrefs()): T[] {
-  const place = (r: T) => (p.order.indexOf(r.label) + 99) % 99;
-  return rows.filter((r) => isShown(p, r.label)).sort((a, b) => place(a) - place(b));
-}

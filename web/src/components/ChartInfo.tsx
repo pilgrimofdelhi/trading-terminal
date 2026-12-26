@@ -13,14 +13,13 @@ import { createEffect, createResource, createSignal, onCleanup, Show } from 'sol
 import { authHeaders, session } from '../lib/owner';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 import { financialsOf, keyFigures } from '../lib/financials';
-import { shownFacts } from '../lib/info-fields';
 import { type ChartRoom, infoStyle } from '../lib/info-place';
 import { useFeed } from '../lib/live-market';
 import { healthFeed } from '../lib/market-feeds';
 import { stockExchange } from '../lib/markets';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
-import { circuitOf, facts, resultsFact, withCircuit } from '../lib/stock-info';
+import { circuitOf, facts, resultsFact, shownFacts, withCircuit } from '../lib/stock-info';
 import { doc } from '../workspace/store';
 import StockInfoBox from './StockInfoBox';
 

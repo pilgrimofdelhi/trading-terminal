@@ -1,5 +1,6 @@
 import { assert, assertEquals } from 'jsr:@std/assert';
-import { defaultInfoPrefs, isShown, readInfoPrefs, shownFacts } from './info-fields.ts';
+import { defaultInfoPrefs, isShown, readInfoPrefs } from './info-fields.ts';
+import { shownFacts } from './stock-info.ts';
 import { allOff, FIELDS, HEAD, isDefault, moveField, rowOrder, setShown, settingsOrder, showAll } from './info-field-edits.ts';
 import { indiaWorkspace, validate } from '../workspace/model.ts';
 
@@ -17,9 +18,9 @@ Deno.test('the default shows every field, in the box’s own order', () => {
 });
 
 Deno.test('every row the box can show has a field in the settings, in the box’s order', () => {
-  // The box's own labels (lib/stock-info facts, dhanCircuitFacts; lib/vol volFact, placed after ATR by components/StockInfoBox;
+  // The box's own labels (lib/stock-info facts, dhanCircuitFacts; lib/vol volFact, placed after ATR and Smoothness by components/StockInfoBox;
   // lib/financials keyFigures; resultsFact; Next results).
-  const known = ['M.Cap', 'Circuit', 'To circuit', 'RS', 'RVol', 'Delivery', 'ADR', 'ATR', 'Exp. move', '52w high', '52w low', 'Trend', 'P/E', 'ROE · ROCE', 'Qtr YoY', 'Debt/Equity', 'Promoters', 'Results move', 'Next results'];
+  const known = ['M.Cap', 'Circuit', 'To circuit', 'RS', 'RVol', 'Delivery', 'ADR', 'ATR', 'Smoothness', 'Exp. move', '52w high', '52w low', 'Trend', 'P/E', 'ROE · ROCE', 'Qtr YoY', 'Debt/Equity', 'Promoters', 'Results move', 'Next results'];
   assertEquals(KEYS, [...HEAD, ...known]);
 });
 
@@ -63,4 +64,13 @@ Deno.test('rows move up and down, header fields and edges stay, back in place is
   assertEquals(moveField(defaultInfoPrefs(), 'M.Cap', -1), defaultInfoPrefs());
   assertEquals(moveField(defaultInfoPrefs(), 'Next results', 1), defaultInfoPrefs());
   assert(isDefault(moveField(p, 'RVol', 1)), 'moved back: nothing stored');
+});
+
+Deno.test('an order chosen before the box had Smoothness: the row stands after ATR, in the box and its settings', () => {
+  const old = { hidden: [], order: ['ATR', ...KEYS.filter((k) => ![...HEAD, 'ATR', 'Smoothness'].includes(k))] };
+  const rows = [...box.slice(0, 7), row('Smoothness'), ...box.slice(7)];
+  assertEquals(labels(shownFacts(rows, old)).slice(0, 3), ['ATR', 'Smoothness', 'M.Cap']);
+  assertEquals(rowOrder(old).slice(0, 3), ['ATR', 'Smoothness', 'M.Cap']);
+  // Moved once, it is kept where it was put.
+  assertEquals(rowOrder(moveField(old, 'Smoothness', -1)).slice(0, 2), ['Smoothness', 'ATR']);
 });

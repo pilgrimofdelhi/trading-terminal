@@ -4,6 +4,7 @@
  * (components/InfoBoxSettings), not with the page.
  */
 import type { InfoPrefs } from './info-fields';
+import { orderOf } from './stock-info';
 
 /** The box's header line: the sector and industry, and the MTF chip. They keep their place. */
 export const HEAD = ['sector', 'mtf'];
@@ -20,6 +21,7 @@ export const FIELDS: [field: string, name: string, tip: string][] = [
   ['Delivery', 'Delivery %', 'Share of the last day’s volume taken into demat, and its 20-day average'],
   ['ADR', 'ADR', 'Average daily range over 20 days, high to low, in percent'],
   ['ATR', 'ATR', '14-day average true range, in rupees and as a share of the price'],
+  ['Smoothness', 'Smoothness', 'How steadily it moved over the last year, 0 (whips up and down) to 100 (a clean grind); six months on hover'],
   ['Exp. move', 'Expected move', 'How far it normally moves in a session, ± in percent and rupees: the volatility forecast for the next one (for this server’s owner)'],
   ['52w high', '52-week high', 'How far below the year’s high it closed'],
   ['52w low', '52-week low', 'How far above the year’s low it closed'],
@@ -37,7 +39,7 @@ const ROWS = KEYS.filter((k) => !HEAD.includes(k));
 
 /** The rows in the order the box shows them: those placed, then the rest in their own order. */
 export function rowOrder(p: InfoPrefs): string[] {
-  const placed = p.order.filter((k) => ROWS.includes(k));
+  const placed = orderOf(p).filter((k) => ROWS.includes(k));
   return [...placed, ...ROWS.filter((k) => !placed.includes(k))];
 }
 

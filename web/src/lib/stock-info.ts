@@ -4,6 +4,8 @@
  * indicator (crates/frost-script sources/delivery.frost).
  */
 import type { Health } from './holdings';
+import { defaultInfoPrefs, type InfoPrefs, isShown } from './info-fields';
+import { smoothText, smoothTip, smoothTone } from './smoothness';
 
 export interface Fact {
   label: string;
@@ -12,6 +14,19 @@ export interface Fact {
   tone?: 'up' | 'down';
   /** A class of its own for the value, e.g. live RVol's `rv-hot` (lib/rvol). */
   cls?: string;
+}
+
+/** An order chosen before the box had Smoothness: the row after ATR, its neighbour, not at the foot. */
+export function orderOf(p: InfoPrefs): string[] {
+  const at = p.order.indexOf('ATR') + 1;
+  return at && !p.order.includes('Smoothness') ? [...p.order.slice(0, at), 'Smoothness', ...p.order.slice(at)] : p.order;
+}
+
+/** The box's rows, the hidden ones left out (no gap: the box shrinks) and the rest in the order chosen; a row not in it keeps its place after them. */
+export function shownFacts<T extends Pick<Fact, 'label'>>(rows: readonly T[], p: InfoPrefs = defaultInfoPrefs()): T[] {
+  const order = orderOf(p);
+  const place = (r: T) => (order.indexOf(r.label) + 99) % 99;
+  return rows.filter((r) => isShown(p, r.label)).sort((a, b) => place(a) - place(b));
 }
 
 /** ₹ crores, as Indian markets write it: `₹1.23 L Cr` from a lakh crore, else `₹12,345 Cr`. */
@@ -49,6 +64,7 @@ export function facts(h: Health, open = false): Fact[] {
   if (h.delivery != null) out.push({ label: 'Delivery', value: `${h.delivery.toFixed(0)}%${h.delivery_avg != null ? ` · avg ${h.delivery_avg.toFixed(0)}%` : ''}`, tip: 'Share of the last day’s volume taken into demat (not intraday), and its 20-day average (NSE)', tone: h.delivery_avg != null && h.delivery > h.delivery_avg * 1.3 ? 'up' : undefined });
   if (h.adr != null) out.push({ label: 'ADR', value: `${h.adr.toFixed(1)}%`, tip: 'Average daily range over 20 days: how far it usually swings in a day, high to low' });
   if (h.atr != null) out.push({ label: 'ATR', value: `${price(h.atr)} (${((h.atr / h.close) * 100).toFixed(1)}%)`, tip: '14-day average true range, in rupees and as a share of the price: a common stop distance is 1.5–2× this' });
+  if (h.smooth) out.push({ label: 'Smoothness', value: smoothText(h.smooth), tip: smoothTip(h.smooth), tone: smoothTone(h.smooth) });
   if (h.high52 > 0) out.push({ label: '52w high', value: pct((h.close / h.high52 - 1) * 100), tip: `Below the year’s high of ${price(h.high52)}`, tone: h.close >= h.high52 * 0.95 ? 'up' : undefined });
   if (h.low52 > 0) out.push({ label: '52w low', value: pct((h.close / h.low52 - 1) * 100, 0), tip: `Above the year’s low of ${price(h.low52)}` });
   const trend = h.template ? 'Stage 2 ✓' : h.sma200 != null ? (h.close > h.sma200 ? (h.rising200 ? 'Above rising 200D' : 'Above 200D') : 'Below 200D') : null;
