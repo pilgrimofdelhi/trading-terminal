@@ -1,0 +1,255 @@
+/** Pieces of the Winner Study beside its chart: how the stock behaves, one trend's setup day, every trend in a table, and the owner's own tags and notes. */
+import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from 'solid-js';
+import { tl, tlf } from '../lib/i18n';
+import { dayWords } from '../lib/studies';
+import { behaviour, type History, type Reading, type Rest, type Trend, trendName } from '../lib/winner-study';
+import { errorText, notesOf, type Notes, saveNote } from '../lib/winner-study-live';
+import { KINDS, pct0, showOwn, signed0, TRAIT_IDS, type TraitId, TRAITS } from '../lib/winners';
+
+const wks = (v: number | null | undefined) => (v === null || v === undefined ? '–' : tlf(Math.round(v) === 1 ? '{0} wk' : '{0} wks', Math.round(v)));
+
+export type Fact = [label: string, value: string, tip?: string];
+export function behaviourFacts(h: History, r: Reading): Fact[] {
+  const b = behaviour(r);
+  const rest = (x: Rest | null) => (x ? `${wks(x.weeks)}, ${signed0(x.depth)}` : '–');
+  return [
+    [tlf('Trends since {0}', h.from.slice(0, 4)), b.early ? tlf('{0}, and one too early to tell', b.trends) : String(b.trends)],
+    ['False starts', String(b.falses), 'Closed over the average, but rose less than the limit before closing under it again'],
+    ['Middle rise to top', signed0(b.rise), 'From the start’s close to the highest close, of the trends that ended'],
+    ['Middle weeks to top', wks(b.weeksToTop)],
+    ['Middle fall, top to end', signed0(b.back), 'What a stock gives back before the average is closed under'],
+    ['Rests in all', String(b.rests)],
+    ['Longest rest', rest(b.longest)],
+    ['Deepest rest', rest(b.deepest)],
+    ['Longest time under', b.under ? wks(b.under.weeks) : '–', 'Weeks on end closing under the average'],
+  ];
+}
+/** The figures looked at first; the rest are folded. */
+const FIRST: Partial<Record<TraitId, string>> = {
+  rating: 'RS rating', underHigh: 'Below 52-week high', overAverage: 'Above 30-week average', range: 'Average daily range', baseDepth: 'Base depth, 10 weeks', pivots: 'Pocket pivots, 10 wks',
+  profitNow: 'Profit growth, quarter', salesNow: 'Sales growth, quarter', profitYear: 'Profit growth, full year', salesYear: 'Sales growth, full year', above50: 'Stocks above 50-day',
+};
+export const setupFacts = (traits: readonly (number | null)[], first: boolean): Fact[] =>
+  (first ? (Object.keys(FIRST) as TraitId[]) : TRAIT_IDS.filter((id) => !(id in FIRST))).map((id) => [FIRST[id] ?? TRAITS[id].name, showOwn(id, traits[TRAIT_IDS.indexOf(id)]), TRAITS[id].about]);
+
+export function Facts(props: { rows: readonly Fact[]; second?: readonly Fact[] }) {
+  return (
+    <dl class="ws-facts">
+      <For each={props.rows}>
+        {([name, value, tip], i) => (
+          <div>
+            <dt data-tip={tip ? tl(tip) : undefined}>{tl(name)}</dt>
+            <dd>
+              {tl(value)}
+              <Show when={props.second}>{(s) => <span class="now">{s()[i()]?.[1]}</span>}</Show>
+            </dd>
+          </div>
+        )}
+      </For>
+    </dl>
+  );
+}
+
+export function TrendCard(props: { h: History; t: Trend; asOf?: boolean }) {
+  const now = () => (props.t.ended === 'open' && !props.asOf ? props.h.now : null);
+  return (
+    <section class="el-box ws-card">
+      <h4>{tl(trendName(props.t))}</h4>
+      <Show
+        when={props.t.setup}
+        fallback={<p class="el-dim">{tl('No list of the Screener had it in this trend: no setup to look at. A setup is the Trend template, a Flat base or a VCP, at most 30% under the 52-week high.')}</p>}
+      >
+        {(s) => (
+          <>
+            <p class="el-dim">
+              {tlf('On the day of the setup, {0}', dayWords(s().day))}: {s().kinds.map((k) => tl(KINDS[k])).join(', ')}
+            </p>
+            <Show when={now()}>
+              <p class="ws-two">
+                <span>{tl('at the setup')}</span>
+                <span class="now">{tl('latest day')}</span>
+              </p>
+            </Show>
+            <Facts rows={setupFacts(s().traits, true)} second={now() ? setupFacts(now()!, true) : undefined} />
+            <details class="ws-more">
+              <summary>{tl('More figures')}</summary>
+              <Facts rows={setupFacts(s().traits, false)} second={now() ? setupFacts(now()!, false) : undefined} />
+            </details>
+          </>
+        )}
+      </Show>
+    </section>
+  );
+}
+
+export interface TrendCol {
+  id: string;
+  name: string;
+  tip: string;
+  text(t: Trend): string;
+}
+export const TREND_COLS: readonly TrendCol[] = [
+  { id: 'started', name: 'Started', tip: 'The week it closed back over the 30-week average', text: (t) => dayWords(t.start) },
+  { id: 'under', name: 'Under before it', tip: 'Weeks closed under the average since the trend before it ended', text: (t) => wks(t.under) + (t.underMore ? '+' : '') },
+  { id: 'falses', name: 'False starts before', tip: 'Since the trend before it ended', text: (t) => String(t.falseBefore) },
+  { id: 'before', name: 'Pocket pivots, 10 wks before', tip: 'In the ten weeks to the start', text: (t) => String(t.pivots[0]) },
+  { id: 'rise', name: 'Rise to top', tip: 'From the start’s close to the highest close; of one still going, so far', text: (t) => signed0(t.rise) },
+  { id: 'weeks', name: 'Weeks to top', tip: 'From the start', text: (t) => String(Math.round(t.weeksToTop)) },
+  { id: 'rests', name: 'Rests on the way', tip: 'Their number, and the longest', text: (t) => (t.rests.length ? tlf('{0}, longest {1}', t.rests.length, wks(Math.max(...t.rests.map((r) => r.weeks)))) : '0') },
+  { id: 'inside', name: 'Pocket pivots in the rise', tip: 'From the start to the top', text: (t) => String(t.pivots[1]) },
+  { id: 'back', name: 'Top to end', tip: 'Given back before the average was closed under', text: (t) => pct0(t.back) },
+  { id: 'ended', name: 'Ended', tip: 'The week it closed under the average', text: (t) => (t.end === null ? tl('still going') : t.ended === 'gone' ? tlf('{0}, stopped trading', dayWords(t.end)) : dayWords(t.end)) },
+];
+
+export function TrendTable(props: { trends: readonly Trend[]; falses: boolean; pick: string | null; onPick(t: Trend): void }) {
+  const rows = () => props.trends.filter((t) => props.falses || t.kind !== 'false');
+  return (
+    <div class="el-scroll">
+      <table class="el-table ws-trends">
+        <thead>
+          <tr>
+            <th scope="col">{tl('Trend')}</th>
+            <For each={TREND_COLS}>
+              {(c) => (
+                <th scope="col" data-tip={tl(c.tip)}>
+                  {tl(c.name)}
+                </th>
+              )}
+            </For>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={rows()}>
+            {(t) => (
+              <tr class="pick" classList={{ on: props.pick === t.start, false: t.kind === 'false' }} data-start={t.start} onClick={() => props.onPick(t)}>
+                <th scope="row">
+                  <button class="el-link" aria-pressed={props.pick === t.start} data-tip={tl('Zoom the chart to it')}>
+                    {t.n !== null ? t.n : tl(trendName(t))}
+                  </button>
+                </th>
+                <For each={TREND_COLS}>{(c) => <td>{c.text(t)}</td>}</For>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+      <Show when={!rows().length}>
+        <p class="el-empty">{tl('No trend yet: it takes 30 weeks of prices, and a week over the average after one under it.')}</p>
+      </Show>
+    </div>
+  );
+}
+
+/** Tags picked and added; the same for the reasons of Train my eye. */
+export function Tags(props: { on: readonly string[]; offer: readonly string[]; label: string; onChange(tags: string[]): void }) {
+  const [adding, setAdding] = createSignal(false);
+  const all = () => [...new Set([...props.on, ...props.offer])].slice(0, 24);
+  const flip = (t: string) => props.onChange(props.on.includes(t) ? props.on.filter((x) => x !== t) : [...props.on, t]);
+  const add = (raw: string) => {
+    const t = raw.trim().slice(0, 40);
+    if (t && !props.on.some((x) => x.toLowerCase() === t.toLowerCase())) props.onChange([...props.on, t]);
+    setAdding(false);
+  };
+  return (
+    <div class="ws-tags" role="group" aria-label={props.label}>
+      <For each={all()}>
+        {(t) => (
+          <button class="ws-chip" classList={{ on: props.on.includes(t) }} aria-pressed={props.on.includes(t)} onClick={() => flip(t)}>
+            {t}
+          </button>
+        )}
+      </For>
+      <Show
+        when={adding()}
+        fallback={
+          <button class="ws-chip add" onClick={() => setAdding(true)}>
+            + {tl('add')}
+          </button>
+        }
+      >
+        <input
+          class="el-in ws-add"
+          maxLength={40}
+          aria-label={tl('A new tag')}
+          ref={(el) => queueMicrotask(() => el.focus())}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') add(e.currentTarget.value);
+            if (e.key === 'Escape') (e.stopPropagation(), setAdding(false));
+          }}
+          onBlur={(e) => add(e.currentTarget.value)}
+        />
+      </Show>
+    </div>
+  );
+}
+
+/** His tags and notes of the stock, or of the trend picked: kept on his server as they are written. */
+export function MyNotes(props: { market: string; trend: Trend | null; onRead?(n: Notes | null): void }) {
+  const [of, setOf] = createSignal<'stock' | 'trend'>('stock');
+  const [notes, { mutate }] = createResource(() => props.market, notesOf);
+  const [trouble, setTrouble] = createSignal('');
+  const [saved, setSaved] = createSignal(false);
+  const got = () => (notes.error ? null : (notes() ?? null));
+  const at = () => (of() === 'trend' && props.trend ? props.trend.start : null);
+  const mine = () => {
+    const n = got()?.note;
+    const t = at();
+    return (t ? n?.trends?.[t] : n) ?? { tags: [], note: '' };
+  };
+  createEffect(() => props.onRead?.(got()));
+  createEffect(on(() => [props.market, at()], () => setSaved(false), { defer: true }));
+  let turn = 0;
+  const keep = async (market: string, trend: string | null, tags: string[], note: string) => {
+    const my = (turn += 1);
+    try {
+      const n = await saveNote(market, trend, tags, note);
+      if (market !== props.market || my !== turn) return;
+      mutate(n);
+      (setTrouble(''), setSaved(true));
+    } catch (e) {
+      setTrouble(errorText(e));
+    }
+  };
+  // Written half a second after the last letter, and at once on leaving it.
+  let waiting: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    clearTimeout(timer);
+    waiting?.();
+    waiting = null;
+  };
+  onCleanup(flush);
+  createEffect(on(() => [props.market, at()], flush, { defer: true }));
+  const typed = (text: string) => {
+    const [market, trend, tags] = [props.market, at(), mine().tags];
+    waiting = () => void keep(market, trend, tags, text);
+    clearTimeout(timer);
+    timer = setTimeout(flush, 600);
+  };
+  let area!: HTMLTextAreaElement;
+  createEffect(() => {
+    const text = mine().note;
+    if (document.activeElement !== area) area.value = text;
+  });
+  createEffect(on(() => [props.market, at()], () => (area.value = mine().note), { defer: true }));
+  return (
+    <section class="el-box ws-card ws-mine">
+      <h4>{tl('My tags and notes')}</h4>
+      <div class="seg-mini" role="group" aria-label={tl('Notes on')}>
+        <button classList={{ on: at() === null }} aria-pressed={at() === null} onClick={() => setOf('stock')}>
+          {tl('The stock')}
+        </button>
+        <button classList={{ on: at() !== null }} aria-pressed={at() !== null} disabled={!props.trend} onClick={() => setOf('trend')}>
+          {props.trend ? tl(trendName(props.trend)) : tl('A trend')}
+        </button>
+      </div>
+      <Tags label={tl('My tags')} on={mine().tags} offer={got()?.tags ?? []} onChange={(tags) => (flush(), void keep(props.market, at(), tags, area.value))} />
+      <textarea ref={area} class="el-in" rows={4} maxLength={4000} aria-label={tl('My notes')} placeholder={tl('What did this one teach?')} onInput={(e) => typed(e.currentTarget.value)} onBlur={flush} />
+      <Show when={trouble() || notes.error} fallback={<small class="el-dim">{tl(saved() ? 'Saved on your server' : 'Yours alone: kept on your server, never in a picture')}</small>}>
+        <small class="el-warn" role="alert">
+          {tl('Not saved:')} {trouble() || errorText(notes.error)}
+        </small>
+      </Show>
+    </section>
+  );
+}
