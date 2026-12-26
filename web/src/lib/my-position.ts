@@ -144,7 +144,7 @@ export interface Inks {
 }
 
 /** What the trailing stop's line says when pointed at. */
-const TRAIL_TIP = 'Your trailing stop for the next close: it moves by itself, up with the highest close. Checked once a day on the close. Dragging it asks first whether to make it a fixed stop there. A plan, never an order.';
+const TRAIL_TIP = 'Your trailing stop for the next close. It is checked once a day on the close and rises with the highest close. If you drag it, you are asked whether to make it a fixed stop. It is a plan and never places an order.';
 
 /** A level stands at no time; the engine asks for one all the same, and one that stays the same. */
 const ANY_TIME = Date.UTC(2026, 0, 1);

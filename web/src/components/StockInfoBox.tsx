@@ -48,7 +48,7 @@ export default function StockInfoBox(props: {
             </span>
           )}
         </Show>
-        <button class="iconbtn" aria-label={tl('Hide')} data-tip="Hide the box — “Info” in the chart’s header brings it back" onClick={() => props.onHide()}>
+        <button class="iconbtn" aria-label={tl('Hide')} data-tip="Hide the box. Click “Info” in the chart’s header to bring it back." onClick={() => props.onHide()}>
           <Icon name="close" size={9} />
         </button>
       </div>

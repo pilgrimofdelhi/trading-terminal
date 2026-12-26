@@ -45,7 +45,7 @@ export default function RegimePanel() {
         </Show>
         <button
           class="iconbtn"
-          data-tip="Ask the server again"
+          data-tip="Refresh these figures"
           aria-label="Refresh"
           onClick={() => {
             feed.refresh();
@@ -91,7 +91,7 @@ function Ready(props: { report: Report; close: Report | null; live: Live | null 
           <span class="rg-state">{NAME[t().state]}</span>
           <span class="rg-likely">{pctText(t().probs[t().state])} likely</span>
           <span class="spacer" />
-          <span class="rg-score" data-tip="0 = clearly risk-off, 50 = mixed, 100 = clearly risk-on: the chance of an uptrend less the chance of a downtrend">
+          <span class="rg-score" data-tip="A score from 0 to 100: the chance of an uptrend against the chance of a downtrend. 0 is clearly risk-off, 50 is mixed and 100 is clearly risk-on.">
             Market score <b>{t().score}</b>
             <small>/100</small>
           </span>
@@ -251,10 +251,10 @@ function Checked(props: { v: Validation }) {
           <thead>
             <tr>
               <th>Reading</th>
-              <th data-tip="How many trading days had this reading">Days</th>
-              <th data-tip="NIFTY 50's average change over the next 20 trading days">NIFTY next 20d</th>
+              <th data-tip="Number of trading days with this reading">Days</th>
+              <th data-tip="NIFTY 50's average move over the next 20 trading days">NIFTY next 20d</th>
               <th data-tip="How often NIFTY 50 was higher 20 trading days later">NIFTY higher</th>
-              <th data-tip="Stocks at a new 52-week high that day (the 52-week-high screen): their average change over the next 20 trading days">52-wk highs next 20d</th>
+              <th data-tip="The average move over the next 20 trading days for stocks that hit a new 52-week high that day">52-wk highs next 20d</th>
             </tr>
           </thead>
           <tbody>
@@ -265,7 +265,7 @@ function Checked(props: { v: Validation }) {
                   <td>{r.days.toLocaleString('en-IN')}</td>
                   <td class={toneOf(r.niftyAvg)}>{signed(r.niftyAvg, 2)}</td>
                   <td>{r.niftyUpShare === null ? '–' : `${r.niftyUpShare.toFixed(0)}%`}</td>
-                  <td class={toneOf(r.hitsAvg)} data-tip={r.hitsCount ? `${r.hitsCount.toLocaleString('en-IN')} stock-days` : 'None in these days'}>
+                  <td class={toneOf(r.hitsAvg)} data-tip={r.hitsCount ? `Based on ${r.hitsCount.toLocaleString('en-IN')} stock-days` : 'No stocks hit a new 52-week high on these days'}>
                     {signed(r.hitsAvg, 2)}
                   </td>
                 </tr>
@@ -299,10 +299,10 @@ function How(props: { report: Report }) {
                 <thead>
                   <tr>
                     <th>Regime</th>
-                    <th data-tip="NIFTY 50's average 5-day change in this regime">NIFTY 5-day</th>
-                    <th data-tip="NIFTY 50's typical yearly volatility in this regime">Volatility</th>
+                    <th data-tip="NIFTY 50's average 5-day move in this regime">NIFTY 5-day</th>
+                    <th data-tip="NIFTY 50's typical annual volatility in this regime">Volatility</th>
                     <th data-tip="Share of stocks above their 200-day average">Above 200-day</th>
-                    <th data-tip="How long it usually lasts once it starts: 1 / (1 − chance of staying)">Usually lasts</th>
+                    <th data-tip="How many days this regime usually lasts once it starts, based on the chance of it continuing each day">Usually lasts</th>
                   </tr>
                 </thead>
                 <tbody>

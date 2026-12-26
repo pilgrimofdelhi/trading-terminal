@@ -171,7 +171,7 @@ const SHOW: Record<Kind, (v: number) => string> = {
 };
 
 /** The chart's indicator marks days under the average as well. */
-export const PIVOT_RULE = 'By the Screener’s rule: an up day closing over the 50-day average, on more volume than any down day of the ten days before. The chart’s own indicator does not ask for the average, so it can mark more';
+export const PIVOT_RULE = 'An up day that closes above the 50-day average on more volume than any down day in the previous 10 days, as in the Screener. The chart’s own indicator does not require the 50-day average, so it can mark more.';
 
 export type GroupId = 'growth' | 'years' | 'price' | 'volume' | 'market';
 export const GROUPS: { id: GroupId; name: string; note?: string }[] = [
@@ -186,37 +186,37 @@ export const GROUPS: { id: GroupId; name: string; note?: string }[] = [
 export const TRAIT_IDS = ['profitTwo', 'salesTwo', 'profitNow', 'salesNow', 'profitFaster', 'margin', 'profitYear', 'salesYear', 'profitYearFaster', 'marginYear', 'rating', 'underHigh', 'baseWeeks', 'baseDepth', 'range', 'tight', 'overAverage', 'sinceStart', 'yearRise', 'sector', 'pivots', 'snorts', 'upDown', 'delivery', 'turnover', 'above20', 'above50', 'above200', 'upDays', 'newHighs', 'nifty200'] as const;
 export type TraitId = (typeof TRAIT_IDS)[number];
 export const TRAITS: Record<TraitId, { name: string; about: string; kind: Kind }> = {
-  profitTwo: { name: 'Profit growth, 2 quarters before the start', about: 'The last two quarters known at the start, together, against the same two a year before', kind: 'growth' },
-  salesTwo: { name: 'Sales growth, 2 quarters before the start', about: 'The same of sales', kind: 'growth' },
-  profitNow: { name: 'Profit growth, latest quarter', about: 'The last quarter known on the day of the setup, against the same quarter a year before', kind: 'growth' },
-  salesNow: { name: 'Sales growth, latest quarter', about: 'The same of sales', kind: 'growth' },
-  profitFaster: { name: 'Profit growth speeding up', about: 'The latest quarter grew faster than the one before it', kind: 'share' },
-  margin: { name: 'Profit margin, change on the year', about: 'Profit out of 100 of sales, points more than in the same quarter a year before', kind: 'points' },
-  profitYear: { name: 'Profit growth, last full year', about: 'The last year known on the day of the setup, against the year before', kind: 'growth' },
-  salesYear: { name: 'Sales growth, last full year', about: 'The same of sales', kind: 'growth' },
-  profitYearFaster: { name: 'Yearly profit growth speeding up', about: 'The last full year grew faster than the year before it', kind: 'share' },
-  marginYear: { name: 'Profit margin, change in the last full year', about: 'Points more than the year before', kind: 'points' },
-  rating: { name: 'Strength against other stocks (RS)', about: 'The Screener’s RS rating, 1 to 99', kind: 'plain' },
-  underHigh: { name: 'Below the 52-week high', about: 'The close under the highest price of 52 weeks', kind: 'pct' },
-  baseWeeks: { name: 'Base length', about: 'How long the price had stayed within 25% from high to low', kind: 'weeks' },
-  baseDepth: { name: 'Base depth, 10 weeks', about: 'From the high to the low of the last ten weeks', kind: 'pct' },
-  range: { name: 'Average daily range (ADR)', about: 'High over low, 20 days. A stock that swings more gets to +50% more easily by chance too, so it is no finding', kind: 'pct' },
-  tight: { name: 'Tightness: last 10 days’ range', about: 'The daily range of the last ten days as a part of that of the fifty before. Under 100% it has tightened', kind: 'pct' },
-  overAverage: { name: 'Above the 30-week average', about: 'The further over the line that ends a trend, the more room a stock has: this tells winners by chance too, so it is no finding', kind: 'pct' },
-  sinceStart: { name: 'Weeks since the start', about: 'From the first weekly close over the 30-week average to the setup', kind: 'weeks' },
-  yearRise: { name: 'Rise in the 12 months before', about: 'The close against that of a year before', kind: 'signed' },
-  sector: { name: 'Its industry against NIFTY, 3 months', about: 'The average stock of its industry, else its sector, less NIFTY 50. By today’s lists of industries', kind: 'points' },
+  profitTwo: { name: 'Profit growth, 2 quarters before the start', about: 'Profit over the last 2 quarters known at the start, compared with the same 2 quarters a year earlier', kind: 'growth' },
+  salesTwo: { name: 'Sales growth, 2 quarters before the start', about: 'Sales over the last 2 quarters known at the start, compared with the same 2 quarters a year earlier', kind: 'growth' },
+  profitNow: { name: 'Profit growth, latest quarter', about: 'Profit in the last quarter known on the day of the setup, compared with the same quarter a year earlier', kind: 'growth' },
+  salesNow: { name: 'Sales growth, latest quarter', about: 'Sales in the last quarter known on the day of the setup, compared with the same quarter a year earlier', kind: 'growth' },
+  profitFaster: { name: 'Profit growth speeding up', about: 'Whether the latest quarter grew faster than the one before it', kind: 'share' },
+  margin: { name: 'Profit margin, change on the year', about: 'Profit as a percent of sales, and how many points it changed from the same quarter a year earlier', kind: 'points' },
+  profitYear: { name: 'Profit growth, last full year', about: 'Profit in the last full year known on the day of the setup, compared with the year before', kind: 'growth' },
+  salesYear: { name: 'Sales growth, last full year', about: 'Sales in the last full year known on the day of the setup, compared with the year before', kind: 'growth' },
+  profitYearFaster: { name: 'Yearly profit growth speeding up', about: 'Whether the last full year grew faster than the year before it', kind: 'share' },
+  marginYear: { name: 'Profit margin, change in the last full year', about: 'Profit as a percent of sales, and how many points it changed from the year before', kind: 'points' },
+  rating: { name: 'Strength against other stocks (RS)', about: 'The Screener’s RS rating, from 1 to 99', kind: 'plain' },
+  underHigh: { name: 'Below the 52-week high', about: 'How far the close is below the 52-week high', kind: 'pct' },
+  baseWeeks: { name: 'Base length', about: 'How long price had stayed within a 25% range from high to low', kind: 'weeks' },
+  baseDepth: { name: 'Base depth, 10 weeks', about: 'The fall from the high to the low of the last 10 weeks', kind: 'pct' },
+  range: { name: 'Average daily range (ADR)', about: 'The average high-to-low range over 20 days. Stocks that move more reach +50% more easily by luck too, so this is not counted as a finding.', kind: 'pct' },
+  tight: { name: 'Tightness: last 10 days’ range', about: 'The daily range of the last 10 days as a percent of the 50 days before. Below 100% means it has tightened.', kind: 'pct' },
+  overAverage: { name: 'Above the 30-week average', about: 'How far price is above the average that ends the trend when broken. More distance gives more room, which favours winners by luck too, so this is not counted as a finding.', kind: 'pct' },
+  sinceStart: { name: 'Weeks since the start', about: 'Weeks from the first weekly close above the 30-week average to the setup', kind: 'weeks' },
+  yearRise: { name: 'Rise in the 12 months before', about: 'How much the close has risen from a year earlier', kind: 'signed' },
+  sector: { name: 'Its industry against NIFTY, 3 months', about: 'The average 3-month return of stocks in its industry (or sector, if there is no industry) minus NIFTY 50’s. It uses today’s industry lists.', kind: 'points' },
   pivots: { name: 'Pocket pivots in the 10 weeks before', about: PIVOT_RULE, kind: 'count' },
-  snorts: { name: 'Bull Snorts in the 10 weeks before', about: 'Three times the average volume, closing high in the day and up: the Screener’s rule', kind: 'count' },
-  upDown: { name: 'Volume on up days against down days', about: 'Over the ten weeks before', kind: 'times' },
-  delivery: { name: 'Delivery', about: 'Of what traded, the part taken home: the average of four weeks. Kept for about the last year only', kind: 'pct' },
-  turnover: { name: 'Traded a day', about: 'Close times volume, the average of 20 days', kind: 'crore' },
-  above20: { name: 'Stocks above their 20-day average', about: 'Of all liquid stocks, as Market Breadth counts them', kind: 'pct' },
-  above50: { name: 'Stocks above their 50-day average', about: 'The same', kind: 'pct' },
-  above200: { name: 'Stocks above their 200-day average', about: 'The same', kind: 'pct' },
-  upDays: { name: 'Days with more stocks up 4% than down 4%', about: 'Of the last 20', kind: 'days' },
-  newHighs: { name: 'New highs, of new highs and lows', about: '52-week highs as a part of highs and lows together, the last 20 days', kind: 'pct' },
-  nifty200: { name: 'NIFTY 50 over its 200-day average', about: 'On the day of the setup', kind: 'share' },
+  snorts: { name: 'Bull Snorts in the 10 weeks before', about: 'Days with 3× the average volume that closed up and near the day’s high, as in the Screener', kind: 'count' },
+  upDown: { name: 'Volume on up days against down days', about: 'Volume on up days compared with down days, over the 10 weeks before the setup', kind: 'times' },
+  delivery: { name: 'Delivery', about: 'Share of traded volume taken as delivery, averaged over 4 weeks. Data covers only about the last year.', kind: 'pct' },
+  turnover: { name: 'Traded a day', about: 'The average daily traded value (close × volume) over 20 days', kind: 'crore' },
+  above20: { name: 'Stocks above their 20-day average', about: 'Share of all liquid stocks, counted as in Market Breadth', kind: 'pct' },
+  above50: { name: 'Stocks above their 50-day average', about: 'Share of all liquid stocks, counted as in Market Breadth', kind: 'pct' },
+  above200: { name: 'Stocks above their 200-day average', about: 'Share of all liquid stocks, counted as in Market Breadth', kind: 'pct' },
+  upDays: { name: 'Days with more stocks up 4% than down 4%', about: 'Share of the last 20 days', kind: 'days' },
+  newHighs: { name: 'New highs, of new highs and lows', about: 'New 52-week highs as a percent of new highs and lows combined, over the last 20 days', kind: 'pct' },
+  nifty200: { name: 'NIFTY 50 over its 200-day average', about: 'Whether NIFTY 50 was above its 200-day average on the day of the setup', kind: 'share' },
 };
 export const showTrait = (id: TraitId, v: number | null | undefined) => dash(v, SHOW[TRAITS[id].kind]);
 /** One stock's own: a yes or a no. */
@@ -233,50 +233,50 @@ export function askWords(c: Pick<Check, 'id' | 'over' | 'cut'>): string {
 export const STAGE_NAMES = ['Start: over 30-week average', 'Setup', 'Halfway', 'Top', 'End: under 30-week average'] as const;
 /** The rows of the journey: a figure, or two side by side. */
 export const STAGES: { ids: [string] | [string, string]; name: string; about: string; show: (v: number) => string }[] = [
-  { ids: ['above20'], name: 'Stocks above 20-day', about: 'Of all liquid stocks', show: pct0 },
-  { ids: ['above50'], name: 'Stocks above 50-day', about: 'The same', show: pct0 },
-  { ids: ['above200'], name: 'Stocks above 200-day', about: 'The same', show: pct0 },
-  { ids: ['up4', 'down4'], name: 'Up 4% / down 4%, a day', about: 'Stocks, the average of the five days to it', show: (v) => v.toFixed(0) },
-  { ids: ['newHighs'], name: 'New highs, of highs and lows', about: 'Over the 20 days to it', show: pct0 },
-  { ids: ['profit'], name: 'Profit growth (YoY), by the quarter', about: 'The latest quarter known on the day', show: signed0 },
-  { ids: ['sales'], name: 'Sales growth (YoY), by the quarter', about: 'The same', show: signed0 },
-  { ids: ['profitYear'], name: 'Profit growth, by the full year', about: 'The latest year known on the day. Not mixed with the quarters', show: signed0 },
-  { ids: ['salesYear'], name: 'Sales growth, by the full year', about: 'The same', show: signed0 },
-  { ids: ['pivotsMonth'], name: 'Pocket pivots a month', about: 'Over the ten weeks to it', show: dec1 },
-  { ids: ['upDown'], name: 'Volume, up days against down days', about: 'Over the ten weeks to it', show: SHOW.times },
-  { ids: ['overAverage'], name: 'Above the 30-week average', about: 'The close', show: pct0 },
-  { ids: ['rating'], name: 'RS rating', about: 'Of 99', show: SHOW.plain },
-  { ids: ['underHigh'], name: 'Below the 52-week high', about: 'The close', show: pct0 },
-  { ids: ['range'], name: 'Average daily range', about: '20 days', show: SHOW.pct },
-  { ids: ['sector'], name: 'Its industry against NIFTY, 3 months', about: 'Points', show: SHOW.points },
+  { ids: ['above20'], name: 'Stocks above 20-day', about: 'Share of all liquid stocks', show: pct0 },
+  { ids: ['above50'], name: 'Stocks above 50-day', about: 'Share of all liquid stocks', show: pct0 },
+  { ids: ['above200'], name: 'Stocks above 200-day', about: 'Share of all liquid stocks', show: pct0 },
+  { ids: ['up4', 'down4'], name: 'Up 4% / down 4%, a day', about: 'The average number of stocks per day over the 5 days up to this point', show: (v) => v.toFixed(0) },
+  { ids: ['newHighs'], name: 'New highs, of highs and lows', about: 'New highs as a percent of new highs and lows combined, over the 20 days up to this point', show: pct0 },
+  { ids: ['profit'], name: 'Profit growth (YoY), by the quarter', about: 'Growth in the latest quarter known on that day', show: signed0 },
+  { ids: ['sales'], name: 'Sales growth (YoY), by the quarter', about: 'Growth in the latest quarter known on that day', show: signed0 },
+  { ids: ['profitYear'], name: 'Profit growth, by the full year', about: 'Growth in the latest full year known on that day, kept separate from the quarterly figures', show: signed0 },
+  { ids: ['salesYear'], name: 'Sales growth, by the full year', about: 'Growth in the latest full year known on that day, kept separate from the quarterly figures', show: signed0 },
+  { ids: ['pivotsMonth'], name: 'Pocket pivots a month', about: 'Counted over the 10 weeks up to this point', show: dec1 },
+  { ids: ['upDown'], name: 'Volume, up days against down days', about: 'Measured over the 10 weeks up to this point', show: SHOW.times },
+  { ids: ['overAverage'], name: 'Above the 30-week average', about: 'Based on the close', show: pct0 },
+  { ids: ['rating'], name: 'RS rating', about: 'On a scale from 1 to 99', show: SHOW.plain },
+  { ids: ['underHigh'], name: 'Below the 52-week high', about: 'Based on the close', show: pct0 },
+  { ids: ['range'], name: 'Average daily range', about: 'The average over 20 days', show: SHOW.pct },
+  { ids: ['sector'], name: 'Its industry against NIFTY, 3 months', about: 'The gap in percentage points', show: SHOW.points },
 ];
 export const SIGNS: Record<string, { name: string; about: string; show: (v: number) => string }> = {
-  pivots: { name: 'Pocket pivots', about: 'In the eight weeks', show: SHOW.plain },
-  snorts: { name: 'Bull Snorts', about: 'In the eight weeks', show: SHOW.plain },
-  upDown: { name: 'Volume, up days against down days', about: 'Over the eight weeks', show: SHOW.times },
-  eightWeeks: { name: 'Rise over the eight weeks', about: 'Close to close', show: signed0 },
-  overAverage: { name: 'Above the 30-week average', about: 'At their end', show: pct0 },
-  rating: { name: 'RS rating', about: 'At their end', show: SHOW.plain },
-  range: { name: 'Average daily range', about: 'Over the eight weeks', show: SHOW.pct },
-  above20: { name: 'Stocks above their 20-day average', about: 'At their end', show: pct0 },
-  above50: { name: 'Stocks above their 50-day average', about: 'At their end', show: pct0 },
-  upDays: { name: 'Days with more stocks up 4% than down 4%', about: 'Of the eight weeks', show: pct0 },
-  newHighs: { name: 'New highs, of highs and lows', about: 'Over the eight weeks', show: pct0 },
+  pivots: { name: 'Pocket pivots', about: 'Counted over the 8 weeks', show: SHOW.plain },
+  snorts: { name: 'Bull Snorts', about: 'Counted over the 8 weeks', show: SHOW.plain },
+  upDown: { name: 'Volume, up days against down days', about: 'Measured over the 8 weeks', show: SHOW.times },
+  eightWeeks: { name: 'Rise over the eight weeks', about: 'Measured from the first close to the last', show: signed0 },
+  overAverage: { name: 'Above the 30-week average', about: 'Measured at the end of the 8 weeks', show: pct0 },
+  rating: { name: 'RS rating', about: 'Measured at the end of the 8 weeks', show: SHOW.plain },
+  range: { name: 'Average daily range', about: 'Measured over the 8 weeks', show: SHOW.pct },
+  above20: { name: 'Stocks above their 20-day average', about: 'Measured at the end of the 8 weeks', show: pct0 },
+  above50: { name: 'Stocks above their 50-day average', about: 'Measured at the end of the 8 weeks', show: pct0 },
+  upDays: { name: 'Days with more stocks up 4% than down 4%', about: 'Share of days in the 8 weeks', show: pct0 },
+  newHighs: { name: 'New highs, of highs and lows', about: 'Measured over the 8 weeks', show: pct0 },
 };
 
 // ---------------------------------------------------------------- words
 
 export const VERDICTS: Record<Verdict, { name: string; dots: string; about: string }> = {
-  strong: { name: 'Strong', dots: '●●●', about: 'Clear with all the traits counted together, wide, the same in both halves of the time, and among setups of the same weeks too. About 1 time in 23, pure chance gave one too. A real but moderate trait is missed about half the time' },
-  some: { name: 'Some', dots: '●●○', about: 'Clear only when looked at alone. On prices of pure chance one or two of the traits got this far each time, most often RS, stocks above the 200-day average, new highs, NIFTY over its 200-day average and base length' },
-  none: { name: 'No real gap', dots: '○○○', about: 'Too small, or not the same in both halves of the time, or could well be chance. It does not prove that the trait does not matter' },
-  few: { name: 'Too few', dots: '', about: 'Under 30 winners or 30 failures with this figure, or in under five separate years: more stocks would not help there, only more time' },
-  built: { name: 'Built in', dots: '', about: 'It shows on prices made by pure chance too, because of how a rise is measured. Not a finding' },
+  strong: { name: 'Strong', dots: '●●●', about: 'A large gap that stays clear after allowing for every trait tested, holds in both halves of the period, and appears in setups from the same week too. Luck alone produced one about 1 time in 23. A real but moderate trait is missed about half the time.' },
+  some: { name: 'Some', dots: '●●○', about: 'Clear only when this trait is tested alone. With random prices, 1 or 2 traits got this far each time, most often RS, stocks above the 200-day average, new highs, NIFTY above its 200-day average and base length.' },
+  none: { name: 'No real gap', dots: '○○○', about: 'The gap is too small, differs between the two halves of the period, or could easily be luck. This does not prove that the trait has no effect.' },
+  few: { name: 'Too few', dots: '', about: 'There are fewer than 30 winners or 30 failures with this figure, or fewer than 5 separate years. Only more time can settle this, not more stocks.' },
+  built: { name: 'Built in', dots: '', about: 'This gap also appears with random prices because of how a rise is measured, so it is not a finding' },
 };
 export const HELD: Record<Check['verdict'], { mark: string; name: string; about: string }> = {
-  held: { mark: '✓', name: 'Held up', about: 'Later setups with it became winners at least a fifth more often than those without, and the figure told winners from failures the same way' },
-  not: { mark: '×', name: 'Did not hold', about: 'It did not later' },
-  few: { mark: '–', name: 'Too few', about: 'Under 30 later setups on one side of it' },
+  held: { mark: '✓', name: 'Held up', about: 'Later setups that met this became winners at least a fifth more often than those that did not, and the figure separated winners from failures in the same way' },
+  not: { mark: '×', name: 'Did not hold', about: 'The pattern did not repeat in later setups' },
+  few: { mark: '–', name: 'Too few', about: 'There were fewer than 30 later setups on one side of this test' },
 };
 export const OUTCOMES: Record<Outcome, string> = { winner: 'Winner', failure: 'Failure', between: 'Between', open: 'Still going' };
 export const KINDS: Record<SetupKind, string> = { 'trend-template': 'Trend template', 'flat-base': 'Flat base', vcp: 'VCP' };

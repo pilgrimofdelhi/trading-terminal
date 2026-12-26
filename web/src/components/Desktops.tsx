@@ -64,7 +64,7 @@ export function Desktops() {
                   role="tab"
                   aria-selected={d.id === activeDesktop()}
                   classList={{ on: d.id === activeDesktop(), named: !!d.name }}
-                  data-tip={tlf('Desktop {0} · Alt+{1} · double-click to rename, right-click for more', label(), String((i() + 1) % 10))}
+                  data-tip={tlf('Desktop {0} (Alt+{1}). Double-click to rename, right-click for more options.', label(), String((i() + 1) % 10))}
                   onClick={() => switchDesktop(d.id)}
                   onDblClick={() => setEditing(d.id)}
                   onContextMenu={(e) => {
@@ -99,7 +99,7 @@ export function Desktops() {
         }}
       </For>
       <Show when={doc.desktops.length < MAX_DESKTOPS}>
-        <button class="add" data-tip={tl('Another desktop: its own layout and colours, only the one on screen running')} aria-label={tl('New desktop')} onClick={newDesktop}>
+        <button class="add" data-tip={tl('Add a desktop with its own layout and colours. Only the desktop on screen keeps running.')} aria-label={tl('New desktop')} onClick={newDesktop}>
           +
         </button>
       </Show>

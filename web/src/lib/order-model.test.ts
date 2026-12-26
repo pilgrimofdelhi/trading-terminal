@@ -258,11 +258,11 @@ Deno.test('a ladder position: one stop line for its rung stops, the orders count
     [1490, 'Long 60 @ 1,490.00 · +₹300.00 · paper', null],
     [1470, 'Stop 60 · 3 orders · −₹1,200.00', 'stop'],
   ]);
-  assertEquals(lines[1]!.tip, 'One stop order per filled leg, all at ₹1,470.00: leg 1 · 20 sh, leg 2 · 20 sh, leg 3 · 20 sh');
+  assertEquals(lines[1]!.tip, 'Each filled leg has its own stop order, all at ₹1,470.00: leg 1 · 20 shares, leg 2 · 20 shares, leg 3 · 20 shares');
   // A stop that sold or went (a target took its shares) is not counted.
   const after = { ...p!, qty: 30, stops: [{ ...p!.stops![0]! }, { ...p!.stops![1]!, qty: 10, heldQty: 10 }, { ...p!.stops![2]!, qty: 0, heldQty: 0, status: 'cancelled' as const }] };
   const l2 = bookLines(M, [], [after]).at(-1)!;
-  assertEquals([l2.label, l2.tip], ['Stop 30 · 2 orders · −₹600.00', 'One stop order per filled leg, all at ₹1,470.00: leg 1 · 20 sh, leg 2 · 10 sh']);
+  assertEquals([l2.label, l2.tip], ['Stop 30 · 2 orders · −₹600.00', 'Each filled leg has its own stop order, all at ₹1,470.00: leg 1 · 20 shares, leg 2 · 10 shares']);
   // Any other position: as before, no count, no tip.
   const single = bookLines(M, [], [{ ...p!, stops: undefined }]).at(-1)!;
   assertEquals([single.label, single.tip], ['Stop 60 · −₹1,200.00', undefined]);
@@ -308,7 +308,7 @@ Deno.test('a ladder of independent rungs on the chart: calm, each rung its own s
   // A waiting rung's × cancels that rung alone; the stops' and the summary's figures are in their tips.
   assertEquals(lines[5]!.act, { kind: 'order', id: 'P8', field: 'price', cancel: true });
   assertEquals(lines[0]!.tip, 'L2 10 @ 198.00 · stop 196.00 · −₹5.00\nL3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00');
-  assertEquals(lines[1]!.tip, 'Leg 2’s stop ₹196.00 · 10 sh · −₹20.00 (drag to move it)');
+  assertEquals(lines[1]!.tip, 'Leg 2’s stop ₹196.00 · 10 shares · −₹20.00. Drag to move it.');
   assertEquals([lines[2]!.tip, lines[5]!.tip], ['L3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00', 'Leg 4 · buy 10 at ₹196.00']);
   // Nothing filled yet: the summary on the top waiting rung.
   const none = bookLines(M, orders, [], { breakouts: [], ladders: [{ ...entries.ladders[0]!, stopsWorking: 0, rungs: entries.ladders[0]!.rungs.map((r) => ({ ...r, status: 'working' as const })) }] });

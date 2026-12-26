@@ -40,7 +40,7 @@ export function handFills() {
       const now = filling();
       if (now?.market !== market) return null;
       const pct = Math.floor(now.share * 100);
-      return { text: `filling the ${formatClock(now.time).slice(0, 5)} bar from Binance · ${pct}%`, tip: "The bar's trades from Binance's trade history, kept in this browser: how far the trades that came reach into the bar", progress: now.share };
+      return { text: `filling the ${formatClock(now.time).slice(0, 5)} bar from Binance · ${pct}%`, tip: 'Shows how much of this bar has been filled from Binance\'s trade history. The trades are saved in this browser.', progress: now.share };
     },
     async fill(market: string, time: number, barMs: number, tick: number): Promise<void> {
       if (filling()) return fail('A bar is being filled already');

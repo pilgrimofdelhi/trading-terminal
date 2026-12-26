@@ -100,10 +100,10 @@ const signed = (v: number): string => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math
 
 /** A row's strength in plain words. */
 export function strengthTip(r: StrengthRow, s: Strength): string {
-  if (r.score === null || !r.ranks) return `${r.unranked}. Without a rank it comes after every ranked stock`;
-  const moved = r.returns ? ` Moved ${signed(r.returns[0])}, ${signed(r.returns[1])} and ${signed(r.returns[2])}.` : '';
-  const far = r.stretched && r.atrs !== null ? ` Stretched: ${r.atrs.toFixed(1)} daily ATRs above its 50-day average (a mark only).` : '';
-  return `Number ${r.order} of ${s.ranked}. Beats ${Math.round(r.ranks[0])}% of the list over 1 week, ${Math.round(r.ranks[1])}% over 1 month, ${Math.round(r.ranks[2])}% over 3 months, each move sized by the stock's own swings; the average is ${r.score.toFixed(0)}.${moved}${far} Close of ${s.asOf ? closeDay(s.asOf) : '–'}`;
+  if (r.score === null || !r.ranks) return `${r.unranked}. Stocks without a rank come last.`;
+  const moved = r.returns ? ` Its price moved ${signed(r.returns[0])}, ${signed(r.returns[1])} and ${signed(r.returns[2])} over those periods.` : '';
+  const far = r.stretched && r.atrs !== null ? ` It is stretched ${r.atrs.toFixed(1)} daily ATRs above its 50-day average. This is a warning only.` : '';
+  return `Ranked ${r.order} of ${s.ranked}, with a score of ${r.score.toFixed(0)}. It beats ${Math.round(r.ranks[0])}% of the list over 1 week, ${Math.round(r.ranks[1])}% over 1 month and ${Math.round(r.ranks[2])}% over 3 months, after adjusting for volatility.${moved}${far} Based on the close of ${s.asOf ? closeDay(s.asOf) : '–'}.`;
 }
 
 /** What "Keep strongest" did, in a line. */

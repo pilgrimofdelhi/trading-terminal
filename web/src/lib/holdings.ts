@@ -58,11 +58,11 @@ export type StopRule = 'cost8' | 'cost6' | 'ltp6' | 'sma20' | 'sma50' | 'atr2';
 
 export const STOP_RULES: { id: StopRule; label: string; tip: string }[] = [
   { id: 'cost8', label: '8% below cost', tip: 'Minervini’s rule: cut a loss before it passes 7–8% of what you paid' },
-  { id: 'cost6', label: '6% below cost', tip: 'A tighter loss cut: 6% under what you paid' },
-  { id: 'ltp6', label: '6% below price', tip: 'A trailing stop: 6% under the last close, so it rises with the price' },
-  { id: 'sma20', label: 'Below 20-day', tip: 'Out on a close under the 20-day moving average: a short-term trend stop' },
-  { id: 'sma50', label: 'Below 50-day', tip: 'Out on a close under the 50-day moving average' },
-  { id: 'atr2', label: '2× ATR', tip: 'Twice the 14-day average true range under the last close' },
+  { id: 'cost6', label: '6% below cost', tip: 'A tighter stop, 6% below what you paid' },
+  { id: 'ltp6', label: '6% below price', tip: 'A trailing stop 6% below the last close, so it moves with the price' },
+  { id: 'sma20', label: 'Below 20-day', tip: 'Exit on a close below the 20-day average, for a short-term trend stop' },
+  { id: 'sma50', label: 'Below 50-day', tip: 'Exit on a close below the 50-day average' },
+  { id: 'atr2', label: '2× ATR', tip: 'A stop 2× the 14-day ATR below the last close' },
 ];
 
 const KEY = 'holdings';
@@ -237,9 +237,9 @@ export function positions(list: Holding[], health: Map<string, Health>, rule: St
   const total = rows.reduce((a, r) => a + r.value, 0);
   for (const r of rows) {
     r.weight = total > 0 ? (r.value / total) * 100 : 0;
-    if (!r.health) r.flags.push('No price: suspended, renamed or not on NSE');
-    if (r.health && r.pnlPct <= -8 && r.trend === 'weak') r.flags.push('Down more than 8% and under its 200-day average');
-    if (r.weight > 20) r.flags.push(`${r.weight.toFixed(0)}% of the portfolio in one stock`);
+    if (!r.health) r.flags.push('No price available: it may be suspended, renamed or not listed on NSE');
+    if (r.health && r.pnlPct <= -8 && r.trend === 'weak') r.flags.push('Down more than 8% and below its 200-day average');
+    if (r.weight > 20) r.flags.push(`${r.weight.toFixed(0)}% of your portfolio is in this one stock`);
   }
   return rows;
 }

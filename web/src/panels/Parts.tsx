@@ -17,40 +17,40 @@ const num = (v: number) => v.toLocaleString('en-IN');
 const three = (l: readonly number[]) => l.map((v) => whole(v)).join(' · ');
 
 const RESULTS: readonly Col<PartRow>[] = [
-  { name: 'Won', tip: 'How many of every 100 made money', text: (r) => whole(r.all.won) },
-  { name: 'Average', tip: 'A trade after costs. 1R is what the whole position is planned to risk: 1% of the account in every row', text: (r) => inR(r.all.r), sign: (r) => r.all.r },
-  { name: 'Win', tip: 'The average of those that made money', text: (r) => inR(r.gain) },
-  { name: 'Loss', tip: 'The average of the rest', text: (r) => inR(r.loss) },
-  { name: 'On the money', tip: 'The average result on the money put in', text: (r) => signedPct(r.all.ret), sign: (r) => r.all.ret },
-  { name: 'Random day', tip: 'The same plan from a random day of the same strong stocks, in the same weeks', text: (r) => inR(r.random.r), sign: (r) => r.random.r },
-  { name: 'In R', tip: 'R a trade, against one buy with a 15% stop, and whether that is clear. A larger bet can win this alone', gap: (r) => r.byR },
-  { name: 'For the money', tip: 'Against it for each rupee in the market, points a year over NIFTY 50, and whether that is clear. This is what an edge shows in', gap: (r) => r.byMoney },
+  { name: 'Won', tip: 'Share of trades that made money', text: (r) => whole(r.all.won) },
+  { name: 'Average', tip: 'The average result per trade after costs. 1R is the planned risk on the full position, which is 1% of the account in every row.', text: (r) => inR(r.all.r), sign: (r) => r.all.r },
+  { name: 'Win', tip: 'The average result of winning trades', text: (r) => inR(r.gain) },
+  { name: 'Loss', tip: 'The average result of losing trades', text: (r) => inR(r.loss) },
+  { name: 'On the money', tip: 'The average return on the money invested', text: (r) => signedPct(r.all.ret), sign: (r) => r.all.ret },
+  { name: 'Random day', tip: 'The result of the same plan when buying the same strong stocks on a random day in the same weeks', text: (r) => inR(r.random.r), sign: (r) => r.random.r },
+  { name: 'In R', tip: 'R per trade compared with a single buy and a 15% stop, and whether the gap is clear. A larger position alone can improve this figure.', gap: (r) => r.byR },
+  { name: 'For the money', tip: 'Yearly performance over NIFTY 50 per rupee invested, compared with a single buy and a 15% stop. A clear gap here is the best sign of an edge.', gap: (r) => r.byMoney },
 ];
 const FAR: readonly Col<PartRow>[] = [
-  { name: 'Parts bought', tip: 'Trades that got one part, two, three and four, of every 100', text: (r) => three(r.parts.slice(0, r.id === 'four' ? 4 : COMPARED.slice(1).includes(r.id) ? 1 : 3)) },
-  { name: 'Bought', tip: 'Of the full position, on average', text: (r) => whole(r.filled) },
-  { name: 'First part', tip: 'What it made by itself, a trade', text: (r) => inR(r.firstPart), sign: (r) => r.firstPart },
-  { name: 'Later parts', tip: 'What they added, a trade', text: (r) => (r.turned === null ? '–' : inR(r.added)), sign: (r) => r.added },
-  { name: 'Added, then lost', tip: 'Of trades that were added to: then stopped at a loss', text: (r) => whole(r.turned) },
-  { name: 'Worth 3 · 5 · 10R', tip: 'At some close while held, of every 100. 5R is a gain of 35% on a full position with a 7% stop, and of 75% with a 15% one', text: (r) => three(r.reached) },
-  { name: 'Ended with it', tip: 'Sold with 3R, 5R and 10R or more, of every 100', text: (r) => three(r.ended) },
-  { name: 'Up 50%', tip: 'The stock closed 50% over the first price while held, of every 100: the same yardstick for every plan', text: (r) => whole(r.halfUp[0]) },
-  { name: 'Made 50%', tip: 'Ended with 50% or more on the money put in, of every 100', text: (r) => whole(r.halfUp[1]) },
-  { name: 'Given back', tip: 'Of trades worth 3R and sold: the part of the best gone at the end, the middle one', text: (r) => whole(r.back) },
-  { name: 'Losses in a row', tip: 'The longest run in fifty trades one after the other: the middle fifty and the worst', text: (r) => `${r.losing[0]} · ${r.losing[1]}` },
-  { name: 'Worst', tip: 'The worst single trade', text: (r) => inR(r.worst) },
+  { name: 'Parts bought', tip: 'Share of trades that filled 1, 2, 3 and 4 parts', text: (r) => three(r.parts.slice(0, r.id === 'four' ? 4 : COMPARED.slice(1).includes(r.id) ? 1 : 3)) },
+  { name: 'Bought', tip: 'How much of the full position was bought, on average', text: (r) => whole(r.filled) },
+  { name: 'First part', tip: 'The average result of the first part per trade', text: (r) => inR(r.firstPart), sign: (r) => r.firstPart },
+  { name: 'Later parts', tip: 'The average result added by the later parts per trade', text: (r) => (r.turned === null ? '–' : inR(r.added)), sign: (r) => r.added },
+  { name: 'Added, then lost', tip: 'Of the trades that were added to, how many were later stopped at a loss', text: (r) => whole(r.turned) },
+  { name: 'Worth 3 · 5 · 10R', tip: 'Share of trades that closed at 3R, 5R or 10R or more while held. On a full position, 5R is a 35% gain with a 7% stop, or 75% with a 15% stop.', text: (r) => three(r.reached) },
+  { name: 'Ended with it', tip: 'Share of trades sold with a gain of 3R, 5R or 10R or more', text: (r) => three(r.ended) },
+  { name: 'Up 50%', tip: 'Share of trades where the stock closed 50% above the first buy price while held. This measure is the same for every plan.', text: (r) => whole(r.halfUp[0]) },
+  { name: 'Made 50%', tip: 'Share of trades that made 50% or more on the money invested', text: (r) => whole(r.halfUp[1]) },
+  { name: 'Given back', tip: 'The median share of the best gain that was lost by the end. Covers sold trades that had reached 3R.', text: (r) => whole(r.back) },
+  { name: 'Losses in a row', tip: 'The longest losing streak in 50 trades in a row: the median, then the worst', text: (r) => `${r.losing[0]} · ${r.losing[1]}` },
+  { name: 'Worst', tip: 'The worst result from a single trade', text: (r) => inR(r.worst) },
 ];
 const SIDES: readonly Col<PartRow>[] = (['before', 'after'] as const).flatMap((k): Col<PartRow>[] => [
-  { name: k === 'before' ? 'Before: trades' : 'After: trades', tip: 'By the day of the first buy', text: (r) => num(r[k].n) },
-  { name: 'Average', tip: 'After costs', text: (r) => inR(r[k].r), sign: (r) => r[k].r },
-  { name: 'Won', tip: 'How many of every 100 made money', text: (r) => whole(r[k].won) },
-  { name: 'For the money', tip: 'Over NIFTY 50 for each rupee in the market, points a year', text: (r) => points(r[k].aYear), sign: (r) => r[k].aYear },
+  { name: k === 'before' ? 'Before: trades' : 'After: trades', tip: 'Number of trades, split by the date of the first buy', text: (r) => num(r[k].n) },
+  { name: 'Average', tip: 'The average result after costs', text: (r) => inR(r[k].r), sign: (r) => r[k].r },
+  { name: 'Won', tip: 'Share of trades that made money', text: (r) => whole(r[k].won) },
+  { name: 'For the money', tip: 'Performance over NIFTY 50 per rupee invested, in percentage points a year', text: (r) => points(r[k].aYear), sign: (r) => r[k].aYear },
 ]);
 const RALLY: readonly Col<Rally>[] = [
-  { name: 'Buys', tip: 'Those whose 24 months are over', text: (r) => num(r.known[0] ?? 0) },
-  { name: 'Left out', tip: 'A price tore apart in those 24 months, or in the year before', text: (r) => num(r.leftOut) },
-  ...['7%', '8%', '15%'].map((f, i): Col<Rally> => ({ name: `Before −${f}`, tip: `Closed 50% over the price paid before ${f} under it, of every 100`, text: (r) => whole(r.share[i]) })),
-  { name: 'At some time', tip: 'Closed 50% up within 24 months, whatever came before', text: (r) => whole(r.share[3]) },
+  { name: 'Buys', tip: 'Buys with a full 24 months of data after them', text: (r) => num(r.known[0] ?? 0) },
+  { name: 'Left out', tip: 'Buys left out because of an unexplained price jump in the 24 months after or the year before', text: (r) => num(r.leftOut) },
+  ...['7%', '8%', '15%'].map((f, i): Col<Rally> => ({ name: `Before −${f}`, tip: `Share of buys that closed 50% above the price paid before falling ${f}`, text: (r) => whole(r.share[i]) })),
+  { name: 'At some time', tip: 'Share of buys that closed up 50% within 24 months, even if they fell first', text: (r) => whole(r.share[3]) },
 ];
 
 function Parts(props: { p: PartsResult }) {
@@ -63,18 +63,18 @@ function Parts(props: { p: PartsResult }) {
   const lists = (a: PartAccount): Lists => a[part()];
   const accounts = () => (size() === 'risk' ? p().accounts : size() === 'loose' ? p().loose : (p().equal.find((e) => e.by === size())?.accounts ?? []));
   const ACCOUNT: readonly Col<PartAccount>[] = [
-    { name: 'A year', tip: 'The middle order of the signals', text: (a) => signedPct(lists(a).aYear[1]), sign: (a) => lists(a).aYear[1] },
-    { name: 'Orders', tip: 'One order in twenty made less than the first, one in twenty more than the second', text: (a) => `${signedPct(lists(a).aYear[0])} to ${signedPct(lists(a).aYear[2])}` },
-    { name: 'Worst fall', tip: 'From a high: the middle order, the 95th of 100, and the worst of all', text: (a) => `${one(lists(a).fall[1])} · ${one(lists(a).fall[2])} · ${one(lists(a).worstFall)}` },
-    { name: 'Invested', tip: 'Part of the money in stocks, on average', text: (a) => whole(lists(a).invested) },
-    { name: 'At risk', tip: 'Of the account a position', text: (a) => `${a.risk.toFixed(2)}%` },
-    { name: 'Full position', tip: 'Of the account, in one stock', text: (a) => one(a.size) },
-    { name: 'Held', tip: 'Positions at a time on average, of ten places; all years', text: (a) => a.positions.toFixed(1) },
-    { name: 'Passed over', tip: 'Signals without a place or the cash, all years', text: (a) => whole(a.passed) },
-    { name: 'For want of cash', tip: 'Those of them that had a place, but the money was not there', text: (a) => whole(a.short) },
-    { name: 'First buys got', tip: 'Of the money planned for the first buys of the signals taken; all years', text: (a) => whole(a.firstBought) },
-    { name: 'Later parts got', tip: 'Of the money planned for the later parts asked for; all years', text: (a) => whole(a.laterBought) },
-    { name: 'Ahead of NIFTY', tip: 'How many of every 100 orders made more than NIFTY 50', text: (a) => whole(lists(a).ahead) },
+    { name: 'A year', tip: 'The median yearly return across all orders in which the signals could be taken', text: (a) => signedPct(lists(a).aYear[1]), sign: (a) => lists(a).aYear[1] },
+    { name: 'Orders', tip: 'The range of yearly returns. 1 order in 20 did worse than the first figure, and 1 in 20 did better than the second.', text: (a) => `${signedPct(lists(a).aYear[0])} to ${signedPct(lists(a).aYear[2])}` },
+    { name: 'Worst fall', tip: 'The largest fall from a high: the median order, the 95th of 100, and the worst of all', text: (a) => `${one(lists(a).fall[1])} · ${one(lists(a).fall[2])} · ${one(lists(a).worstFall)}` },
+    { name: 'Invested', tip: 'Average share of the money invested in stocks', text: (a) => whole(lists(a).invested) },
+    { name: 'At risk', tip: 'How much of the account each position risks', text: (a) => `${a.risk.toFixed(2)}%` },
+    { name: 'Full position', tip: 'How much of the account a full position in one stock takes up', text: (a) => one(a.size) },
+    { name: 'Held', tip: 'Average number of positions held at once, out of 10 places, over all years', text: (a) => a.positions.toFixed(1) },
+    { name: 'Passed over', tip: 'Share of signals skipped because there was no free place or not enough cash, over all years', text: (a) => whole(a.passed) },
+    { name: 'For want of cash', tip: 'Share of signals that had a free place but not enough cash', text: (a) => whole(a.short) },
+    { name: 'First buys got', tip: 'How much of the money planned for first buys was invested, for the signals taken over all years', text: (a) => whole(a.firstBought) },
+    { name: 'Later parts got', tip: 'How much of the money planned for later parts was invested when they were due, over all years', text: (a) => whole(a.laterBought) },
+    { name: 'Ahead of NIFTY', tip: 'Share of signal orders that made more than NIFTY 50', text: (a) => whole(lists(a).ahead) },
   ];
   return (
     <div class="el-results sp">
@@ -82,7 +82,7 @@ function Parts(props: { p: PartsResult }) {
         <b>{tl('Buying in parts')}</b>
         <span class="el-dim">{tlf('{0} to {1} · every signal on {2} stocks · the fourth look at these years', dayWords(p().from), dayWords(p().to), num(p().stocks))}</span>
         <span class="grow" />
-        <button class="el-btn" data-tip="All of this and every table in one file, saved to your computer" onClick={() => (saveText(partsFileName(p()), (made, version) => partsText(p(), made, version)), setSaved(true))}>
+        <button class="el-btn" data-tip="Save this result and all its tables to your computer as one file" onClick={() => (saveText(partsFileName(p()), (made, version) => partsText(p(), made, version)), setSaved(true))}>
           {tl(saved() ? 'Saved' : 'Export')}
         </button>
       </div>
@@ -115,18 +115,18 @@ function Parts(props: { p: PartsResult }) {
         <div class="el-row">
           <Segmented
             items={[
-              { id: 'risk' as const, label: tl('1% planned at risk'), tip: 'Every plan as it is: begun only if all of it fits, the later parts’ money set aside for them' },
-              { id: 'loose' as const, label: tl('Money not set aside'), tip: 'Each buy takes what cash there is: some are made smaller than planned' },
-              { id: 'fall' as const, label: tl('Same worst fall'), tip: 'The plan and the two single buys, each made small enough to fall as little as the one that falls least, over all years' },
-              { id: 'invested' as const, label: tl('Same money invested'), tip: 'Each made small enough to have as little invested as the one with the least' },
+              { id: 'risk' as const, label: tl('1% planned at risk'), tip: 'Start a trade only if the full plan fits, and set money aside for its later parts' },
+              { id: 'loose' as const, label: tl('Money not set aside'), tip: 'Use whatever cash is available for each buy, so some buys are smaller than planned' },
+              { id: 'fall' as const, label: tl('Same worst fall'), tip: 'Shrink the plan and the two single buys until they all have the same worst fall as the mildest one, over all years' },
+              { id: 'invested' as const, label: tl('Same money invested'), tip: 'Shrink each one until they all have as little invested as the one with the least' },
             ]}
             value={size()}
             onChange={setSize}
           />
           <Segmented
             items={[
-              { id: 'whole' as const, label: tl('All years'), tip: 'From the first trade on' },
-              { id: 'later' as const, label: tl('The later part'), tip: `From ${dayWords(p().split)}, begun anew` },
+              { id: 'whole' as const, label: tl('All years'), tip: 'Start the account at the first trade' },
+              { id: 'later' as const, label: tl('The later part'), tip: `Start a new account on ${dayWords(p().split)}` },
             ]}
             value={part()}
             onChange={setPart}

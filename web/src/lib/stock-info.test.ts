@@ -35,7 +35,7 @@ Deno.test('the results line reads the last reaction and the average size', () =>
 Deno.test('an estimated results day reads est., never as an announced one', () => {
   const f = resultsFact([{ kind: 'results', at: Date.UTC(2024, 10, 12), reaction: -10 }, { kind: 'results', at: Date.UTC(2024, 7, 9), reaction: 10, estimated: true }]);
   assertEquals(f?.value, '-10.0% (Nov 24) · avg ±10.0%', 'the last is NSE’s meeting');
-  assert(f!.tip.includes('1 of these is an estimate (est.)'), f!.tip);
+  assert(f!.tip.includes('1 of these dates is an estimate (est.)'), f!.tip);
   const e = resultsFact([{ kind: 'results', at: Date.UTC(2024, 7, 9), reaction: 10, estimated: true }]);
   assertEquals(e?.value, '+10.0% (Aug 24 est.) · avg ±10.0%');
 });
@@ -50,12 +50,12 @@ Deno.test('Dhan’s circuit reads in rupees with its band and source', () => {
   assert(row!.tip.includes('Dhan’s daily instrument list'), row!.tip);
   assert(row!.tip.includes('14 Dec'), row!.tip);
   assert(row!.tip.includes('67,662 shares'), row!.tip);
-  assert(row!.tip.includes('revise a band during the session'), 'the intraday caveat');
+  assert(row!.tip.includes('revise the band during the session'), 'the intraday caveat');
   assertEquals(rest, [], 'no distance without a last price');
   assertEquals(rupees(123456.5), '1,23,456.50');
   assertEquals(dhanCircuitFacts({ ...DHAN, upper: 1512.4, lower: 1009.2, close: null })[0]!.value, '1,512.40 – 1,009.20 (±20%) · Dhan');
   // BSE: no freeze quantity.
-  assert(!dhanCircuitFacts({ ...DHAN, freezeQty: null })[0]!.tip.includes('Freeze'));
+  assert(!dhanCircuitFacts({ ...DHAN, freezeQty: null })[0]!.tip.toLowerCase().includes('freeze'));
 });
 
 Deno.test('bands come out whole where the ticks shaved them', () => {

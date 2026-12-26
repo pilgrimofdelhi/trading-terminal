@@ -40,7 +40,7 @@ export const TPO_SECTIONS: readonly TpoSection[] = [
     title: 'General',
     fields: [
       { key: 'rowTicks', label: 'Ticks per row', kind: 'ticks', default: 0, hint: 'How much price a row holds. Auto cuts a median day into about fifty rows' },
-      color('profileColor', 'Profile Color', 'Blocks outside the value area'),
+      color('profileColor', 'Profile Color', 'Colour of the blocks outside the value area'),
       choice(
         'blockMode',
         'Block Color Mode',
@@ -50,7 +50,7 @@ export const TPO_SECTIONS: readonly TpoSection[] = [
           { value: 'heatmap', label: 'Heat map' },
           { value: 'candle', label: 'Candle up/down' },
         ],
-        'Brightness: a block lighter the later its bracket printed',
+        'Brightness makes blocks lighter the later their bracket printed',
       ),
       color('heatLow', 'Heat map, fewest'),
       color('heatHigh', 'Heat map, most'),
@@ -81,8 +81,8 @@ export const TPO_SECTIONS: readonly TpoSection[] = [
   {
     title: 'Value Area',
     fields: [
-      number('vaPct', 'Value Area %', 1, 100, 1, 'Share of the brackets the value area holds, grown out from the POC'),
-      color('vaColor', 'Profile Color', 'Blocks inside the value area'),
+      number('vaPct', 'Value Area %', 1, 100, 1, 'Share of the brackets that the value area covers, growing out from the POC'),
+      color('vaColor', 'Profile Color', 'Colour of the blocks inside the value area'),
       bool('vaRays', 'Show Value Area Rays'),
       color('vaRayColor', 'Ray Color'),
       naked('nakedVa'),
@@ -100,7 +100,7 @@ export const TPO_SECTIONS: readonly TpoSection[] = [
   },
   {
     title: 'Initial Balance',
-    fields: [bool('ib', 'Show Initial Balance'), color('ibColor', 'Color'), number('ibCandles', 'Candle Count', 1, 100, 1, 'Two 30-minute candles: the first hour'), bool('ibTargets', 'IB targets', '1.5× and 2× the range out from the high and the low')],
+    fields: [bool('ib', 'Show Initial Balance'), color('ibColor', 'Color'), number('ibCandles', 'Candle Count', 1, 100, 1, 'How many brackets make up the initial balance. Two 30-minute brackets cover the first hour.'), bool('ibTargets', 'IB targets', '1.5× and 2× the range out from the high and the low')],
   },
   {
     title: 'Day Type',
@@ -125,25 +125,25 @@ export const TPO_SECTIONS: readonly TpoSection[] = [
           { value: 'total', label: 'Total Volume' },
           { value: 'delta', label: 'Delta' },
         ],
-        'Bought and sold need the market’s trades, which Stonky records for a few markets; elsewhere it is total volume',
+        'Bought and sold volume needs the market’s own trades, which Stonky records for only a few markets. Other markets show total volume.',
       ),
       color('vpColor', 'Total Volume color'),
       choice('vpOrigin', 'Origin', [
         { value: 'left', label: 'left' },
         { value: 'right', label: 'right' },
       ]),
-      number('vpWidth', 'Volume Profile Width', 0.1, 1, 0.1, 'Its longest row, as a share of the profile’s widest'),
+      number('vpWidth', 'Volume Profile Width', 0.1, 1, 0.1, 'Length of the longest volume row, as a share of the widest profile'),
       bool('vpVaRays', 'Show Value Area Rays'),
       color('vpVaColor', 'Value area color'),
       naked('vpNakedVa'),
       number('vpVaPct', 'Value Area %', 1, 100),
-      bool('vpLabels', 'Volume Labels', 'Each row’s volume, where rows are tall enough to read'),
+      bool('vpLabels', 'Volume Labels', 'Show each row’s volume where rows are tall enough to read'),
       color('vpLabelColor', 'Label color'),
       bool('vpPoc', 'Show POC'),
       color('vpPocColor', 'POC color'),
       naked('vpNakedPoc'),
-      bool('vpHideText', 'Hide Text', 'No labels on the volume profile'),
-      number('vpBinFilter', 'Bin filter', 0, 100, 1, 'Rows under this share of the busiest row, in percent, are left out'),
+      bool('vpHideText', 'Hide Text', 'Hide the labels on the volume profile'),
+      number('vpBinFilter', 'Bin filter', 0, 100, 1, 'Leave out rows with less than this percent of the busiest row’s volume'),
     ],
   },
 ];

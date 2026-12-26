@@ -99,7 +99,7 @@ export default function ChartInfo(props: {
   );
   const nextResultsFact = () => {
     const m = nextResults(meetings.error ? [] : (meetings() ?? []), props.market);
-    return m ? [{ label: 'Next results', value: whenFrom(m.at), tip: `NSE lists its board meeting: ${m.purpose}`, tone: 'up' as const }] : [];
+    return m ? [{ label: 'Next results', value: whenFrom(m.at), tip: `Board meeting on the NSE calendar: ${m.purpose}`, tone: 'up' as const }] : [];
   };
   // Which of its fields the box shows, one choice for every chart (the Info box row's gear).
   const infoOn = (field: string) => !doc.infoBox?.hidden.includes(field);

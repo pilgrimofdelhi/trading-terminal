@@ -182,7 +182,7 @@ export function SplitBar(props: { legs: { price: number; qty: number; pct: numbe
     <div class="ct-split num" role="img" aria-label={`The split: ${props.legs.map((l, i) => `leg ${i + 1} ${l.pct}%`).join(', ')}`}>
       <For each={props.legs}>
         {(l, i) => (
-          <span style={{ 'flex-grow': Math.max(l.qty, 0.0001) }} data-tip={`Leg ${i() + 1}: ${l.qty.toLocaleString('en-IN')} shares at ₹${props.money(l.price)} (${l.pct}%)`}>
+          <span style={{ 'flex-grow': Math.max(l.qty, 0.0001) }} data-tip={`Leg ${i() + 1}: ${l.qty.toLocaleString('en-IN')} shares at ₹${props.money(l.price)} (${l.pct}% of the total)`}>
             {l.pct >= 8 && props.legs.length <= 12 ? `${l.pct}%` : ''}
           </span>
         )}

@@ -126,7 +126,7 @@ export function AccountPanel(props: { panel: AccountPanelState }) {
         <span class="acct-ro" data-tip="This panel only shows your account. It cannot place, change or exit orders.">
           {tl('Read-only')}
         </span>
-        <button class="iconbtn acct-refresh" classList={{ spin: accountSyncing() }} data-tip="Sync with Dhan now" aria-label={tl('Sync with Dhan now')} disabled={accountSyncing()} onClick={() => void refreshAccount()}>
+        <button class="iconbtn acct-refresh" classList={{ spin: accountSyncing() }} data-tip="Update these figures from Dhan now" aria-label={tl('Sync with Dhan now')} disabled={accountSyncing()} onClick={() => void refreshAccount()}>
           <Icon name="reset" size={13} />
         </button>
       </div>
@@ -153,11 +153,11 @@ export function AccountPanel(props: { panel: AccountPanelState }) {
         <Tabs
           class="acct-tabs"
           items={[
-            { id: 'positions', label: <>{tl('Positions')} <i class="acct-count">{openCount()}</i></>, tip: 'Today’s positions, intraday and carried forward' },
-            { id: 'holdings', label: <>{tl('Holdings')} <i class="acct-count">{holdings().length}</i></>, tip: 'Shares in your demat account' },
+            { id: 'positions', label: <>{tl('Positions')} <i class="acct-count">{openCount()}</i></>, tip: 'Today’s positions, both intraday and carried forward' },
+            { id: 'holdings', label: <>{tl('Holdings')} <i class="acct-count">{holdings().length}</i></>, tip: 'Shares held in your demat account' },
             { id: 'orders', label: <>{tl('Orders')} <i class="acct-count">{orders().length}</i></>, tip: 'Today’s orders, newest first' },
-            { id: 'trades', label: <>{tl('Trades')} <i class="acct-count">{trades().length}</i></>, tip: 'Today’s fills' },
-            { id: 'funds', label: tl('Funds'), tip: 'Margin available, used and collateral' },
+            { id: 'trades', label: <>{tl('Trades')} <i class="acct-count">{trades().length}</i></>, tip: 'Orders filled today' },
+            { id: 'funds', label: tl('Funds'), tip: 'Your available margin, used margin and collateral' },
           ]}
           value={tab()}
           onChange={(t: Tab) => patchPanel(props.panel.id, { tab: t })}
@@ -232,16 +232,16 @@ export function AccountPanel(props: { panel: AccountPanelState }) {
             <Show when={account()!.funds} fallback={<Empty text="Dhan did not send your funds this time. They will show at the next sync." />}>
               {(f) => (
                 <div class="acct-funds">
-                  <Fund label="Available" value={f().available} tip="What you can use for new trades now" big />
+                  <Fund label="Available" value={f().available} tip="Funds available for new trades" big />
                   <Fund label="Used" value={f().used} tip="Margin blocked by today's positions and open orders" />
-                  <Fund label="Collateral" value={f().collateral} tip="Margin from shares pledged as collateral" />
-                  <Fund label="Withdrawable" value={f().withdrawable} tip="What you can take out to your bank" />
-                  <Fund label="Start of day" value={f().sodLimit} tip="The limit you started the day with (SOD limit)" />
+                  <Fund label="Collateral" value={f().collateral} tip="Margin you get from pledged shares" />
+                  <Fund label="Withdrawable" value={f().withdrawable} tip="Cash you can withdraw to your bank" />
+                  <Fund label="Start of day" value={f().sodLimit} tip="Your trading limit at the start of the day" />
                   <Show when={f().receivable}>
-                    <Fund label="Receivable" value={f().receivable} tip="Money from sales still to settle" />
+                    <Fund label="Receivable" value={f().receivable} tip="Money from sales that have not settled yet" />
                   </Show>
                   <Show when={f().blockedPayout}>
-                    <Fund label="Blocked payout" value={f().blockedPayout} tip="Held back from a payout you asked for" />
+                    <Fund label="Blocked payout" value={f().blockedPayout} tip="Money set aside for a withdrawal you requested" />
                   </Show>
                 </div>
               )}
@@ -257,7 +257,7 @@ const Empty = (props: { text: string }) => <div class="empty acct-empty">{tl(pro
 
 function Sym(props: { market: string | null; symbol: string }) {
   return (
-    <span class="acct-sym" classList={{ link: !!props.market }} data-tip={props.market ? 'Open on the chart' : undefined}>
+    <span class="acct-sym" classList={{ link: !!props.market }} data-tip={props.market ? 'Open this stock on the chart' : undefined}>
       <Show when={props.market}>{(m) => <MarketLogo market={m()} size={13} />}</Show>
       <span class="name">{props.symbol}</span>
     </span>
@@ -340,16 +340,16 @@ function Holdings(props: { rows: HoldingRow[]; totals: ReturnType<typeof liveTot
           </div>
           <For each={sorted()}>
             {(h) => (
-              <div class="acct-row" classList={{ active: !!h.market && props.active === h.market }} onClick={() => props.open(h.market)} data-tip={`${h.isin} · ${h.availableQty} free to sell${h.collateralQty ? ` · ${h.collateralQty} pledged` : ''}`}>
+              <div class="acct-row" classList={{ active: !!h.market && props.active === h.market }} onClick={() => props.open(h.market)} data-tip={`${h.isin} · ${h.availableQty} shares free to sell${h.collateralQty ? ` · ${h.collateralQty} pledged` : ''}`}>
                 <span class="acct-sym-cell">
                   <Sym market={h.market} symbol={h.symbol} />
                   <Show when={h.t1Qty > 0}>
-                    <span class="acct-badge" data-tip="Bought in the last day: shares not yet in your demat (T1)">
+                    <span class="acct-badge" data-tip="Bought on the last trading day and not yet in your demat account (T1)">
                       T1 {h.t1Qty}
                     </span>
                   </Show>
                   <Show when={h.mtfQty + h.mtfT1Qty > 0}>
-                    <span class="acct-badge warn" data-tip="Bought with margin trading (MTF): interest is charged on these">
+                    <span class="acct-badge warn" data-tip="Bought with margin trading (MTF). You pay interest on these shares.">
                       MTF {h.mtfQty + h.mtfT1Qty}
                     </span>
                   </Show>
@@ -403,7 +403,7 @@ function Orders(props: { rows: AccountOrder[]; open: (m: string | null) => void 
                   <span class="num r">
                     {o.filledQty}/{o.qty}
                   </span>
-                  <span class="num r" data-tip={o.triggerPrice ? `Trigger ${grouped2(o.triggerPrice)}` : undefined}>
+                  <span class="num r" data-tip={o.triggerPrice ? `Trigger price ${grouped2(o.triggerPrice)}` : undefined}>
                     {price()}
                     <Show when={o.triggerPrice}>
                       <span class="dim"> ⏵{grouped2(o.triggerPrice)}</span>

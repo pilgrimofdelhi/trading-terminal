@@ -71,7 +71,7 @@ export function DrawingToolbar(props: { drawing: Drawing; near: number[]; onRest
         </button>
       </Show>
       <Show when={NOTE_KINDS.has(d().kind)}>
-        <button data-tip="Type in it on the chart (Enter)" disabled={d().id < 0 || locked()} onClick={() => props.onType()}>
+        <button data-tip="Edit the text on the chart (Enter)" disabled={d().id < 0 || locked()} onClick={() => props.onType()}>
           <Icon name="pencil" size={13} />
         </button>
       </Show>

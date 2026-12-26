@@ -273,9 +273,9 @@ const PARAMS: Record<string, Record<string, ParamUi>> = {
   keltner: { mult: { label: 'Multiplier', hint: 'ATRs from the average to each band' }, atr: { label: 'ATR length' } },
   supertrend: {
     length: { label: 'ATR length' },
-    mult: { label: 'ATR multiplier', hint: 'ATRs from the source to the stop' },
+    mult: { label: 'ATR multiplier', hint: 'How many ATRs the stop sits from the source price' },
     source: { label: 'Source', options: ['(H+L+C)/3', 'Open', 'High', 'Low', 'Close', '(H+L)/2', '(O+H+L+C)/4', '(H+L+C+C)/4'], order: [5, 4, 1, 2, 3, 0, 6, 7], hint: 'The price the stop is measured from' },
-    method: { label: 'ATR calculation', options: ['Wilder (RMA)', 'Simple average'], hint: 'Wilder’s smoothing of true range, as ATR has it, or a plain average of it' },
+    method: { label: 'ATR calculation', options: ['Wilder (RMA)', 'Simple average'], hint: 'Choose Wilder’s smoothing of true range, as in the ATR indicator, or a simple average' },
   },
   ichimoku: { conversion: { label: 'Conversion length' }, base: { label: 'Base length' }, span: { label: 'Leading span B length' }, shift: { label: 'Displacement', hint: 'How far the spans run ahead and price runs behind, counted the usual way: 26 moves them 25 bars' } },
   liqmap: {

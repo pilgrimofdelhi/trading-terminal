@@ -627,7 +627,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
     const fills = /^Binance/.test(venue);
     return {
       text: fills ? tlf('footprint from this browser, since {0}', at) : tlf('footprint since {0} · {1} keeps no trade history for earlier bars', at, venue),
-      tip: `${tlf('Recorded in this browser while Stonky is open, kept {0} days: a bar with no cells is from before, or when it was closed.', recorderSettings().days)}${fills ? ` ${tl("Binance's history fills the last day's gaps.")}` : ''} ${tl('Settings, General.')}`,
+      tip: `${tlf('Recorded in this browser while Stonky is open and kept for {0} days. Bars without cells are from before recording started or from when Stonky was closed.', recorderSettings().days)}${fills ? ` ${tl("Binance's history fills gaps from the last day.")}` : ''} ${tl('Change this in Settings, General.')}`,
       progress: null,
     };
   };
@@ -2240,7 +2240,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
             classList={{ on: benchmark() !== '' }}
             value={benchmark()}
             aria-label={tl('Compare with an index')}
-            data-tip="The stock against an index: its RS line (its price over the index’s). Rising means it beats that index. Small and mid caps are best judged against the Smallcap index."
+            data-tip="Compare the stock with an index using its RS line, which is its price divided by the index. A rising line means it is outperforming. For small and mid caps, the Smallcap index is the best yardstick."
             onChange={(e) => setPanelMarket(id, e.currentTarget.value ? `${vsNiftyBase()!}/${e.currentTarget.value}` : vsNiftyBase()!)}
           >
             <option value="">{tl('Stock')}</option>
@@ -2250,7 +2250,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
         <Show when={stockExchange(market())}>
           <button
             class="tb"
-            data-tip="Stock 360: everything about this stock on one panel — facts, price and RS line, quarters, results moves, announcements, delivery and peers. Opens beside the chart, following it."
+            data-tip="Open Stock 360 beside the chart, with this stock’s facts, price, RS line, quarterly results, results-day moves, announcements, delivery and peers. It follows the chart."
             onClick={() => {
               // A drawer over the right of the workspace would hide it.
               setSectionOpen(null);
@@ -2308,7 +2308,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
           ref={typeButton}
           class="tb chart-type"
           classList={{ starred: doc.chartTypes?.includes(chartType()) === true }}
-          data-tip={`${tl(chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')} — ${tl('how the bars are drawn: candles, bars, a line or area, volume candles, footprint or TPO')}`}
+          data-tip={`${tl(chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')}. ${tl('Choose how bars are drawn: candles, bars, line or area, volume candles, footprint or TPO.')}`}
           aria-haspopup="menu"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => setTypeMenu((v) => (v === null ? typeButton.offsetLeft - bar.scrollLeft : null))}
@@ -2391,7 +2391,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
         </button>
         {/* With more than one thing on screen: this chart alone, and back (or double-click the chart). */}
         <Show when={!props.training && !mobile() && doc.root.kind === 'split'}>
-          <button class="tb maxbtn" classList={{ on: isMaximized() }} aria-label={isMaximized() ? tl('Minimize, back to the layout') : tl('Maximize this chart')} data-tip={isMaximized() ? 'Back to the layout · alt ↵ · or double-click the chart' : 'This chart alone, filling the workspace · alt ↵ · or double-click the chart'} onClick={() => toggleMaximized(id)}>
+          <button class="tb maxbtn" classList={{ on: isMaximized() }} aria-label={isMaximized() ? tl('Minimize, back to the layout') : tl('Maximize this chart')} data-tip={isMaximized() ? 'Go back to the full layout (Alt+Enter). You can also double-click the chart.' : 'Fill the workspace with this chart (Alt+Enter). You can also double-click the chart.'} onClick={() => toggleMaximized(id)}>
             <Icon name={isMaximized() ? 'minimize' : 'maximize'} size={13} />
           </button>
         </Show>
@@ -2443,11 +2443,11 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
             </For>
             <Show when={barsOn()}>
               <div class="type-opts">
-                <label data-tip="A bar with no tick for the open: high, low and close alone">
+                <label data-tip="Leave the open tick off each bar, so it shows only high, low and close">
                   <input type="checkbox" checked={props.panel.barHlc === true} onChange={(e) => patchPanel(id, { barHlc: e.currentTarget.checked || undefined })} />
                   {tl('HLC (hide the open)')}
                 </label>
-                <label data-tip="Each bar as thick as its volume: heavy days thick, quiet ones thin">
+                <label data-tip="Make bars thicker when volume is high and thinner when it is low">
                   <input type="checkbox" checked={props.panel.barVol === true} onChange={(e) => patchPanel(id, { barVol: e.currentTarget.checked || undefined })} />
                   {tl('Volume bars')}
                   <Show when={props.panel.barVol && noVolume()}><span class="dim type-hint">{tl('no volume · plain')}</span></Show>
@@ -3186,18 +3186,18 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
           class="tb"
           classList={{ on: autoScale() }}
           aria-pressed={autoScale()}
-          data-tip="Auto-fit the price scale — the price axis follows the bars on screen. Dragging the chart up or down, or dragging the price axis, turns it off; click to turn it back on."
+          data-tip="Fit the price scale to the bars on screen. Dragging the chart up or down, or dragging the scale, turns this off. Click to turn it back on."
           onClick={() => send({ t: 'autoScale', id: sid })}
         >
           <span>AUTO</span>
         </button>
-        <button class="tb scale-al" classList={{ on: !props.panel.log && !props.panel.pct }} aria-pressed={!props.panel.log && !props.panel.pct} aria-label={tl('Arithmetic (linear) price scale')} data-tip="Arithmetic (linear) price scale" onClick={() => patchPanel(id, { log: false, pct: undefined })}>
+        <button class="tb scale-al" classList={{ on: !props.panel.log && !props.panel.pct }} aria-pressed={!props.panel.log && !props.panel.pct} aria-label={tl('Arithmetic (linear) price scale')} data-tip="Use a regular (linear) price scale" onClick={() => patchPanel(id, { log: false, pct: undefined })}>
           <span>A</span>
         </button>
-        <button class="tb scale-al" classList={{ on: props.panel.log && !props.panel.pct }} aria-pressed={props.panel.log && !props.panel.pct} aria-label={tl('Logarithmic price scale')} data-tip="Logarithmic price scale — equal percentage moves take equal space" onClick={() => patchPanel(id, { log: true, pct: undefined })}>
+        <button class="tb scale-al" classList={{ on: props.panel.log && !props.panel.pct }} aria-pressed={props.panel.log && !props.panel.pct} aria-label={tl('Logarithmic price scale')} data-tip="Use a logarithmic price scale, where equal percentage moves take equal space" onClick={() => patchPanel(id, { log: true, pct: undefined })}>
           <span>L</span>
         </button>
-        <button class="tb cs-gear" aria-label={tl('Chart settings')} data-tip="Chart settings — what this chart shows, its candles, labels, scales and colours" onClick={() => openChartSettings({ panelId: id })}>
+        <button class="tb cs-gear" aria-label={tl('Chart settings')} data-tip="Open the chart settings for candles, labels, scales, colours and what the chart shows" onClick={() => openChartSettings({ panelId: id })}>
           <Icon name="settings" size={12} />
         </button>
         <button class="tb" data-tip="Reset view — the last bars, every axis autoscaling" onClick={() => send({ t: 'resetView', id: sid })}>

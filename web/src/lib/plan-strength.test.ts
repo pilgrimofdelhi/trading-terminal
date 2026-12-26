@@ -34,9 +34,9 @@ Deno.test('the number kept: whole, 1 to 200', () => {
 Deno.test('a row says its ranks, its moves, its close, and why it has none', () => {
   const by = (m: string) => S.rows.find((r) => r.market === m)!;
   const tip = strengthTip(by('B'), S);
-  assert(tip.startsWith('Number 1 of 3. Beats 100% of the list over 1 week, 100% over 1 month, 100% over 3 months'), tip);
-  assert(tip.includes('Moved +1.0%, −2.0% and +30.0%.') && tip.includes('Stretched: 8.2 daily ATRs') && tip.endsWith('Close of Tue 22 Dec'), tip);
-  assert(!strengthTip(by('C'), S).includes('Stretched'));
+  assert(tip.startsWith('Ranked 1 of 3, with a score of 100. It beats 100% of the list over 1 week, 100% over 1 month and 100% over 3 months'), tip);
+  assert(tip.includes('Its price moved +1.0%, −2.0% and +30.0% over those periods.') && tip.includes('stretched 8.2 daily ATRs') && tip.endsWith('Based on the close of Tue 22 Dec.'), tip);
+  assert(!strengthTip(by('C'), S).includes('stretched'));
   assert(strengthTip(by('NEW'), S).startsWith('Too little history: traded on 30 of the last 64'));
 });
 

@@ -34,7 +34,7 @@ export function PaperResetButton(props: { capital: number; flat: boolean; class?
   };
   return (
     <>
-      <button class={props.class ?? 'tp-btn'} disabled={props.disabled} onClick={start} data-tip="Start the paper account again with the capital in your trading rules">
+      <button class={props.class ?? 'tp-btn'} disabled={props.disabled} onClick={start} data-tip="Start the paper account again with the capital set in your trading rules">
         {props.label ?? 'Reset paper account'}
       </button>
       <Show when={open()}>

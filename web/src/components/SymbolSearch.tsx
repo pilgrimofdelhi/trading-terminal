@@ -322,7 +322,7 @@ export function SymbolSearch(props: {
                     classList={{ on: locked() === x.id }}
                     role="button"
                     aria-label={locked() === x.id ? tl('Unlock exchange') : tl('Lock exchange')}
-                    data-tip={locked() === x.id ? tl('Locked: every search opens here. Pick All exchanges to unlock.') : tl('Lock: every search opens on this exchange')}
+                    data-tip={locked() === x.id ? tl('Every search opens on this exchange. Pick All exchanges to unlock it.') : tl('Always open search on this exchange')}
                     onClick={(e) => {
                       e.stopPropagation();
                       const on = locked() !== x.id;

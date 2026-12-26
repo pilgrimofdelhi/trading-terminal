@@ -86,7 +86,7 @@ export function liveRvolFact(r: RvolReading): Fact {
   return {
     label: 'RVol',
     value: `${rvolText(r.rvol)} @${at}`,
-    tip: `Today’s volume so far vs the average of the last ${r.days === 20 ? '20' : `${r.days} (of 20)`} sessions at the same time of day: ${vol(r.cumVol)} traded by ${at} against ${vol(r.expected)} usual. 2× or more is the rulebook’s entry bar`,
+    tip: `Today’s volume so far, compared with the average for this time of day over the last ${r.days === 20 ? '20' : `${r.days} (of 20)`} sessions: ${vol(r.cumVol)} traded by ${at}, against a usual ${vol(r.expected)}. Your trading rules look for 2× or more before an entry.`,
     tone: hot ? 'up' : undefined,
     cls: hot ? 'rv-hot' : 'rv-live',
   };

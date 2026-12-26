@@ -482,7 +482,7 @@ export function Heatmap(own: HeatmapProps) {
             <Icon name="reset" size={12} />
           </button>
           <Show when={nse()}>
-            <button class="tb" classList={{ on: pinned() }} data-tip="The book the heatmap is drawn from: the best ten bids and asks and each side's total, to set beside your broker's depth" onClick={() => setPinned((v) => !v)}>
+            <button class="tb" classList={{ on: pinned() }} data-tip="Show the live order book: the best 10 bids and asks, plus the total on each side. Compare it with your broker's market depth." onClick={() => setPinned((v) => !v)}>
               {tl('Book')}
             </button>
           </Show>
@@ -518,7 +518,7 @@ export function Heatmap(own: HeatmapProps) {
             </Show>
             <Show when={nse()}>
               <p class="dim heat-note">{depthNotes()[props.market] ?? tl('NSE: Dhan’s order book, 200 levels a side for the chart opened last and 20 for the others, in market hours. The trade plan’s stocks are recorded for replay (Settings → Broker).')}</p>
-              <Choice label="Book ladder" value={pinned()} options={onOff} set={setPinned} tip="The book the heatmap is drawn from: the best ten bids and asks and each side's total, to set beside your broker's depth. Hovering the book now at the right edge shows it too" />
+              <Choice label="Book ladder" value={pinned()} options={onOff} set={setPinned} tip="Show the live order book: the best 10 bids and asks, plus the total on each side. You can also hover over the current book at the right edge of the heatmap." />
             </Show>
             <Show when={tab() === 'general'}>
               <Choice label="Resolution" value={settings().resolution} options={[['hd', 'HD'], ['sd', 'SD']] as const} set={(resolution) => change({ resolution })} tip="HD: a cell a row of the book, for lower timeframes. SD: four rows a cell, for higher ones" />
@@ -779,14 +779,14 @@ function Ladder(p: { market: string; edge: HeatEdge; pinned: boolean; unpin: () 
                     <Show when={d().exchange}>
                       {(x) => (
                         <>
-                          <span class="dim" data-tip="Every order resting on NSE, however far from the price: the Total of your broker's depth window">{tl('NSE total')}</span>
+                          <span class="dim" data-tip="All buy and sell orders resting on NSE at any price. This matches the Total in your broker's market depth.">{tl('NSE total')}</span>
                           <b>
                             <span class="up">{qty(x().buy)}</span> · <span class="down">{qty(x().sell)}</span> ({share(x().buy, x().buy + x().sell)} · {share(x().sell, x().buy + x().sell)})
                           </b>
                         </>
                       )}
                     </Show>
-                    <span class="dim" data-tip="Every level the server holds, to the farthest price each side">{tlf('{0} levels held', d().levels)}</span>
+                    <span class="dim" data-tip="All price levels Stonky has received, down to the furthest price on each side">{tlf('{0} levels held', d().levels)}</span>
                     <b>
                       <span class="up">{qty(l().bidTotal)}</span> · <span class="down">{qty(l().askTotal)}</span>
                     </b>
@@ -794,7 +794,7 @@ function Ladder(p: { market: string; edge: HeatEdge; pinned: boolean; unpin: () 
                     <b>
                       {l().bidLevels > 0 ? px(l().bidDeepest) : '–'} – {l().askLevels > 0 ? px(l().askDeepest) : '–'}
                     </b>
-                    <span class="dim" data-tip="Within the heatmap's rows: what the book now's curves sum, out from the price each way">{tl('Drawn')}</span>
+                    <span class="dim" data-tip="Orders within the price range the heatmap shows, which is what the depth curves add up">{tl('Drawn')}</span>
                     <b>
                       <span class="up">{qty(l().bidDrawn)}</span> · <span class="down">{qty(l().askDrawn)}</span>
                     </b>

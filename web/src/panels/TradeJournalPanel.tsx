@@ -72,9 +72,9 @@ const PRESETS: { id: Preset; label: string }[] = [
 ];
 
 const SOURCES: { id: Filters['source']; label: string; tip: string }[] = [
-  { id: 'paper', label: 'Paper', tip: "Stonky's paper account" },
+  { id: 'paper', label: 'Paper', tip: 'Trades from Stonky\'s paper account' },
   { id: 'dhan', label: 'Dhan', tip: 'Your real Dhan trades, from the account sync' },
-  { id: 'both', label: 'Both', tip: 'Paper and Dhan together' },
+  { id: 'both', label: 'Both', tip: 'Paper and Dhan trades together' },
 ];
 
 const PAGE = 50;
@@ -186,12 +186,12 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
           <For each={opts().products}>{(p) => <option value={p.key}>{p.label}</option>}</For>
         </select>
         <Show when={filters().symbol}>
-          <button class="jr-chip on" data-tip="Show every stock" onClick={() => set({ symbol: '' })}>
+          <button class="jr-chip on" data-tip="Show every stock again" onClick={() => set({ symbol: '' })}>
             {filters().symbol} ×
           </button>
         </Show>
         <span class="grow" />
-        <button class="jr-btn" data-tip="Every trade in these filters as a spreadsheet" onClick={() => void exportCsv()}>
+        <button class="jr-btn" data-tip="Download every trade matching these filters as a spreadsheet" onClick={() => void exportCsv()}>
           Export CSV
         </button>
       </div>
@@ -268,25 +268,25 @@ function Cards(props: { s: JStats }) {
   const m = () => props.s.summary;
   return (
     <div class="jr-cards">
-      <Card label="P&L net" value={money(m().netPnl)} tone={tone(m().netPnl)} sub={`gross ${money(m().grossPnl)} · costs ${money(-(m().charges + m().interest))}`} tip="After estimated brokerage, STT, exchange, GST, stamp, DP and MTF interest" />
-      <Card label="Trades" value={String(m().trades)} sub={`${m().wins}W ${m().losses}L${m().open ? ` · ${m().open} open` : ''}`} tip="Closed trades in range (open ones are listed below but not counted)" />
-      <Card label="Win rate" value={pctFmt(m().winRate)} sub={`avg win ${money(m().avgWinRs)} · loss ${money(m().avgLossRs)}`} tip="Share of closed trades with net P&L above zero" />
-      <Card label="Expectancy" value={rFmt(m().expectancyR)} tone={tone(m().expectancyR)} sub={`${money(m().expectancyRs)} a trade`} tip="The average R per trade (trades with a known stop), and the average net ₹" />
-      <Card label="Profit factor" value={ratio(m().profitFactor)} sub={`total ${rFmt(m().totalR, 1)}`} tip="Net wins ÷ net losses" />
-      <Card label="Max drawdown" value={money(-m().maxDrawdownRs)} tone={m().maxDrawdownRs > 0 ? 'neg' : 'flat'} sub={rFmt(-m().maxDrawdownR, 1)} tip="The deepest fall of the equity curve from a peak, in ₹ and R" />
-      <Card label="Avg hold" value={holdText(m().avgHoldingMs)} sub={`MAE ${rFmt(m().avgMaeR)} · MFE ${rFmt(m().avgMfeR)}`} tip="Average holding time; average worst and best excursion in R" />
+      <Card label="P&L net" value={money(m().netPnl)} tone={tone(m().netPnl)} sub={`gross ${money(m().grossPnl)} · costs ${money(-(m().charges + m().interest))}`} tip="Your profit or loss after estimated brokerage, STT, exchange fees, GST, stamp duty, DP charges and MTF interest" />
+      <Card label="Trades" value={String(m().trades)} sub={`${m().wins}W ${m().losses}L${m().open ? ` · ${m().open} open` : ''}`} tip="Closed trades in this date range. Open trades are listed below but not counted here." />
+      <Card label="Win rate" value={pctFmt(m().winRate)} sub={`avg win ${money(m().avgWinRs)} · loss ${money(m().avgLossRs)}`} tip="Share of closed trades with a net profit" />
+      <Card label="Expectancy" value={rFmt(m().expectancyR)} tone={tone(m().expectancyR)} sub={`${money(m().expectancyRs)} a trade`} tip="The average R per trade, for trades with a known stop, and the average net rupees per trade" />
+      <Card label="Profit factor" value={ratio(m().profitFactor)} sub={`total ${rFmt(m().totalR, 1)}`} tip="Total net profit from winners divided by total net loss from losers. Above 1 is profitable." />
+      <Card label="Max drawdown" value={money(-m().maxDrawdownRs)} tone={m().maxDrawdownRs > 0 ? 'neg' : 'flat'} sub={rFmt(-m().maxDrawdownR, 1)} tip="The largest drop in your equity curve from its peak, in rupees and R" />
+      <Card label="Avg hold" value={holdText(m().avgHoldingMs)} sub={`MAE ${rFmt(m().avgMaeR)} · MFE ${rFmt(m().avgMfeR)}`} tip="Average holding time, with the average worst (MAE) and best (MFE) move during a trade, in R" />
       <Card
         label="Streak now"
         value={streakText(streakOf(props.s.equity))}
         tone={streakOf(props.s.equity).kind === 'win' ? 'pos' : streakOf(props.s.equity).kind === 'loss' ? 'neg' : 'flat'}
         sub={`best ${props.s.summary.best ? `${money(props.s.summary.best.pnlNet)} ${props.s.summary.best.symbol}` : '–'} · worst ${props.s.summary.worst ? `${money(props.s.summary.worst.pnlNet)} ${props.s.summary.worst.symbol}` : '–'}`}
-        tip="The latest closed trades in a row that won, or lost; the best and worst trade in range"
+        tip="Your current run of winning or losing trades, with the best and worst trade in this date range"
       />
       <Card
         label="Partials · carries"
         value={`${pctFmt(m().partialPct)} · ${pctFmt(m().carriedPct)}`}
         sub={m().carried.trades ? `carried: ${m().carried.wins}/${m().carried.trades} won, ${money(m().carried.netPnl)}` : 'no carries'}
-        tip="Share of trades that booked the +4% partial; share carried to MTF, and how the carries ended"
+        tip="Share of trades that took the partial profit, share carried to MTF, and how the carried trades ended"
       />
     </div>
   );
@@ -382,17 +382,17 @@ function Rules(props: { s: JStats }) {
     <div class="jr-scroll">
       <table class="jr-table jr-rules">
         <tbody>
-          {row('Signals blocked by a risk rule', a().blocked, 'Entries a rule stopped (open risk, daily loss…), paper account')}
+          {row('Signals blocked by a risk rule', a().blocked, 'Paper entries stopped by a risk rule, such as open risk or daily loss')}
           <For each={a().blockedBy}>{(b) => row(`  · ${b.label}`, b.count, b.key)}</For>
           {row('Tickets rejected', a().ticketsRejected, 'Tickets you turned down')}
           {row('Tickets expired', a().ticketsExpired, 'Tickets left unconfirmed until they expired')}
-          {row('Tickets refused at the tap', a().ticketsRefused, 'Confirmed, but the rules no longer took them')}
+          {row('Tickets that expired because you did not confirm them', a().ticketsRefused, 'Tickets you confirmed, but the rules no longer allowed')}
           {row('Entries that did not fill', a().entriesCancelled, 'Entry orders cancelled unfilled')}
           {row('Manual trades', a().manualTrades, 'Trades you entered yourself')}
-          {row('Carry decisions you overrode', a().ownerOverrides, 'The 15:00 review decided by you, not the rules')}
+          {row('Carry decisions you overrode', a().ownerOverrides, '15:00 reviews where you overrode the rules')}
           {row('Stops you moved', a().manualStopMoves, 'Stop moves by hand')}
           {row('Exits by hand', a().manualExits, 'Positions you exited yourself')}
-          {row('Days the kill switch was used', a().killDays, 'Days with the kill switch')}
+          {row('Days the kill switch was used', a().killDays, 'Days when you used the kill switch')}
         </tbody>
       </table>
     </div>
@@ -451,7 +451,7 @@ function Calendar(props: { filters: Filters; onDay(day: string): void }) {
         <span class="grow" />
         <b class={tone(measure(cal().month))}>{cal().month.trades ? figure(measure(cal().month), false) : '–'}</b>
         <div class="jr-seg" role="radiogroup" aria-label="Calendar unit">
-          <button role="radio" aria-checked={unit() === 'rs'} classList={{ on: unit() === 'rs' }} data-tip="Each day's net P&L in rupees" onClick={() => pick('rs')}>
+          <button role="radio" aria-checked={unit() === 'rs'} classList={{ on: unit() === 'rs' }} data-tip="Net profit or loss for each day, in rupees" onClick={() => pick('rs')}>
             ₹
           </button>
           <button role="radio" aria-checked={unit() === 'r'} classList={{ on: unit() === 'r' }} data-tip="Each day in R: what it made against what it risked" onClick={() => pick('r')}>
@@ -476,7 +476,7 @@ function Calendar(props: { filters: Filters; onDay(day: string): void }) {
                       classList={{ blank: !day, up: v() > 0, down: v() < 0, today: day === today, has: !!d() }}
                       style={{ '--s': String(0.1 + Math.min(1, Math.abs(v()) / biggest()) * 0.25) }}
                       disabled={!day || !d()}
-                      data-tip={d() ? `${day}: ${money(d()!.net)} · ${rFmt(d()!.r)} from ${d()!.trades} trade${d()!.trades > 1 ? 's' : ''} — click for them` : undefined}
+                      data-tip={d() ? `${day}: ${money(d()!.net)} · ${rFmt(d()!.r)} from ${d()!.trades} trade${d()!.trades > 1 ? 's' : ''}. Click to see ${d()!.trades > 1 ? 'them' : 'it'}.` : undefined}
                       onClick={() => day && d() && props.onDay(day)}
                     >
                       <Show when={day}>
@@ -652,7 +652,7 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                   </span>
                   <span class="grow" />
                   <b class={`jr-d-r ${tone(t().rMultiple)}`}>{rFmt(t().rMultiple)}</b>
-                  <button class="jr-btn" data-tip="Draw this trade on the chart, from its entry to its exit, with its stop and exits (↑/↓ for the next trade)" onClick={() => props.onDraw(t())}>
+                  <button class="jr-btn" data-tip="Show this trade on the chart, with its entry, stop and exits. Use ↑ and ↓ to move between trades." onClick={() => props.onDraw(t())}>
                     On chart
                   </button>
                   <button class="jr-x" aria-label="Close" onClick={() => props.onClose()}>
@@ -663,7 +663,7 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                 <div class="jr-figs">
                   {fig('Entry', `${t().qty} @ ${t().entryPrice?.toFixed(2) ?? '–'}`)}
                   {fig('Planned', t().plannedEntry?.toFixed(2) ?? '–', 'The entry order’s limit')}
-                  {fig('Slippage', t().slippageRs == null ? '–' : `${money(-t().slippageRs!, 0)} · ${t().slippageBps?.toFixed(1)} bps`, 'Against the limit: positive costs you')}
+                  {fig('Slippage', t().slippageRs == null ? '–' : `${money(-t().slippageRs!, 0)} · ${t().slippageBps?.toFixed(1)} bps`, 'How your fill compares with the limit price. A positive figure cost you money.')}
                   {fig('Stop', t().initialStop == null ? 'unknown' : `${t().initialStop!.toFixed(2)} (${BASIS[t().stopBasis ?? ''] ?? t().stopBasis ?? '–'})`)}
                   {fig('Risk', t().riskRs == null ? '–' : `${money(t().riskRs).replace('+', '')}${t().riskPct == null ? '' : ` · ${t().riskPct!.toFixed(2)}%`}`)}
                   <Show when={t().regime}>{(g) => fig('Size', g().fullQty !== null && g().fullQty !== t().qty ? `${regimeWords(g())}: ${t().qty} of ${g().fullQty}` : regimeWords(g()), regimeTip(g(), t().qty))}</Show>
@@ -673,13 +673,13 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                   {fig(
                     'Charges',
                     money(-t().charges.total, 2),
-                    `Brokerage ₹${t().charges.brokerage} · STT ₹${t().charges.stt} · exchange ₹${t().charges.exchange} · SEBI ₹${t().charges.sebi} · GST ₹${t().charges.gst} · stamp ₹${t().charges.stamp} · DP ₹${t().charges.dp} (an estimate)`,
+                    `Estimated charges: brokerage ₹${t().charges.brokerage} · STT ₹${t().charges.stt} · exchange ₹${t().charges.exchange} · SEBI ₹${t().charges.sebi} · GST ₹${t().charges.gst} · stamp duty ₹${t().charges.stamp} · DP ₹${t().charges.dp}`,
                   )}
                   <Show when={t().carry?.switchCost != null}>
                     {fig(
                       'MIS→MTF switch',
                       money(-(t().carry!.switchCost ?? 0), 2),
-                      `Sold ${t().carry!.sold} intraday at ${t().carry!.sellPrice?.toFixed(2)}, bought ${t().carry!.qty} back as MTF at ${t().carry!.buyPrice?.toFixed(2)}: in the P&L (a broker cannot convert MIS to MTF)`,
+                      `Sold ${t().carry!.sold} shares intraday at ${t().carry!.sellPrice?.toFixed(2)} and bought ${t().carry!.qty} back as MTF at ${t().carry!.buyPrice?.toFixed(2)}, because a broker cannot convert MIS to MTF. This cost is included in the P&L.`,
                     )}
                   </Show>
                   <Show when={t().interest > 0}>{fig('MTF interest', money(-t().interest, 2))}</Show>
@@ -750,7 +750,7 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                   <div class="jr-stars" role="radiogroup" aria-label="Rating">
                     <For each={[1, 2, 3, 4, 5]}>
                       {(n) => (
-                        <button role="radio" aria-checked={t().rating === n} classList={{ on: (t().rating ?? 0) >= n }} data-tip={t().rating === n ? 'Clear the rating' : `${n} of 5`} onClick={() => void save({ rating: t().rating === n ? null : n })}>
+                        <button role="radio" aria-checked={t().rating === n} classList={{ on: (t().rating ?? 0) >= n }} data-tip={t().rating === n ? 'Remove the rating' : `Rate this trade ${n} out of 5`} onClick={() => void save({ rating: t().rating === n ? null : n })}>
                           ★
                         </button>
                       )}

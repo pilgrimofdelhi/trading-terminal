@@ -26,18 +26,18 @@ export function rowTip(label: string, bank = false): string {
     case 'down':
       return `Lower is better.${note}`;
     case 'value':
-      return 'Growth: above 0 is good, and the more the better.';
+      return 'Growth above 0% is good, and higher is better';
     case 'vs-sales':
-      return `Lower as a share of sales is better.${note}`;
+      return `Lower is better, measured as a share of sales.${note}`;
     default:
-      return `Not coloured: ${r.note ?? ''}`;
+      return `Not coloured. ${r.note ?? ''}`;
   }
 }
 
 export function HeatLegend(props: { section: string }) {
   return (
     <div class="fh-legend">
-      <label class="fh-switch" data-tip="Shade each figure by how it moved against the comparable period, and whether that move is good for that line (debt up is bad, sales up is good). Hover a cell for why.">
+      <label class="fh-switch" data-tip="Colour each figure by its change from the comparable period. Green is good for that line and red is bad, so higher sales are good but higher debt is bad. Hover over a cell for the reason.">
         <input type="checkbox" checked={heatOn()} onChange={(e) => setHeatOn(e.currentTarget.checked)} />
         {tl('Colour cells')}
       </label>

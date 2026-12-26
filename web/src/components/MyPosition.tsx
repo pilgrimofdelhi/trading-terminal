@@ -46,7 +46,7 @@ export default function MyPosition(props: MyPositionProps) {
   const about = () => {
     const p = mine().position!;
     const g = props.last === null ? null : gainOf(p, props.last);
-    return [parts(), ...(g ? [`Open ${hide() ? pc(g.pct) : `${rs(g.rs)} (${pc(g.pct)})`}, before charges`] : []), ...(p.since ? [`First bought ${dayWords(p.since)}`] : []), ...(mine().why ? [`Your tradebook’s shares are left out: ${mine().why}`] : []), ...mine().notes, ...standing(mine().stop ?? mine().asleep)].join('\n');
+    return [parts(), ...(g ? [`Open ${hide() ? pc(g.pct) : `${rs(g.rs)} (${pc(g.pct)})`}, before charges`] : []), ...(p.since ? [`First bought ${dayWords(p.since)}`] : []), ...(mine().why ? [`Your tradebook’s shares are not included: ${mine().why}`] : []), ...mine().notes, ...standing(mine().stop ?? mine().asleep)].join('\n');
   };
   const flip = (what: 'stop' | 'add') => setOpen((o) => (o === what ? null : what));
   return (
@@ -86,7 +86,7 @@ export default function MyPosition(props: MyPositionProps) {
                   </i>
                 </Show>
               </span>
-              <button class="mypos-b" aria-expanded={open() === 'stop'} data-tip="The price you plan to sell at if it goes wrong: a line here and, if you like, an alert. Never an order" onClick={() => flip('stop')}>
+              <button class="mypos-b" aria-expanded={open() === 'stop'} data-tip="Set the price where you plan to sell if the trade goes wrong. It draws a line and can alert you, but never places an order." onClick={() => flip('stop')}>
                 {mine().stop?.trail?.odd ? tl('My stop: on hold') : mine().stop ? tlf('My stop {0}', mine().stop!.now.toFixed(2)) : mine().asleep ? tl('My stop: asleep') : tl('Set a stop')}
                 <Show when={mine().alert === 'on'}>
                   <span class="dim">{tl('alert on')}</span>
@@ -95,10 +95,10 @@ export default function MyPosition(props: MyPositionProps) {
                   <span class="dim">{tl('trailing')}</span>
                 </Show>
               </button>
-              <button class="mypos-b" aria-expanded={open() === 'add'} data-tip="What buying more would do to your average, your size and the loss at your stop. Nothing is saved or sent" onClick={() => flip('add')}>
+              <button class="mypos-b" aria-expanded={open() === 'add'} data-tip="See how buying more would change your average, position size and loss at your stop. Nothing is saved or sent." onClick={() => flip('add')}>
                 {tl('If I add…')}
               </button>
-              <button class="mypos-b mypos-gear" data-tip="My position’s settings: which lines are drawn, hide amounts, pictures" aria-label={tl('My position’s settings')} onClick={() => props.settings()}>
+              <button class="mypos-b mypos-gear" data-tip="Choose which position lines to draw, hide amounts, and set what appears in pictures" aria-label={tl('My position’s settings')} onClick={() => props.settings()}>
                 <Icon name="settings" size={11} />
               </button>
               <Show when={open() === 'stop'}>
@@ -119,9 +119,9 @@ export default function MyPosition(props: MyPositionProps) {
 function standing(s: PlannedStop | null): string[] {
   const t = s?.trail;
   if (!t) return [];
-  if (t.gone) return [`Your trailing stop is asleep since ${dayWords(t.goneOn)}: the shares it was for were sold. It says nothing until you set it again.`];
+  if (t.gone) return [`Your trailing stop has been asleep since ${dayWords(t.goneOn)} because you sold the shares it covered. You will get no alerts until you set it again.`];
   return [
-    ...(t.odd ? [`Your trailing stop is on hold: price adjusted or unusual on ${dayWords(t.odd.day)} (${t.odd.words}).`] : []),
+    ...(t.odd ? [`Your trailing stop is on hold because the price was adjusted or moved unusually on ${dayWords(t.odd.day)} (${t.odd.words}).`] : []),
     ...(t.late ? [`Your trailing stop is not being checked: ${t.late}.`] : []),
   ];
 }
@@ -146,15 +146,15 @@ function OddPrice(props: { market: string; stop: PlannedStop; onDone?(): void })
         <Show
           when={odd().asks}
           fallback={
-            <button class="mypos-b" disabled={busy()} data-tip="Your average is taken down as the chart’s earlier prices were" onClick={() => void say(false)}>
+            <button class="mypos-b" disabled={busy()} data-tip="Lower your average by the same adjustment the chart made to its earlier prices" onClick={() => void say(false)}>
               {tl('Keep it, adjusted as the chart is')}
             </button>
           }
         >
-          <button class="mypos-b" disabled={busy()} data-tip="Your average and the earlier closes are taken down by as much as the price was" onClick={() => void say(false)}>
+          <button class="mypos-b" disabled={busy()} data-tip="Lower your average and the earlier closes by the same proportion as the price drop" onClick={() => void say(false)}>
             {tl('It was a split or demerger')}
           </button>
-          <button class="mypos-b" disabled={busy()} data-tip="Nothing is adjusted: the stop stays where it was" onClick={() => void say(true)}>
+          <button class="mypos-b" disabled={busy()} data-tip="Keep the stop where it is, with no adjustment" onClick={() => void say(true)}>
             {tl('It was a real fall')}
           </button>
         </Show>
@@ -376,7 +376,7 @@ function FixedStop(props: MyPositionProps & { hide: boolean; onClose(): void }) 
             </button>
           )}
         </For>
-        <button class="mypos-b" classList={{ on: how() === '50-day' }} aria-pressed={how() === '50-day'} disabled={fifty() === null} data-tip="Where the 50-day average stands now. The stop stays at that price: it does not move with the average by itself" onClick={() => at(fifty()!, '50-day')}>
+        <button class="mypos-b" classList={{ on: how() === '50-day' }} aria-pressed={how() === '50-day'} disabled={fifty() === null} data-tip="Set the stop at today's 50-day average. It stays at that price and does not follow the average." onClick={() => at(fifty()!, '50-day')}>
           {tl('50-day average')}
         </button>
       </div>

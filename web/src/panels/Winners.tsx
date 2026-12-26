@@ -61,8 +61,8 @@ function Traits(props: { r: WinnersResult }) {
         <Segmented
           label={tl('Show')}
           items={[
-            { id: 'gap' as const, label: tl('Picture'), tip: 'The gap drawn' },
-            { id: 'figures' as const, label: tl('Figures'), tip: 'How sure each is, in figures' },
+            { id: 'gap' as const, label: tl('Picture'), tip: 'Show the gap as a picture' },
+            { id: 'figures' as const, label: tl('Figures'), tip: 'Show the figures behind each gap, including how certain it is' },
           ]}
           value={view()}
           onChange={setView}
@@ -72,21 +72,21 @@ function Traits(props: { r: WinnersResult }) {
         <table class="el-table wn-traits">
           <thead>
             <tr>
-              <Th tip="Read on the day of the setup, from what was known then">{tl('Trait')}</Th>
-              <Th tip="The middle winner; of a yes or no, the share of them">{tl('Winners')}</Th>
-              <Th tip="The middle failure; of a yes or no, the share of them">{tl('Failures')}</Th>
+              <Th tip="Each trait is measured on the day of the setup, using only what was known then">{tl('Trait')}</Th>
+              <Th tip="The median winner. For yes or no traits, the share of winners that had it.">{tl('Winners')}</Th>
+              <Th tip="The median failure. For yes or no traits, the share of failures that had it.">{tl('Failures')}</Th>
               <Show
                 when={view() === 'figures'}
                 fallback={
-                  <th scope="col" class="wn-gaph" data-tip="From where one in ten of all setups is under, to where one in ten is over">
+                  <th scope="col" class="wn-gaph" data-tip="The scale runs from the lowest 10% of all setups to the highest 10%">
                     {tl('Gap')}
                   </th>
                 }
               >
-                <Th tip="Of 100 pairs of a winner and a failure like it in room and swing, those the winner is higher in. 50 is no gap">{tl('Higher in 100')}</Th>
-                <Th tip="In keeping with anything from the one to the other, 90 times in 100">{tl('Give or take')}</Th>
-                <Th tip="The same of pairs set up in the same week. Near 50, the trait is only the market in disguise">{tl('Same week')}</Th>
-                <Th tip="In the earlier half of the setups, and the later">{tl('Halves')}</Th>
+                <Th tip="How often the winner scores higher, out of 100 pairs of a winner and a failure with similar extension and daily range. 50 means no difference.">{tl('Higher in 100')}</Th>
+                <Th tip="90% confidence range">{tl('Give or take')}</Th>
+                <Th tip="The same test using pairs set up in the same week. Close to 50 means the trait only reflects the overall market.">{tl('Same week')}</Th>
+                <Th tip="The result in the earlier half of the setups, then in the later half">{tl('Halves')}</Th>
               </Show>
               <th scope="col" class="wn-does">
                 {tl('Does it matter?')}
@@ -127,7 +127,7 @@ function Traits(props: { r: WinnersResult }) {
                       <td class="wn-does">
                         <Word v={t.apart.verdict} />
                         <Show when={t.apart.verdict === 'strong' || t.apart.verdict === 'some'}>
-                          <small data-tip="Of a winner and a failure about as far over the average, with about the same daily range. The middle values of all of them can lean the other way">
+                          <small data-tip="Based on pairs of a winner and a failure with similar distance above the average and similar daily range. The medians for the whole group can point the other way.">
                             {tl((t.apart.pairs ?? 50) > 50 ? 'winners higher, like for like' : 'winners lower, like for like')}
                           </small>
                         </Show>
@@ -192,10 +192,10 @@ function Signs(props: { r: WinnersResult }) {
         <table class="el-table wn-signs">
           <thead>
             <tr>
-              <Th tip="Over eight weeks">{tl('Figure')}</Th>
-              <Th tip="The middle winner, in the eight weeks to its top">{tl('Before the top')}</Th>
-              <Th tip="The middle winner, in the middle of its ordinary weeks">{tl('Ordinary weeks')}</Th>
-              <Th tip="Of 100 ordinary weeks of the same stock, those its top was higher than. 50 is no difference">{tl('Higher than')}</Th>
+              <Th tip="Each figure covers 8 weeks">{tl('Figure')}</Th>
+              <Th tip="The median winner in the 8 weeks before its top">{tl('Before the top')}</Th>
+              <Th tip="The median winner in an ordinary 8 weeks of its rise">{tl('Ordinary weeks')}</Th>
+              <Th tip="Out of 100 ordinary weeks in the same stock, how many the weeks before the top scored higher than. 50 means no difference.">{tl('Higher than')}</Th>
               <th scope="col" class="wn-does">
                 {tl('A warning?')}
               </th>
@@ -234,7 +234,7 @@ function Bars(props: { r: WinnersResult }) {
       <div class="wn-bars">
         <For each={props.r.byMarket}>
           {(p) => (
-            <div class="wn-bar" data-tip={tlf('{0}: {1} setups, {2} winners so far, {3} failures', tl(MARKETS[p.id] ?? p.id), num(both(p).n), num(both(p).won), num(p.failed))}>
+            <div class="wn-bar" data-tip={tlf('{0}: {1} setups, {2} winners so far and {3} failures', tl(MARKETS[p.id] ?? p.id), num(both(p).n), num(both(p).won), num(p.failed))}>
               <span>{tl(MARKETS[p.id] ?? p.id)}</span>
               <span class="wn-track">
                 <i style={{ width: `${((rate(both(p)) ?? 0) / most()) * 100}%` }} />
@@ -277,9 +277,9 @@ function Checklist(props: { r: WinnersResult }) {
           <table class="el-table wn-bychecks">
             <thead>
               <tr>
-                <Th tip="Of the points above, those a setup met; setups with all the figures known">{tl('Points met')}</Th>
-                <Th tip="Setups made a year or more before it: how many had become winners by then">{tlf('Before {0}', year())}</Th>
-                <Th tip="Setups from that year on: how many are winners so far">{tlf('From {0}', year())}</Th>
+                <Th tip="How many of the points above a setup met. Only setups with all the figures are counted.">{tl('Points met')}</Th>
+                <Th tip="Of the setups made a year or more before this date, how many had become winners by then">{tlf('Before {0}', year())}</Th>
+                <Th tip="Of the setups made from this year on, how many are winners so far">{tlf('From {0}', year())}</Th>
               </tr>
             </thead>
             <tbody>
@@ -309,10 +309,10 @@ function Parts(props: { rows: readonly Part[]; first: string; name(p: Part): str
           <tr>
             <th scope="col">{tl(props.first)}</th>
             <Th tip="How many">{tl('Setups')}</Th>
-            <Th tip="+50% or more so far">{tl('Winners')}</Th>
-            <Th tip="Of all the setups in the row">{tl('Share')}</Th>
-            <Th tip="Ended without +15%">{tl('Failures')}</Th>
-            <Th tip="Trend not over, +50% not reached">{tl('Still going')}</Th>
+            <Th tip="Setups up 50% or more so far">{tl('Winners')}</Th>
+            <Th tip="Winners as a share of all setups in this row">{tl('Share')}</Th>
+            <Th tip="Setups whose trend ended without reaching 15%">{tl('Failures')}</Th>
+            <Th tip="Setups still in their trend that have not reached 50%">{tl('Still going')}</Th>
           </tr>
         </thead>
         <tbody>
@@ -335,11 +335,11 @@ function Parts(props: { rows: readonly Part[]; first: string; name(p: Part): str
 }
 
 const COLS: { id: SortKey; name: string; tip: string; text(c: CaseRow): string }[] = [
-  { id: 'setup', name: 'Set up', tip: 'The day of the setup', text: (c) => dayWords(c.setup) },
-  { id: 'rise', name: 'Rise', tip: 'From the next open after the setup to the highest close before the end; of a trend still going, so far', text: (c) => signed0(c.rise) },
-  { id: 'weeks', name: 'Weeks', tip: 'From the setup to the top', text: (c) => (c.ended === 'open' ? '–' : String(Math.round(c.weeks[1]))) },
-  { id: 'top', name: 'Top', tip: 'The day of the highest close. Not told of a trend still going', text: (c) => (c.ended === 'open' ? '–' : dayWords(c.top)) },
-  { id: 'outcome', name: 'Became', tip: 'Winner: +50% or more. Failure: ended without +15%', text: (c) => tl(OUTCOMES[c.outcome]) },
+  { id: 'setup', name: 'Set up', tip: 'The date of the setup', text: (c) => dayWords(c.setup) },
+  { id: 'rise', name: 'Rise', tip: 'The gain from the next open after the setup to the highest close of the trend. For trends still running, the gain so far.', text: (c) => signed0(c.rise) },
+  { id: 'weeks', name: 'Weeks', tip: 'Weeks from the setup to the top', text: (c) => (c.ended === 'open' ? '–' : String(Math.round(c.weeks[1]))) },
+  { id: 'top', name: 'Top', tip: 'The date of the highest close. Not shown for trends still running.', text: (c) => (c.ended === 'open' ? '–' : dayWords(c.top)) },
+  { id: 'outcome', name: 'Became', tip: 'A winner gained 50% or more. A failure ended without reaching 15%.', text: (c) => tl(OUTCOMES[c.outcome]) },
 ];
 
 export function Winners(props: { r: WinnersResult; runId: string; panel: EdgeLabPanelState }) {
@@ -378,18 +378,18 @@ export function Winners(props: { r: WinnersResult; runId: string; panel: EdgeLab
         <div class="el-head">
           <b class="wn-title">{tl('Winners study')}</b>
           <span class="grow" />
-          <button class="el-btn" data-tip="All of this, with every setup and its figures, in one file saved to your computer" onClick={() => (saveText(winnersFileName(r()), (made, version) => winnersText(r(), made, version)), setSaved(true))}>
+          <button class="el-btn" data-tip="Save every setup and all the figures to your computer as one file" onClick={() => (saveText(winnersFileName(r()), (made, version) => winnersText(r(), made, version)), setSaved(true))}>
             {tl(saved() ? 'Saved' : 'Export')}
           </button>
         </div>
         <p class="el-dim sp-note">{tl('What stocks that made big moves looked like before, during and at the top, beside stocks with the same setup that failed.')}</p>
         <div class="wn-tiles">
-          <Tile label={tl('Setups followed')} value={num(all())} sub={tlf('{0} to {1}', r().cases[0]?.setup.slice(0, 4) ?? '–', dayWords(r().to))} tip="One a trend, of every company that had one" />
-          <Tile label={tl('Reached +25%')} value={reached(0)} sub={tlf('{0} setups', num(r().score.reached[0]))} tip="From the next open after the setup, at some close before the trend ended" />
-          <Tile label={tl('Reached +50%')} value={reached(1)} sub={tlf('{0}: the winners', num(r().score.reached[1]))} tip={`Those still going without it, ${num(r().score.open)}, count as not there yet`} />
+          <Tile label={tl('Setups followed')} value={num(all())} sub={tlf('{0} to {1}', r().cases[0]?.setup.slice(0, 4) ?? '–', dayWords(r().to))} tip="Counts one setup per trend, for every company that had one" />
+          <Tile label={tl('Reached +25%')} value={reached(0)} sub={tlf('{0} setups', num(r().score.reached[0]))} tip="Share of setups that closed up 25% or more before the trend ended, measured from the next open after the setup" />
+          <Tile label={tl('Reached +50%')} value={reached(1)} sub={tlf('{0}: the winners', num(r().score.reached[1]))} tip={`Share of setups that closed up 50% or more. ${num(r().score.open)} are still running below that and count as not there yet.`} />
           <Tile label={tl('Reached +100%')} value={reached(2)} sub={tlf('{0} setups', num(r().score.reached[2]))} />
-          <Tile label={tl('Setup to top')} value={weeksTxt(r().score.weeks)} sub={tl('middle winner')} tip={`Of ${num(r().finished)} winners whose trend is over`} />
-          <Tile label={tl('Lost before the end')} value={pct0(r().score.back === null ? null : -r().score.back!)} sub={tl('from the top to the exit')} tip="The middle winner, from its highest close to the weekly close under the 30-week average" />
+          <Tile label={tl('Setup to top')} value={weeksTxt(r().score.weeks)} sub={tl('middle winner')} tip={`Based on ${num(r().finished)} winners whose trend is over`} />
+          <Tile label={tl('Lost before the end')} value={pct0(r().score.back === null ? null : -r().score.back!)} sub={tl('from the top to the exit')} tip="The median winner’s drop from its highest close to the weekly close below the 30-week average" />
         </div>
         <section class="el-verdict sp-head warn" aria-label={tl('In short')}>
           <p class="sp-first">{say(headline(r()))}</p>
@@ -427,7 +427,7 @@ export function Winners(props: { r: WinnersResult; runId: string; panel: EdgeLab
             <table class="el-table wn-cases">
               <thead>
                 <tr>
-                  <For each={[{ id: 'symbol' as const, name: 'Stock', tip: 'By name' }, ...COLS]}>
+                  <For each={[{ id: 'symbol' as const, name: 'Stock', tip: 'Sort by name' }, ...COLS]}>
                     {(c) => (
                       <th scope="col" aria-sort={sort().by === c.id ? (sort().down ? 'descending' : 'ascending') : undefined}>
                         <button class="el-link" classList={{ on: sort().by === c.id }} data-tip={c.tip} onClick={() => setSort({ by: c.id, down: sort().by === c.id ? !sort().down : c.id !== 'symbol' })}>

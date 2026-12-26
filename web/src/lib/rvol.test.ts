@@ -39,7 +39,7 @@ Deno.test('the info box’s live line replaces the day’s RVol, marked from 2×
   const hot = liveRvolFact(reading(2.31));
   assertEquals(hot.value, '2.3× @10:05');
   assertEquals([hot.label, hot.tone, hot.cls], ['RVol', 'up', 'rv-hot']);
-  assert(hot.tip.startsWith('Today’s volume so far vs the average of the last 20 sessions at the same time of day'));
+  assert(hot.tip.startsWith('Today’s volume so far, compared with the average for this time of day over the last 20 sessions'));
   const calm = liveRvolFact(reading(1.94));
   assertEquals([calm.value, calm.tone, calm.cls], ['1.9× @10:05', undefined, 'rv-live']);
   assertEquals(liveRvolFact(reading(12.6)).value, '13× @10:05');

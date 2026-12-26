@@ -70,10 +70,10 @@ function get<T>(url: string, asked: number): Promise<T> {
 }
 
 const SOURCE_ITEMS: { id: Source; label: string; tip: string; what: string }[] = [
-  { id: 'nse', label: 'NSE indices', what: 'NSE sector indices', tip: 'NSE’s own sector indices (Nifty Bank, Nifty IT, Nifty Pharma…): their price return, as NSE publishes them' },
-  { id: 'sector', label: 'Sectors', what: 'sectors', tip: 'Stonky’s 22 sectors: each an equal-weight index of the NSE stocks in it today, from the industry files' },
-  { id: 'industry', label: 'Industries', what: 'industries', tip: 'Stonky’s industries: each an equal-weight index of the NSE stocks in it today' },
-  { id: 'theme', label: 'Themes', what: 'themes', tip: 'Your custom themes (Defence, Railways, PSU Banks, EMS…): each an equal-weight index of its stocks today' },
+  { id: 'nse', label: 'NSE indices', what: 'NSE sector indices', tip: 'Use NSE’s own sector indices, such as Nifty Bank, Nifty IT and Nifty Pharma. Returns are price returns, as published by NSE.' },
+  { id: 'sector', label: 'Sectors', what: 'sectors', tip: 'Use Stonky’s 22 sectors. Each is an equal-weight index of the NSE stocks in that sector today.' },
+  { id: 'industry', label: 'Industries', what: 'industries', tip: 'Use Stonky’s industries. Each is an equal-weight index of the NSE stocks in that industry today.' },
+  { id: 'theme', label: 'Themes', what: 'themes', tip: 'Use your custom themes, such as Defence, Railways, PSU Banks and EMS. Each is an equal-weight index of its stocks today.' },
 ];
 
 /** The column a name clicked lists its stocks over: this year (so far). */
@@ -216,8 +216,8 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
       const o = open();
       return !ref && !!o && o.market === market && o.colIndex === c;
     };
-    const what = () => (ref ? `${cellTip(name, col(), cell, null, 0, 0)}\nFor reference: not ranked` : cellTip(name, col(), cell, rank, ranked().count[c] ?? 0, hiddenCount()));
-    const tip = () => `${what()}${ref || cell.v === null ? '' : '\nClick or Enter: its stocks over this period'}`;
+    const what = () => (ref ? `${cellTip(name, col(), cell, null, 0, 0)}\nShown for reference and not ranked` : cellTip(name, col(), cell, rank, ranked().count[c] ?? 0, hiddenCount()));
+    const tip = () => `${what()}${ref || cell.v === null ? '' : '\nClick or press Enter to see its stocks over this period'}`;
     const pick = () => !ref && cell.v !== null && showRow(name, market, c);
     return (
       <td
@@ -256,16 +256,16 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
         <Segmented items={SOURCE_ITEMS.map((x) => ({ id: x.id, label: tl(x.label), tip: x.tip }))} value={s().src} onChange={(src) => (setOpen(null), set({ src, sort: null }))} label={tl('Which groups')} />
         <Segmented
           items={[
-            { id: 'year' as const, label: tl('Years'), tip: 'A column a calendar year, the oldest on the left; this year’s is so far (YTD)' },
-            { id: 'quarter' as const, label: tl('Quarters'), tip: 'Q1 to Q4 of the year chosen, or each quarter’s average over all years' },
-            { id: 'month' as const, label: tl('Months'), tip: 'January to December of the year chosen, or each month’s average over all years: the sector’s seasonality' },
+            { id: 'year' as const, label: tl('Years'), tip: 'Show one column per calendar year, oldest first. The current year is year to date.' },
+            { id: 'quarter' as const, label: tl('Quarters'), tip: 'Show Q1 to Q4 for the year you choose, or each quarter’s average over all years' },
+            { id: 'month' as const, label: tl('Months'), tip: 'Show January to December for the year you choose, or each month’s average over all years to see seasonality' },
           ]}
           value={s().unit}
           onChange={(unit) => (setOpen(null), set({ unit, sort: null }))}
           label={tl('Columns')}
         />
         <Show when={s().unit !== 'year'}>
-          <select class="sse-sel" aria-label={tl('Which year')} data-tip="One year’s months or quarters, or each one’s average over every whole year (true seasonality)" value={s().year === null ? 'avg' : String(s().year)} onChange={(e) => (setOpen(null), set({ year: e.currentTarget.value === 'avg' ? null : Number(e.currentTarget.value) }))}>
+          <select class="sse-sel" aria-label={tl('Which year')} data-tip="Choose one year, or the average of all full years to see seasonality" value={s().year === null ? 'avg' : String(s().year)} onChange={(e) => (setOpen(null), set({ year: e.currentTarget.value === 'avg' ? null : Number(e.currentTarget.value) }))}>
             <option value="avg">{tl('Average of all years')}</option>
             <For each={years()}>{(y) => <option value={String(y)}>{y}</option>}</For>
           </select>
@@ -273,8 +273,8 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
         <Show when={hasOld()}>
           <Segmented
             items={[
-              { id: 'all' as const, label: tl('All years'), tip: `Every year there are closes for: before ${nseY()}, from Dhan’s daily bars` },
-              { id: 'nse' as const, label: `${tl('From')} ${nseY()}`, tip: `Only from ${nseY()}, when NSE’s own daily files start: the averages over those years alone` },
+              { id: 'all' as const, label: tl('All years'), tip: `Use every year with price data. Years before ${nseY()} come from Dhan’s daily bars.` },
+              { id: 'nse' as const, label: `${tl('From')} ${nseY()}`, tip: `Use only ${nseY()} onward, when NSE’s own daily files begin. Averages cover these years alone.` },
             ]}
             value={s().from}
             onChange={(from) => (setOpen(null), set({ from }))}
@@ -282,7 +282,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
           />
         </Show>
         <span class="spacer" />
-        <button class="tb" classList={{ on: choosing() }} aria-expanded={choosing()} data-tip={`Choose which ${what()} are shown: hidden ones are left out of the ranks`} onClick={() => setChoosing(!choosing())}>
+        <button class="tb" classList={{ on: choosing() }} aria-expanded={choosing()} data-tip={`Choose which ${what()} to show. Hidden ones are left out of the ranks.`} onClick={() => setChoosing(!choosing())}>
           {tl('Choose rows')} · {shown().length}/{all().length}
         </button>
       </div>
@@ -290,13 +290,13 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
         <div class="sse-choose">
           <div class="sse-choose-bar">
             <input class="dinput sse-search" placeholder={tl('Search')} aria-label={tl('Search')} value={query()} ref={(el) => setTimeout(() => el.focus())} onInput={(e) => setQuery(e.currentTarget.value)} />
-            <button class="tb" data-tip="Show every one" onClick={() => setHidden([])}>
+            <button class="tb" data-tip="Show every row" onClick={() => setHidden([])}>
               {tl('All')}
             </button>
-            <button class="tb" data-tip="Hide every one, then tick the few you want" onClick={() => setHidden(all().map((x) => x.name))}>
+            <button class="tb" data-tip="Hide every row, then tick the ones you want" onClick={() => setHidden(all().map((x) => x.name))}>
               {tl('None')}
             </button>
-            <button class="iconbtn" aria-label={tl('Close')} data-tip="Done (Esc)" onClick={() => setChoosing(false)}>
+            <button class="iconbtn" aria-label={tl('Close')} data-tip="Close this list (Esc)" onClick={() => setChoosing(false)}>
               <Icon name="close" size={12} />
             </button>
           </div>
@@ -321,7 +321,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                   <thead>
                     <tr>
                       <th class="sse-name">
-                        <button class="sse-h" data-tip="Price return, % · click: sort by name" onClick={() => set({ sort: nextSort(s().sort, 'name') })}>
+                        <button class="sse-h" data-tip="Price return in %. Click to sort by name." onClick={() => set({ sort: nextSort(s().sort, 'name') })}>
                           {tl('Price return, %')}
                           <span class="sse-arrow">{arrow('name')}</span>
                         </button>
@@ -329,7 +329,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                       <For each={built().cols}>
                         {(col) => (
                           <th classList={{ 'sse-tot': col.kind === 'period' && col.unit === 'year' && s().unit !== 'year', 'sse-div': divider(built().cols.indexOf(col)), 'sse-oldh': markOld() != null && colOld(col, markOld()) }}>
-                            <button class="sse-h" data-tip={`${colName(col)} · click: best first, again worst first, again by name`} onClick={() => set({ sort: nextSort(s().sort, col.id) })}>
+                            <button class="sse-h" data-tip={`${colName(col)}. Click to sort best first, again for worst first, and again to sort by name.`} onClick={() => set({ sort: nextSort(s().sort, col.id) })}>
                               {col.label}
                               <span class="sse-arrow">{arrow(col.id)}</span>
                             </button>
@@ -343,7 +343,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                       {(row, r) => (
                         <tr classList={{ 'sse-picked': open()?.market === row.market }}>
                           <th class="sse-name">
-                            <button class="sse-n" data-tip={`${row.name}\nClick: its stocks, this year so far`} onClick={() => showRow(row.name, row.market, null)}>
+                            <button class="sse-n" data-tip={`${row.name}\nClick to see its stocks for this year so far`} onClick={() => showRow(row.name, row.market, null)}>
                               {row.name}
                             </button>
                           </th>
@@ -355,7 +355,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                       {(n) => (
                         <tr class="sse-ref">
                           <th class="sse-name">
-                            <span class="sse-n" data-tip="NIFTY 50, for reference: not ranked">
+                            <span class="sse-n" data-tip="NIFTY 50 is shown for reference and not ranked">
                               {n().name}
                             </span>
                           </th>
@@ -380,12 +380,12 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                     {tl('NIFTY 50 is for reference, not ranked. Blank: no closes yet. Click a name or a cell for its stocks.')}
                   </span>
                   <Show when={s().src !== 'nse'}>
-                    <span class="dim" data-tip="Each is an index of the stocks filed under it today. Stocks that fell away, were delisted or moved group over the years are not in its past, so its older years can look better than they were.">
+                    <span class="dim" data-tip="Each index uses the stocks in the group today. Stocks that were delisted, dropped out or changed group are missing, so older years can look better than they really were.">
                       {tl('Built from today’s members, so older years may look better than they were.')}
                     </span>
                   </Show>
                   <Show when={markOld() != null}>
-                    <span class="dim sse-oldnote" data-tip={`NSE’s own daily files start in ${nseY()}. The years before come from Dhan’s daily bars, joined on where both agree. Choose “From ${nseY()}” to leave them out.`}>
+                    <span class="dim sse-oldnote" data-tip={`NSE’s own daily files start in ${nseY()}. Earlier years use Dhan’s daily bars, joined where the two sources agree. Choose “From ${nseY()}” to leave them out.`}>
                       {s().src === 'nse' ? `${tl('Left of the dashed line: before')} ${nseY()}, ${tl('from Dhan’s daily bars.')}` : `${tl('Before')} ${nseY()} (${tl('italics, left of the dashed line')}): ${tl('from Dhan’s daily bars of today’s listed members only, so those years lean further on the stocks that survived.')}`}
                     </span>
                   </Show>
@@ -404,7 +404,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
           {(o) => (
             <aside class="sse-drawer" aria-label={tl('Stocks')}>
               <div class="sse-dhead">
-                <button class="iconbtn" aria-label={tl('Back')} data-tip="Back to the table (Esc)" ref={(el) => setTimeout(() => el.focus())} onClick={() => setOpen(null)}>
+                <button class="iconbtn" aria-label={tl('Back')} data-tip="Go back to the table (Esc)" ref={(el) => setTimeout(() => el.focus())} onClick={() => setOpen(null)}>
                   <Icon name="close" size={12} />
                 </button>
                 <div class="sse-dtitle">
@@ -414,7 +414,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                     {listed() ? ` · ${stockRows().length} ${tl('stocks')}` : ''}
                   </span>
                 </div>
-                <button class="tb" data-tip="Chart this group’s index on the linked chart" onClick={() => props.onOpen(o().market)}>
+                <button class="tb" data-tip="Open this group’s index on the linked chart" onClick={() => props.onOpen(o().market)}>
                   <Icon name="path" size={12} />
                 </button>
               </div>
@@ -422,9 +422,9 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                 <Segmented
                   class="sse-only"
                   items={[
-                    { id: 'all' as const, label: tl('All'), tip: 'Every stock Stonky files under it' },
-                    ...(watched().size ? [{ id: 'watch' as const, label: tl('My watchlists'), tip: 'Only the stocks on your watchlists' }] : []),
-                    ...(holdings().size ? [{ id: 'held' as const, label: tl('My holdings'), tip: 'Only the stocks you hold (the holdings you loaded)' }] : []),
+                    { id: 'all' as const, label: tl('All'), tip: 'Show every stock Stonky lists in this group' },
+                    ...(watched().size ? [{ id: 'watch' as const, label: tl('My watchlists'), tip: 'Show only stocks on your watchlists' }] : []),
+                    ...(holdings().size ? [{ id: 'held' as const, label: tl('My holdings'), tip: 'Show only stocks in your loaded holdings' }] : []),
                   ]}
                   value={only()}
                   onChange={setOnly}
@@ -446,14 +446,14 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                         {tl('Stock')}
                         <span class="sse-arrow">{stockSort().by === 'name' ? (stockSort().dir > 0 ? '▲' : '▼') : ''}</span>
                       </button>
-                      <button class="sse-h r" onClick={() => sortStocks('ret')} data-tip={o().col.kind === 'avg' ? 'Its average over the whole years it has, and how many were up' : 'Its price return over the period'}>
+                      <button class="sse-h r" onClick={() => sortStocks('ret')} data-tip={o().col.kind === 'avg' ? 'The stock’s average return over the full years it has data for, and how many of those were up' : 'The stock’s price return over this period'}>
                         {o().col.kind === 'avg' ? tl('Avg %') : tl('Return %')}
                         <span class="sse-arrow">{stockSort().by === 'ret' ? (stockSort().dir < 0 ? '▼' : '▲') : ''}</span>
                       </button>
                     </div>
                     <For each={stockRows()} fallback={<div class="empty">{only() === 'all' ? tl('No stocks') : tl('None of your stocks are in it')}</div>}>
                       {(x) => (
-                        <button class="sse-srow" classList={{ active: marketOf(props.panel) === x.market }} data-tip={`${x.name ?? x.ticker}\n${cellTip(x.ticker, o().col, x.cell, null, 0, 0)}\nClick: open on the linked chart`} onClick={() => props.onOpen(x.market)}>
+                        <button class="sse-srow" classList={{ active: marketOf(props.panel) === x.market }} data-tip={`${x.name ?? x.ticker}\n${cellTip(x.ticker, o().col, x.cell, null, 0, 0)}\nClick to open it on the linked chart`} onClick={() => props.onOpen(x.market)}>
                           <span class="sym">
                             <MarketLogo market={x.market} size={13} />
                             <span class="name">{symbolOf(x.market)}</span>

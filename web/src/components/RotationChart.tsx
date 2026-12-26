@@ -64,10 +64,10 @@ export function RotationChart(props: { kind: 'sector' | 'theme'; names: string[]
     <div class="rrg">
       <div class="rrg-bench">
         <span class="dim">{tl('Against')}</span>
-        <button class="tb" classList={{ on: bench() === 'groups' }} data-tip="Against the average of all the groups shown: which lead the others and which lag, whatever the market as a whole did" onClick={() => setBench('groups')}>
+        <button class="tb" classList={{ on: bench() === 'groups' }} data-tip="Compare each group with the average of all groups shown, to see which lead and which lag regardless of the overall market" onClick={() => setBench('groups')}>
           {props.kind === 'theme' ? tl('All themes') : tl('All sectors')}
         </button>
-        <button class="tb" classList={{ on: bench() === 'nifty' }} data-tip="Against NIFTY 50: equal-weight groups lean on mid and small caps, so when those lag NIFTY every group sits left" onClick={() => setBench('nifty')}>
+        <button class="tb" classList={{ on: bench() === 'nifty' }} data-tip="Compare each group with NIFTY 50. Groups are equal-weighted and lean toward mid and small caps, so when those lag NIFTY, every group shifts left." onClick={() => setBench('nifty')}>
           NIFTY 50
         </button>
       </div>

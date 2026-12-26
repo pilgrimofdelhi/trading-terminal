@@ -56,22 +56,22 @@ export const smoothFact = (s: Smoothness, ...how: [tf?: string, at?: (ms: number
 /** The box's rows, in reading order; a row with nothing known is left out. `open`: live figures of a session still on, today so far in them. `smooth`: a chart's own, in place of the days'. */
 export function facts(h: Health, open = false, smooth: Fact | null = h.smooth ? smoothFact(h.smooth) : null): Fact[] {
   const out: Fact[] = [];
-  if (h.mcap != null && h.mcap > 0) out.push({ label: 'M.Cap', value: `${crores(h.mcap)} · ${capSize(h.mcap)}`, tip: `Market capitalisation: NSE’s count of shares × the ${open ? 'price now' : 'last close'}. Large ≈ ₹1 lakh Cr and up, Mid ≈ ₹30,000 Cr and up, Small ≈ ₹5,000 Cr and up, else Micro (rough guides; SEBI’s own lists go by rank)` });
+  if (h.mcap != null && h.mcap > 0) out.push({ label: 'M.Cap', value: `${crores(h.mcap)} · ${capSize(h.mcap)}`, tip: `Market cap, based on NSE’s share count and the ${open ? 'current price' : 'last close'}. Rough guide: Large is about ₹1 lakh Cr and up, Mid ₹30,000 Cr, Small ₹5,000 Cr, and Micro is below that. SEBI’s own lists go by rank.` });
   const band = h.band ?? null;
   const base = bandClose(h, open);
   const limits = circuit(base, band);
-  if (limits) out.push({ label: 'Circuit', value: `${limits.band}% · ${price(limits.lower)} – ${price(limits.upper)}`, tip: `NSE price band for ${open ? 'today' : 'the next session'}: it cannot trade below ${price(limits.lower)} or above ${price(limits.upper)} (last close ${price(base)} ± ${limits.band}%)` });
-  else if (band) out.push({ label: 'Circuit', value: /no band/i.test(band) ? 'No band (F&O)' : band, tip: 'NSE price band: stocks in futures & options have no fixed circuit, only a dynamic one' });
-  if (h.rs != null) out.push({ label: 'RS', value: String(h.rs), tip: 'Relative strength rating, 1–99: how this stock moved over a year (recent months weigh more) against every other stock. 80+ is a leader', tone: h.rs >= 80 ? 'up' : h.rs < 30 ? 'down' : undefined });
-  if (h.vol_ratio != null) out.push({ label: 'RVol', value: `${h.vol_ratio.toFixed(1)}×`, tip: `Relative volume: ${open ? 'today’s volume so far' : 'the last day’s volume'} against its 50-day average. Above 1.5× is unusual interest`, tone: h.vol_ratio >= 1.5 ? 'up' : undefined });
-  if (h.delivery != null) out.push({ label: 'Delivery', value: `${h.delivery.toFixed(0)}%${h.delivery_avg != null ? ` · avg ${h.delivery_avg.toFixed(0)}%` : ''}`, tip: 'Share of the last day’s volume taken into demat (not intraday), and its 20-day average (NSE)', tone: h.delivery_avg != null && h.delivery > h.delivery_avg * 1.3 ? 'up' : undefined });
-  if (h.adr != null) out.push({ label: 'ADR', value: `${h.adr.toFixed(1)}%`, tip: 'Average daily range over 20 days: how far it usually swings in a day, high to low' });
-  if (h.atr != null) out.push({ label: 'ATR', value: `${price(h.atr)} (${((h.atr / h.close) * 100).toFixed(1)}%)`, tip: '14-day average true range, in rupees and as a share of the price: a common stop distance is 1.5–2× this' });
+  if (limits) out.push({ label: 'Circuit', value: `${limits.band}% · ${price(limits.lower)} – ${price(limits.upper)}`, tip: `NSE price band for ${open ? 'today' : 'the next session'}. The stock cannot trade below ${price(limits.lower)} or above ${price(limits.upper)} (last close ${price(base)} ± ${limits.band}%).` });
+  else if (band) out.push({ label: 'Circuit', value: /no band/i.test(band) ? 'No band (F&O)' : band, tip: 'Stocks in futures and options have no fixed circuit, only a price band that NSE adjusts during the day' });
+  if (h.rs != null) out.push({ label: 'RS', value: String(h.rs), tip: 'Relative strength rating from 1 to 99. It compares the stock’s one-year price move with every other stock and gives recent months more weight. 80 and above are leaders.', tone: h.rs >= 80 ? 'up' : h.rs < 30 ? 'down' : undefined });
+  if (h.vol_ratio != null) out.push({ label: 'RVol', value: `${h.vol_ratio.toFixed(1)}×`, tip: `Relative volume: ${open ? 'today’s volume so far' : 'the last day’s volume'} divided by the 50-day average. Above 1.5× shows unusual interest.`, tone: h.vol_ratio >= 1.5 ? 'up' : undefined });
+  if (h.delivery != null) out.push({ label: 'Delivery', value: `${h.delivery.toFixed(0)}%${h.delivery_avg != null ? ` · avg ${h.delivery_avg.toFixed(0)}%` : ''}`, tip: 'Share of the last day’s volume taken into demat rather than traded intraday, with the 20-day average (NSE)', tone: h.delivery_avg != null && h.delivery > h.delivery_avg * 1.3 ? 'up' : undefined });
+  if (h.adr != null) out.push({ label: 'ADR', value: `${h.adr.toFixed(1)}%`, tip: 'Average daily range: how far the stock usually moves from high to low in a day, over 20 days' });
+  if (h.atr != null) out.push({ label: 'ATR', value: `${price(h.atr)} (${((h.atr / h.close) * 100).toFixed(1)}%)`, tip: 'The 14-day average true range, in rupees and as a percent of the price. A common stop distance is 1.5–2× this.' });
   if (smooth) out.push(smooth);
-  if (h.high52 > 0) out.push({ label: '52w high', value: pct((h.close / h.high52 - 1) * 100), tip: `Below the year’s high of ${price(h.high52)}`, tone: h.close >= h.high52 * 0.95 ? 'up' : undefined });
-  if (h.low52 > 0) out.push({ label: '52w low', value: pct((h.close / h.low52 - 1) * 100, 0), tip: `Above the year’s low of ${price(h.low52)}` });
+  if (h.high52 > 0) out.push({ label: '52w high', value: pct((h.close / h.high52 - 1) * 100), tip: `How far price is below the 52-week high of ${price(h.high52)}`, tone: h.close >= h.high52 * 0.95 ? 'up' : undefined });
+  if (h.low52 > 0) out.push({ label: '52w low', value: pct((h.close / h.low52 - 1) * 100, 0), tip: `How far price is above the 52-week low of ${price(h.low52)}` });
   const trend = h.template ? 'Stage 2 ✓' : h.sma200 != null ? (h.close > h.sma200 ? (h.rising200 ? 'Above rising 200D' : 'Above 200D') : 'Below 200D') : null;
-  if (trend) out.push({ label: 'Trend', value: trend, tip: 'Stage 2 ✓: Minervini’s trend template passes (price over the 50, 150 and 200-day averages, all stacked and rising, near its high). Otherwise where it sits against its 200-day average', tone: h.template || (h.sma200 != null && h.close > h.sma200) ? 'up' : 'down' });
+  if (trend) out.push({ label: 'Trend', value: trend, tip: 'Stage 2 ✓ means the stock passes Minervini’s trend template: price is above rising 50, 150 and 200-day averages in the right order, and near its high. Otherwise this shows its position against the 200-day average.', tone: h.template || (h.sma200 != null && h.close > h.sma200) ? 'up' : 'down' });
   return out;
 }
 
@@ -129,13 +129,13 @@ export function dhanCircuitFacts(c: CircuitAnswer | null | undefined, last?: num
   const [upper, lower] = [c.upper!, c.lower!];
   const band = bandOf(upper, lower, c.close);
   const on = c.close && c.close > 0 ? `, ±${band}% on the last close ₹${rupees(c.close)}` : '';
-  const freeze = c.freezeQty && c.freezeQty > 0 ? ` Freeze quantity: ${c.freezeQty.toLocaleString('en-IN')} shares an order.` : '';
+  const freeze = c.freezeQty && c.freezeQty > 0 ? ` One order can be for at most ${c.freezeQty.toLocaleString('en-IN')} shares (freeze quantity).` : '';
   const when = c.asOf ? ` (${shortDay(c.asOf)})` : '';
   const out: Fact[] = [
     {
       label: 'Circuit',
       value: `${rupees(upper)} – ${rupees(lower)} (±${band}%) · Dhan`,
-      tip: `Today’s price band${when}, from Dhan’s daily instrument list: it cannot trade above ₹${rupees(upper)} or below ₹${rupees(lower)}${on}.${freeze} NSE can revise a band during the session; the list is read before the open and does not follow that.`,
+      tip: `Today’s price band${when}, from Dhan’s daily instrument list. The stock cannot trade above ₹${rupees(upper)} or below ₹${rupees(lower)}${on}.${freeze} NSE can revise the band during the session, and this figure will not show that because the list is read before the open.`,
     },
   ];
   if (last != null && last > 0 && last <= upper && last >= lower) {
@@ -144,7 +144,7 @@ export function dhanCircuitFacts(c: CircuitAnswer | null | undefined, last?: num
     out.push({
       label: 'To circuit',
       value: `▲ ${up.toFixed(1)}% · ▼ ${down.toFixed(1)}%`,
-      tip: `From the last price ₹${rupees(last)}: ${up.toFixed(1)}% up to the upper circuit (₹${rupees(upper)}), ${down.toFixed(1)}% down to the lower (₹${rupees(lower)})`,
+      tip: `The last price of ₹${rupees(last)} is ${up.toFixed(1)}% below the upper circuit (₹${rupees(upper)}) and ${down.toFixed(1)}% above the lower circuit (₹${rupees(lower)})`,
       tone: up <= 2 ? 'up' : down <= 2 ? 'down' : undefined,
     });
   }
@@ -176,11 +176,11 @@ export function resultsFact(events: readonly { kind: string; at: number; reactio
   const ups = recent.filter((e) => e.reaction! > 0).length;
   const est = recent.filter((e) => e.estimated).length;
   const day = new Date(last.at).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' });
-  const estNote = est ? ` ${est} of these ${est === 1 ? 'is an estimate' : 'are estimates'} (est.): no announced day is kept for the quarter, so the day of its largest volume spike in the results window is taken; not an announced date.` : '';
+  const estNote = est ? ` ${est} of these ${est === 1 ? 'dates is an estimate' : 'dates are estimates'} (est.). No results announcement is on record for ${est === 1 ? 'that quarter' : 'those quarters'}, so the day with the largest volume spike in the results window is used.` : '';
   return {
     label: 'Results move',
     value: `${last.reaction! > 0 ? '+' : ''}${last.reaction!.toFixed(1)}% (${day}${last.estimated ? ' est.' : ''}) · avg ±${avg.toFixed(1)}%`,
-    tip: `How the price took its results: the close before to the close the day after. The last (${day}), and the average size over the last ${recent.length}, ${ups} of them up. A big average means results days move it a lot: size down into them.${estNote}`,
+    tip: `How price reacted to results, from the close before to the close the day after. It shows the last one (${day}) and the average size of the last ${recent.length}, of which ${ups} were up. A large average means results move this stock a lot, so consider a smaller position.${estNote}`,
     tone: last.reaction! > 0 ? 'up' : 'down',
   };
 }

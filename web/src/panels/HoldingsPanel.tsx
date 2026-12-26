@@ -56,7 +56,7 @@ const TREND: Record<Position['trend'], [string, string]> = {
   up: ['Uptrend', 'Above a rising 200-day average'],
   flat: ['Flat', 'Above its 200-day average, which is not rising'],
   weak: ['Weak', 'Below its 200-day average'],
-  unknown: ['–', 'Not enough history, or no price'],
+  unknown: ['–', 'Not enough price history to judge the trend'],
 };
 
 type SortKey = 'weight' | 'pnlPct' | 'day' | 'rs' | 'offHigh' | 'risk';
@@ -223,53 +223,53 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
       <div class="toolbar">
         <Segmented
           items={[
-            { id: 'dhan' as const, label: tl('Dhan (live)'), tip: 'Your holdings from the Dhan account connected to this server (owner only)' },
-            { id: 'csv' as const, label: tl('Zerodha CSV'), tip: 'A Zerodha (Console) holdings file you imported, kept in this browser only' },
-            { id: 'both' as const, label: tl('Both'), tip: 'Dhan and the Zerodha CSV in one table: a stock held at both is one row, its quantities added and its cost averaged by quantity' },
+            { id: 'dhan' as const, label: tl('Dhan (live)'), tip: 'Show holdings from the Dhan account connected to this server (owner only)' },
+            { id: 'csv' as const, label: tl('Zerodha CSV'), tip: 'Show holdings from the Zerodha Console file you imported, saved only in this browser' },
+            { id: 'both' as const, label: tl('Both'), tip: 'Show Dhan and Zerodha holdings in one table. A stock held at both shows as one row, with quantities added and the average cost weighted by quantity.' },
           ]}
           value={source()}
           onChange={pickSource}
         />
-        <button class="tb" style={{ display: source() === 'dhan' ? 'none' : undefined }} data-tip="Zerodha Console → Portfolio → Holdings → Download (CSV). Any CSV with Instrument, Qty. and Avg. cost columns reads." onClick={() => file.click()}>
+        <button class="tb" style={{ display: source() === 'dhan' ? 'none' : undefined }} data-tip="Import a CSV from Zerodha Console → Portfolio → Holdings → Download. Any CSV with Instrument, Qty. and Avg. cost columns also works." onClick={() => file.click()}>
           <Icon name="folder" size={13} />
           <span>{source() === 'both' ? (csv().length ? tl('Import Zerodha CSV again') : tl('Import Zerodha CSV')) : csv().length ? tl('Import again') : tl('Import holdings CSV')}</span>
         </button>
-        <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; each trade is kept once and none is removed." disabled={tradebookImporting()} onClick={() => tradeFiles.click()}>
+        <button class="tb" data-tip="Import the CSVs from Zerodha Console → Reports → Tradebook → Equity, one per financial year. You can select them all at once and import again at any time. Each trade is counted once, and importing never removes any." disabled={tradebookImporting()} onClick={() => tradeFiles.click()}>
           <Icon name="folder" size={13} />
           <span>{trades().length ? tl('Add tradebook') : tl('Import tradebook')}</span>
         </button>
         <Segmented
           items={[
-            { id: 'holdings', label: tl('Holdings'), tip: 'Each holding’s health, risk and returns' },
-            { id: 'gains', label: tl('Realised'), tip: 'Gains realised from the tradebook, by financial year: intraday, short and long-term' },
-            { id: 'analytics', label: tl('Analytics'), tip: 'How your closed trades went, from the tradebook: win rate, gains against losses, and which setups they came from' },
-            { id: 'reconcile', label: tl('Reconcile'), tip: 'The holdings file against what the tradebook leaves open' },
+            { id: 'holdings', label: tl('Holdings'), tip: 'See each holding’s health, risk and returns' },
+            { id: 'gains', label: tl('Realised'), tip: 'See realised gains by financial year, split into intraday, short-term and long-term' },
+            { id: 'analytics', label: tl('Analytics'), tip: 'See how your closed trades did: win rate, average gain and loss, and which setups they came from' },
+            { id: 'reconcile', label: tl('Reconcile'), tip: 'Compare your holdings file with the open positions in your tradebook' },
           ]}
           value={props.panel.view}
           onChange={(view) => patchPanel(props.panel.id, { view })}
         />
-        <select class="sc-pick hd-stop" value={props.panel.stop} onChange={(e) => patchPanel(props.panel.id, { stop: e.currentTarget.value as StopRule })} aria-label={tl('Stop rule')} data-tip="How each holding’s stop is set">
+        <select class="sc-pick hd-stop" value={props.panel.stop} onChange={(e) => patchPanel(props.panel.id, { stop: e.currentTarget.value as StopRule })} aria-label={tl('Stop rule')} data-tip="Choose how the stop is set for each holding">
           <For each={STOP_RULES}>{(r) => <option value={r.id}>{`${tl('Stop')}: ${r.label}`}</option>}</For>
         </select>
         <span class="spacer" />
         <Show when={props.panel.view === 'holdings' && rows().length}>
-          <MarketNote feed={health} tip="Prices, the day’s change and RS of these stocks." />
+          <MarketNote feed={health} tip="Prices, daily change and RS for these stocks." />
         </Show>
-        <Show when={source() !== 'dhan'} fallback={<span class="sc-asof" data-tip="Read from your Dhan account through this server; refreshed by itself">{tl('From Dhan')}</span>}>
-          <span class="sc-asof" data-tip={source() === 'both' ? 'Dhan read through this server; the Zerodha file kept in this browser only, never sent to the server' : 'Your holdings file is kept in this browser only; the server is never sent it'}>
+        <Show when={source() !== 'dhan'} fallback={<span class="sc-asof" data-tip="From your Dhan account through this server. It refreshes automatically.">{tl('From Dhan')}</span>}>
+          <span class="sc-asof" data-tip={source() === 'both' ? 'Dhan data comes through this server. Your Zerodha file stays in this browser and is never sent to the server.' : 'Your holdings file stays in this browser and is never sent to the server'}>
             {source() === 'both' ? tl('Dhan + Zerodha CSV') : tl('In this browser only')}
           </span>
         </Show>
-        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => (health.refresh(), screens.refresh(), setTick((n) => n + 1))}>
+        <button class="iconbtn" data-tip="Refresh these figures" aria-label={tl('Refresh')} onClick={() => (health.refresh(), screens.refresh(), setTick((n) => n + 1))}>
           <Icon name="reset" size={13} />
         </button>
         <Show when={source() !== 'dhan' && csv().length && props.panel.view === 'holdings'}>
-          <button class="iconbtn" data-tip={source() === 'both' ? 'Forget the Zerodha CSV holdings' : 'Forget these holdings'} aria-label={source() === 'both' ? tl('Forget the Zerodha CSV holdings') : tl('Forget these holdings')} onClick={clear}>
+          <button class="iconbtn" data-tip={source() === 'both' ? 'Remove the imported Zerodha holdings from this browser' : 'Remove these holdings from this browser'} aria-label={source() === 'both' ? tl('Forget the Zerodha CSV holdings') : tl('Forget these holdings')} onClick={clear}>
             <Icon name="trash" size={13} />
           </button>
         </Show>
         <Show when={trades().length && props.panel.view !== 'holdings'}>
-          <button class="iconbtn" data-tip="Forget the tradebook" aria-label={tl('Forget the tradebook')} onClick={() => void clearTrades()}>
+          <button class="iconbtn" data-tip="Delete your imported tradebook" aria-label={tl('Forget the tradebook')} onClick={() => void clearTrades()}>
             <Icon name="trash" size={13} />
           </button>
         </Show>
@@ -334,22 +334,22 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
               {rupees(sum().day)}
             </b>
           </div>
-          <div data-tip="What the holdings lose from today’s prices if every stop is hit">
+          <div data-tip="How much you would lose from today’s prices if every stop is hit">
             <span>{tl('Risk to stops')}</span>
             <b class="num bear">{rupees(sum().risk)}</b>
           </div>
-          <div data-tip="Profit or loss against what you paid if every stop is hit: each stock sold at its stop (a stop above today’s price counts as today’s price)">
+          <div data-tip="Your total profit or loss against cost if every stop is hit. A stop above today’s price is counted at today’s price.">
             <span>{tl('P&L at stops')}</span>
             <b class="num" classList={{ bull: sum().atStops > 0, bear: sum().atStops < 0 }}>{rupees(sum().atStops)}</b>
           </div>
           <Show when={totalXirr() !== null}>
-            <div data-tip="The tradebook’s annual return (XIRR): every matched buy and sale on its day, intraday gains, and what is still open at today’s price. Sales with no known cost are left out; charges are not counted.">
+            <div data-tip="Your annual return (XIRR) from the tradebook. It includes matched buys and sales, intraday gains and open positions at today’s price. Sales with no known cost and all charges are left out.">
               <span>{tl('XIRR, all trades')}</span>
               <b class="num" classList={{ bull: totalXirr()! > 0, bear: totalXirr()! < 0 }}>{signed(totalXirr())}</b>
             </div>
           </Show>
         </div>
-        <div class="hd-bench" data-tip="The holdings as they are now, weighted by value, against NIFTY 50: price returns over each span, not what was earned since buying">
+        <div class="hd-bench" data-tip="How your current holdings, weighted by value, moved against NIFTY 50. This uses price returns over each period, not your gain since buying.">
           <span class="dim">{tl('Holdings vs NIFTY 50')}</span>
           <For each={['1M', '3M', '6M', '1Y'] as const}>
             {(span) => {
@@ -371,11 +371,11 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         </div>
         <div class="hd-alloc" aria-hidden="true">
           <For each={rows().filter((r) => r.weight > 0)}>
-            {(r, i) => <span style={{ width: `${r.weight}%`, background: `hsl(${(i() * 47) % 360} 55% 52%)` }} data-tip={`${symbolOf(r.market)} · ${fixed(r.weight, 1)}%`} />}
+            {(r, i) => <span style={{ width: `${r.weight}%`, background: `hsl(${(i() * 47) % 360} 55% 52%)` }} data-tip={`${symbolOf(r.market)} · ${fixed(r.weight, 1)}% of your holdings`} />}
           </For>
         </div>
         <Show when={bySector().length}>
-          <div class="hd-sectors" data-tip="What the holdings are worth by sector (assets/sectors), largest first">
+          <div class="hd-sectors" data-tip="The current value of your holdings by sector, largest first">
             <For each={bySector()}>
               {([sector, weight]) => (
                 <span class="hd-sector">
@@ -391,16 +391,16 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         <div class="sc-list">
           <div class="hd-head">
             <span>{tl('Stock')}</span>
-            {head('weight', tl('Weight'), 'Share of what the holdings are worth')}
+            {head('weight', tl('Weight'), 'This stock’s share of the total value of your holdings')}
             {head('pnlPct', tl('P&L%'), 'Against your average cost')}
             {head('day', tl('Day'), 'The last day’s change')}
-            {head(null, tl('Trend'), 'Strong: the trend template · Uptrend: above a rising 200-day · Weak: under the 200-day')}
-            {head('rs', 'RS', 'Relative strength, 1 to 99, among liquid NSE stocks')}
+            {head(null, tl('Trend'), 'Strong passes the trend template. Uptrend is above a rising 200-day average. Weak is below the 200-day average.')}
+            {head('rs', 'RS', 'Relative strength against liquid NSE stocks, from 1 (weakest) to 99 (strongest)')}
             {head('offHigh', tl('Off high'), 'From the 52-week high')}
-            {head(null, tl('Long-term'), 'From the tradebook: shares held more than 12 months now, of those it leaves open, or when the next lot becomes long-term')}
-            {head(null, tl('Stop'), 'The stop you planned on the stock’s chart where there is one, marked mine, or trail where it follows the highest close; else by the rule chosen above')}
-            {head(null, tl('To stop'), 'From today’s price to the stop; over 0, the price is under it')}
-            {head('risk', tl('Risk'), 'Lost from today’s price if the stop is hit')}
+            {head(null, tl('Long-term'), 'Shares held for more than 12 months, out of those still open in your tradebook. If none, the date the next lot turns long-term.')}
+            {head(null, tl('Stop'), 'Your own stop from the stock’s chart is marked “mine”, or “trail” if it follows the highest close. Other stocks use the rule selected above.')}
+            {head(null, tl('To stop'), 'How far today’s price is from the stop. Above 0% means price is already below the stop.')}
+            {head('risk', tl('Risk'), 'How much you would lose from today’s price if the stop is hit')}
             <span class="sc-note-h">{tl('Today’s screens')}</span>
           </div>
           <KeyedFor each={shown()} by={(r) => r.market}>
@@ -409,7 +409,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
               <div class="hd-row" classList={{ active: marketOf(props.panel) === r().market, flagged: r().flags.length > 0 }} onClick={() => open(r().market)} data-tip={[`${r().holding.instrument}: ${r().holding.qty} at ₹${fixed(r().holding.avg, 2)}${r().health ? `, now ₹${fixed(r().health!.close, 2)}` : ''}`, ...(r().health?.sector ? [`${r().health!.sector}${r().health!.industry ? ` · ${r().health!.industry}` : ''}${r().health!.themes?.length ? ` · ${r().health!.themes!.join(', ')}` : ''}`] : []), ...(r().health?.delivery != null ? [`delivery ${fixed(r().health!.delivery, 0)}% (20-day average ${fixed(r().health!.delivery_avg, 0)}%)`] : []), ...r().flags].join(' · ')}>
                 <span class="sym">
                   <Show when={legsOf(r().holding).length > 1}>
-                    <button class="hold-brk-tog" aria-expanded={opened().has(r().market)} aria-label={tl('Each broker’s part')} data-tip="Each broker’s part" onClick={(e) => (e.stopPropagation(), toggle(r().market))}>
+                    <button class="hold-brk-tog" aria-expanded={opened().has(r().market)} aria-label={tl('Each broker’s part')} data-tip="How much each broker holds" onClick={(e) => (e.stopPropagation(), toggle(r().market))}>
                       {opened().has(r().market) ? '▾' : '▸'}
                     </button>
                   </Show>
@@ -432,7 +432,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                 <span class={`hd-trend ${r().trend}`} data-tip={TREND[r().trend][1]}>{TREND[r().trend][0]}</span>
                 <span class="num r" classList={{ bull: (r().health?.rs ?? 0) >= 80, bear: r().health?.rs !== null && r().health?.rs !== undefined && r().health!.rs! < 30 }}>{r().health?.rs ?? '–'}</span>
                 <span class="num r">{signed(r().offHigh, 0)}</span>
-                <span class="num r hd-lt" data-tip={heldOf(r().holding) ? `Held since ${heldOf(r().holding)!.since} (tradebook)${heldOf(r().holding)!.next ? `; the next shares turn long-term on ${DATE(heldOf(r().holding)!.next!)}` : ''}` : 'Not in the tradebook'}>
+                <span class="num r hd-lt" data-tip={heldOf(r().holding) ? `Held since ${heldOf(r().holding)!.since}, from your tradebook${heldOf(r().holding)!.next ? `. The next shares turn long-term on ${DATE(heldOf(r().holding)!.next!)}.` : ''}` : 'This holding is not in your tradebook'}>
                   {(() => {
                     const h = heldOf(r().holding);
                     if (!h) return '–';
@@ -440,7 +440,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                     return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? DATE(h.next) : '–';
                   })()}
                 </span>
-                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop!, 'hd-own': stopWord(r()) !== '' }} data-tip={asleepStop(stopKey(r().market, isins())) ? 'Your trailing stop is asleep: the shares it was for were sold. This is the rule’s until you set it again' : ownStop(r())?.trail?.odd ? `On hold: price adjusted or unusual (${ownStop(r())!.trail!.odd!.words}). Check it in its box on the chart` : ownStop(r())?.trail?.late ? `Not checked: ${ownStop(r())!.trail!.late}` : ownStop(r())?.trail ? `Your trailing stop for the next close: ${ownStop(r())!.trail!.first}% under your average first, then ${ownStop(r())!.trail!.trail}% under the highest close` : r().planned ? 'The stop you planned on this stock’s chart, in place of the rule' : undefined}>
+                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop!, 'hd-own': stopWord(r()) !== '' }} data-tip={asleepStop(stopKey(r().market, isins())) ? 'Your trailing stop is asleep because you sold the shares it covered. The rule’s stop is shown until you set yours again.' : ownStop(r())?.trail?.odd ? `This stop is on hold because the price was adjusted or moved unusually (${ownStop(r())!.trail!.odd!.words}). Check it on the stock’s chart.` : ownStop(r())?.trail?.late ? `This stop was not checked: ${ownStop(r())!.trail!.late}` : ownStop(r())?.trail ? `Your trailing stop for the next close. It starts ${ownStop(r())!.trail!.first}% below your average price, then follows ${ownStop(r())!.trail!.trail}% below the highest close.` : r().planned ? 'The stop you set on this stock’s chart. It replaces the rule’s stop.' : undefined}>
                   {fixed(r().stop, 2)}
                   <Show when={stopWord(r())}>
                     <i>{stopWord(r())}</i>
@@ -599,8 +599,8 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
 
 const amount = (v: number) => Number(v.toFixed(2)).toLocaleString('en-IN');
 const DOUBT: Record<NonNullable<Closed['doubt']>, string> = {
-  action: 'The price was adjusted for a rights issue or demerger while you held this: part of the fall may be value you received another way. It is not adjusted here.',
-  jump: 'The price fell by almost half or more in one day while you held this, and no split or bonus is recorded for it here: the loss may not be one.',
+  action: 'The price was adjusted for a rights issue or demerger while you held this. Part of the fall may be value you received another way. It is not adjusted here.',
+  jump: 'The price fell by almost half or more in one day while you held this, and no split or bonus is on record. The loss may not be real.',
 };
 
 /** Which kinds a sale's lots are, in words: `Short-term`, or `Mixed`. */
@@ -613,7 +613,7 @@ function SaleRow(props: { sale: Sale; opened: boolean; onToggle(): void; onOpen(
   return (
     <div class="gn-lot" onClick={() => props.onOpen()}>
       <span class="name">
-        <button class="gn-tog" aria-expanded={props.opened} aria-label={`${props.sale.symbol}: ${tlf('{0} lots', props.sale.lots.length)}`} data-tip="Each lot this sale was matched to" onClick={(e) => (e.stopPropagation(), props.onToggle())}>
+        <button class="gn-tog" aria-expanded={props.opened} aria-label={`${props.sale.symbol}: ${tlf('{0} lots', props.sale.lots.length)}`} data-tip="Show the buy lots matched to this sale" onClick={(e) => (e.stopPropagation(), props.onToggle())}>
           {props.opened ? '▾' : '▸'}
         </button>
         {props.sale.symbol}
@@ -621,7 +621,7 @@ function SaleRow(props: { sale: Sale; opened: boolean; onToggle(): void; onOpen(
       </span>
       <span class={`gn-kind ${kinds().length === 1 ? props.sale.lots[0]!.kind : ''}`} data-tip={kinds().length > 1 ? kinds().join(' + ') : undefined}>{kinds().length === 1 ? tl(kinds()[0]!) : tl('Mixed')}</span>
       <span class="num r">{amount(props.sale.qty)}</span>
-      <span class="num r" data-tip="The average price paid for the shares sold">
+      <span class="num r" data-tip="The average price you paid for the shares you sold">
         {tlf('{0} lots', props.sale.lots.length)} · {fixed(props.sale.buyPrice, 2)}
       </span>
       <span class="num r">
@@ -639,10 +639,10 @@ function LotRow(props: { lot: Closed; name?: boolean; onOpen(): void }) {
       <span class="name">
         {props.name ? props.lot.symbol : ''}
         <Show when={props.lot.bonus}>
-          <em class="gn-mark" data-tip="Bonus shares: no cost, held from the day they came, as for tax">{tl('bonus')}</em>
+          <em class="gn-mark" data-tip="Bonus shares have no cost and are held from the day you received them, as tax rules treat them">{tl('bonus')}</em>
         </Show>
         <Show when={props.lot.split}>
-          <em class="gn-mark" data-tip="Held through a split: shares and price are as they are after it">{tl('split')}</em>
+          <em class="gn-mark" data-tip="You held these through a split. Quantity and price are adjusted for it.">{tl('split')}</em>
         </Show>
         <Show when={props.lot.doubt}>{(d) => <i class="hd-flag" role="img" aria-label={tl(DOUBT[d()])} data-tip={DOUBT[d()]}>!</i>}</Show>
       </span>

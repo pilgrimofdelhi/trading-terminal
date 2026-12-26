@@ -312,10 +312,10 @@ async function questions(browser) {
 
   const held = { holdings: JSON.stringify([{ instrument: 'KAYNES', qty: 25, avg: 5800 }]) };
   const h = await open(browser, {}, { type: 'holdings', source: 'csv' }, { prefs: held }, watch);
-  await question(h.page, 'the holdings in this browser forgotten', () => h.page.locator('.hd [aria-label="Forget these holdings"]').click(), () => h.page.evaluate(() => String(localStorage.getItem('tradoor:holdings'))), /^Forget the holdings kept in this browser\?/);
+  await question(h.page, 'the holdings in this browser forgotten', () => h.page.locator('.hd [aria-label="Remove these holdings from this browser"]').click(), () => h.page.evaluate(() => String(localStorage.getItem('tradoor:holdings'))), /^Forget the holdings kept in this browser\?/);
   await h.context.close();
   const t = await open(browser, {}, { type: 'holdings', source: 'csv', view: 'gains' }, { prefs: held }, watch);
-  await question(t.page, 'the tradebook forgotten', () => t.page.locator('.hd [aria-label="Forget the tradebook"]').click(), count(/^DELETE .*tradebook/), /^Forget all [\d,]+ trades of your tradebook\? You would have to import/);
+  await question(t.page, 'the tradebook forgotten', () => t.page.locator('.hd [aria-label="Delete your imported tradebook"]').click(), count(/^DELETE .*tradebook/), /^Forget all [\d,]+ trades of your tradebook\? You would have to import/);
   await t.context.close();
 
   // Settings: signed in, two ways in; the order book recordings; the rules auto-trading goes by; what is kept in the browser.

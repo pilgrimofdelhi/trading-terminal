@@ -485,8 +485,8 @@ function independentLines(market: string, orders: readonly WorkingOrder[], posit
       const what = `L${p.rung} ✓ ${p.qty} · ${signed(p.pnl)}`;
       out.push({ price: p.entry, label: i === 0 ? `${summary} · ${what}` : '', tone: p.pnl >= 0 ? 'pos-up' : 'pos-down', dash: 'dotted', act: null, tip: i === 0 ? tip : one(p) });
       const loss = (p.stop - p.entry) * p.qty;
-      if (positive(p.stop)) out.push({ price: p.stop, label: `L${p.rung}`, tone: 'sl', dash: 'dashed', from: p.opened, act: { kind: 'stop', positionId: p.id }, tip: `Leg ${p.rung}’s stop ₹${fixed(p.stop)} · ${p.qty} sh · ${signed(loss)} (drag to move it)` });
-      if (positive(p.target)) out.push({ price: p.target, label: `L${p.rung}`, tone: 'tp', dash: 'dashed', from: p.opened, act: { kind: 'target', positionId: p.id }, tip: `Leg ${p.rung}’s target ₹${fixed(p.target)} · ${p.qty} sh · ${signed((p.target - p.entry) * p.qty)}` });
+      if (positive(p.stop)) out.push({ price: p.stop, label: `L${p.rung}`, tone: 'sl', dash: 'dashed', from: p.opened, act: { kind: 'stop', positionId: p.id }, tip: `Leg ${p.rung}’s stop ₹${fixed(p.stop)} · ${p.qty} shares · ${signed(loss)}. Drag to move it.` });
+      if (positive(p.target)) out.push({ price: p.target, label: `L${p.rung}`, tone: 'tp', dash: 'dashed', from: p.opened, act: { kind: 'target', positionId: p.id }, tip: `Leg ${p.rung}’s target ₹${fixed(p.target)} · ${p.qty} shares · ${signed((p.target - p.entry) * p.qty)}` });
     });
     waiting.forEach((o, i) => {
       if (!positive(o.price)) return;
@@ -533,7 +533,7 @@ const ordersWord = (p: Position): string => {
 /** The stop line's tip: each rung's order and shares. */
 const rungTip = (p: Position): { tip?: string } => {
   const live = rungStops(p);
-  return live.length ? { tip: `One stop order per filled leg, all at ₹${fixed(p.stop)}: ${live.map((s) => `leg ${s.rung} · ${s.qty} sh`).join(', ')}` } : {};
+  return live.length ? { tip: `Each filled leg has its own stop order, all at ₹${fixed(p.stop)}: ${live.map((s) => `leg ${s.rung} · ${s.qty} shares`).join(', ')}` } : {};
 };
 
 /**

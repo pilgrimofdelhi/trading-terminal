@@ -49,9 +49,9 @@ const daysText = (v: number | null) => (v === null ? '–' : tlf(v.toFixed(v < 1
 const pctOf = (v: number | null, digits = 0) => (v === null ? '–' : `${v.toFixed(digits)}%`);
 
 const DOUBT: Record<Doubt, string> = {
-  action: 'The price was adjusted for a rights issue or demerger while you held it: part of the fall may be value you received another way.',
-  jump: 'The price fell by almost half or more in one day while you held it, and no split or bonus is recorded for it here.',
-  unknown: 'It lost 45% or more, and there are no prices here to tell a loss from a split or bonus.',
+  action: 'The price was adjusted for a rights issue or demerger while you held it. Part of the fall may be value you received another way.',
+  jump: 'The price fell by almost half or more in one day while you held it, and no split or bonus is on record',
+  unknown: 'It lost 45% or more, and there are no prices available to tell a real loss from a split or bonus',
 };
 
 export function TradeAnalytics(props: { open(market: string): void; active: string; onAdd(): void }) {
@@ -110,16 +110,16 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
         <div class="toolbar jr-bar">
           <Segmented
             items={[
-              { id: 'all' as const, label: tl('All trades'), tip: 'Every closed trade: its figures, by month, and how each setup did' },
-              { id: 'since' as const, label: tl('Since a date'), tip: 'Only trades you started on or after a day you pick, with the positions still open beside them' },
-              { id: 'after' as const, label: tl('After I sold'), tip: 'What each stock did in the three months after you sold it' },
-              { id: 'exits' as const, label: tl('Exit test'), tip: 'Your own buys sold by simple rules instead, and your weekly RSI idea on every stock' },
+              { id: 'all' as const, label: tl('All trades'), tip: 'See every closed trade, with figures by month and by setup' },
+              { id: 'since' as const, label: tl('Since a date'), tip: 'See only trades you started on or after a chosen day, with the positions that are still open' },
+              { id: 'after' as const, label: tl('After I sold'), tip: 'See what each stock did after you sold it, for up to 1 year' },
+              { id: 'exits' as const, label: tl('Exit test'), tip: 'See how simple exit rules would have done on your own buys, and how your weekly RSI idea does on every stock' },
             ]}
             value={view()}
             onChange={keep(VIEW_KEY, setView as (v: never) => void)}
           />
           <span class="grow" />
-          <button class="jr-btn ta-export" data-tip="Every figure and trade of all four views in one file, saved to your computer" onClick={() => setExporting(true)}>
+          <button class="jr-btn ta-export" data-tip="Save every figure and trade from all 4 views to your computer as one file" onClick={() => setExporting(true)}>
             {tl('Export')}
           </button>
         </div>
@@ -130,7 +130,7 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
               <Segmented
                 items={[
                   { id: 'delivery' as const, label: tlf('Delivery ({0})', ofKind('delivery')), tip: 'Shares held overnight or longer' },
-                  { id: 'intraday' as const, label: tlf('Intraday ({0})', ofKind('intraday')), tip: 'What was both bought and sold in one stock on one day, at that day’s average prices, even beside shares you kept' },
+                  { id: 'intraday' as const, label: tlf('Intraday ({0})', ofKind('intraday')), tip: 'Shares bought and sold in the same stock on the same day, at that day’s average prices. This counts even if you also kept some shares.' },
                   { id: 'both' as const, label: tl('Both'), tip: 'Delivery and intraday trades together' },
                 ]}
                 value={kind()}
@@ -146,7 +146,7 @@ export function TradeAnalytics(props: { open(market: string): void; active: stri
                 </label>
               }
             >
-              <select class="jr-sel" aria-label={tl('Period')} data-tip={view() === 'after' ? 'Which sales, by the day you sold' : 'Which trades, by the day each one ended'} value={chosen()} onChange={(e) => keep(PERIOD_KEY, setPeriod as (v: never) => void)(e.currentTarget.value)}>
+              <select class="jr-sel" aria-label={tl('Period')} data-tip={view() === 'after' ? 'Filter sales by the date you sold' : 'Filter trades by the date they ended'} value={chosen()} onChange={(e) => keep(PERIOD_KEY, setPeriod as (v: never) => void)(e.currentTarget.value)}>
                 <option value="all">{tl('All years')}</option>
                 <option value="3m">{tl('Last 3 months')}</option>
                 <option value="12m">{tl('Last 12 months')}</option>
@@ -220,7 +220,7 @@ function Findings(props: { list: ReturnType<typeof findingsOf> }) {
   return (
     <Show when={props.list.length}>
       <section class="ta-box" aria-label={tl('What stands out')}>
-        <h4 data-tip="Facts about these trades that their number supports. They describe the past and are not advice.">{tl('What stands out')}</h4>
+        <h4 data-tip="Patterns with enough trades behind them to report. They describe the past and are not advice.">{tl('What stands out')}</h4>
         <ul class="ta-found">
           <For each={props.list}>{(f) => <li>{tlf(f.text, ...f.values.map((v) => (typeof v === 'string' ? tl(v) : v)))}</li>}</For>
         </ul>
@@ -236,21 +236,21 @@ function Cards(props: { f: Figures; charged: boolean; kind: Kind }) {
   const named = (r: Round | null) => (r ? `${r.symbol} · ${signedPct(r.pct)} · ${dayText(r.exit)}` : undefined);
   return (
     <div class="jr-cards ta-cards">
-      <Card label={tl('Net result')} value={money(f().net)} tone={tone(f().net)} sub={props.charged ? tlf('after about {0} of charges', rupees(f().charges)) : tl('before charges')} tip="Everything these closed trades made or lost together" />
-      <Card label={tl('Closed trades')} value={String(f().trades)} sub={[tlf('{0} won', f().wins), tlf('{0} lost', f().losses), ...(f().even ? [tlf('{0} even', f().even)] : []), ...(f().partial ? [tlf('incl. {0} part sold', f().partial)] : [])].join(' · ')} tip="Positions sold down to nothing in this period, and the part sold of those you still hold, each one trade; shares still held are counted nowhere" />
-      <Card label={tl('Win rate')} value={pctOf(f().winRate)} sub={tlf('{0} of {1}', f().wins, f().trades)} tip="How many of every 100 closed trades made money" />
-      <Card label={tl('Average gain')} value={signedPct(f().avgWinPct)} tone={tone(f().avgWinPct)} sub={tl('a winning trade')} tip="The average result of the trades that made money, as a percentage of what you paid for the shares" />
-      <Card label={tl('Average loss')} value={signedPct(f().avgLossPct)} tone={tone(f().avgLossPct)} sub={tl('a losing trade')} tip="The average result of the trades that lost money, as a percentage of what you paid for the shares" />
-      <Card label={tl('Gain against loss')} value={times(f().payoff)} sub={tl('payoff ratio')} tip="The average gain divided by the average loss, both in percent: at 2× a winner makes twice what a loser costs" />
-      <Card label={tl('Profit factor')} value={times(f().profitFactor)} sub={f().losses ? tl('won ÷ lost, in ₹') : tl('no losing trade')} tip="All the rupees won divided by all the rupees lost: above 1 the trades made money together" />
-      <Card label={tl('Per trade')} value={money(f().avgRs)} tone={tone(f().avgRs)} sub={`${signedPct(f().avgPct)} ${tl('on average')}`} tip="Expectancy: what an average trade made or lost, winners and losers together. The percentage counts every trade alike, the rupees count large ones more." />
-      <Card label={tl('Largest win')} value={money(f().best?.net)} tone={tone(f().best?.net)} sub={named(f().best)} tip="The one trade that made the most rupees" />
-      <Card label={tl('Largest loss')} value={money(f().worst?.net)} tone={tone(f().worst?.net)} sub={named(f().worst)} tip="The one trade that lost the most rupees" />
-      <Card label={tl('Deepest fall')} value={money(-f().drawdown)} tone={f().drawdown > 0 ? 'neg' : 'flat'} sub={tl('from its highest total')} tip="Maximum drawdown: the most the running total of closed trades fell from its highest point; swings of shares you held are not in it" />
-      <Card label={tl('Losses in a row')} value={String(f().losing)} sub={tl('the longest run')} tip="The most losing trades one after another, in the order they ended" />
+      <Card label={tl('Net result')} value={money(f().net)} tone={tone(f().net)} sub={props.charged ? tlf('after about {0} of charges', rupees(f().charges)) : tl('before charges')} tip="Total profit or loss from these closed trades" />
+      <Card label={tl('Closed trades')} value={String(f().trades)} sub={[tlf('{0} won', f().wins), tlf('{0} lost', f().losses), ...(f().even ? [tlf('{0} even', f().even)] : []), ...(f().partial ? [tlf('incl. {0} part sold', f().partial)] : [])].join(' · ')} tip="Positions you fully closed in this period, plus the sold part of positions you still hold. Each counts as one trade. Shares you still hold are not counted." />
+      <Card label={tl('Win rate')} value={pctOf(f().winRate)} sub={tlf('{0} of {1}', f().wins, f().trades)} tip="Share of closed trades that made money" />
+      <Card label={tl('Average gain')} value={signedPct(f().avgWinPct)} tone={tone(f().avgWinPct)} sub={tl('a winning trade')} tip="The average return of winning trades, as a percent of what you paid" />
+      <Card label={tl('Average loss')} value={signedPct(f().avgLossPct)} tone={tone(f().avgLossPct)} sub={tl('a losing trade')} tip="The average return of losing trades, as a percent of what you paid" />
+      <Card label={tl('Gain against loss')} value={times(f().payoff)} sub={tl('payoff ratio')} tip="The average gain % divided by the average loss %. At 2×, a typical winner makes twice what a typical loser costs." />
+      <Card label={tl('Profit factor')} value={times(f().profitFactor)} sub={f().losses ? tl('won ÷ lost, in ₹') : tl('no losing trade')} tip="Total rupees won divided by total rupees lost. Above 1 means the trades were profitable overall." />
+      <Card label={tl('Per trade')} value={money(f().avgRs)} tone={tone(f().avgRs)} sub={`${signedPct(f().avgPct)} ${tl('on average')}`} tip="Expectancy, or the average result per trade including wins and losses. The % counts every trade equally, while the rupee figure gives large trades more weight." />
+      <Card label={tl('Largest win')} value={money(f().best?.net)} tone={tone(f().best?.net)} sub={named(f().best)} tip="The trade that made the most rupees" />
+      <Card label={tl('Largest loss')} value={money(f().worst?.net)} tone={tone(f().worst?.net)} sub={named(f().worst)} tip="The trade that lost the most rupees" />
+      <Card label={tl('Deepest fall')} value={money(-f().drawdown)} tone={f().drawdown > 0 ? 'neg' : 'flat'} sub={tl('from its highest total')} tip="Maximum drawdown: the largest drop in your running total of closed trades from its peak. Swings while you held shares are not included." />
+      <Card label={tl('Losses in a row')} value={String(f().losing)} sub={tl('the longest run')} tip="The longest run of losing trades in a row, in the order they ended" />
       <Show when={props.kind !== 'intraday'}>
-        <Card label={tl('Winners held')} value={daysText(f().winDays)} sub={tl('on average')} tip="Calendar days from the first buy to the latest sale, averaged over the trades that made money" />
-        <Card label={tl('Losers held')} value={daysText(f().lossDays)} sub={tl('on average')} tip="Calendar days from the first buy to the latest sale, averaged over the trades that lost money" />
+        <Card label={tl('Winners held')} value={daysText(f().winDays)} sub={tl('on average')} tip="Average calendar days from the first buy to the last sale, for winning trades" />
+        <Card label={tl('Losers held')} value={daysText(f().lossDays)} sub={tl('on average')} tip="Average calendar days from the first buy to the last sale, for losing trades" />
       </Show>
     </div>
   );
@@ -287,7 +287,7 @@ function Running(props: { list: Round[] }) {
   };
   return (
     <figure class="ta-box ta-wide">
-      <figcaption data-tip="Every closed trade’s result added to those before it, in the order they ended">
+      <figcaption data-tip="A running total of closed-trade results, in the order the trades ended">
         <b>{tl('Running total')}</b> <span class="num">{said()}</span>
       </figcaption>
       <div class="ta-plot">
@@ -320,13 +320,13 @@ function Months(props: { list: Round[] }) {
   const traded = () => months().filter((m) => m.trades);
   return (
     <figure class="ta-box">
-      <figcaption data-tip="What the trades that ended in each month made or lost together; a month with none is left empty">
+      <figcaption data-tip="Total profit or loss by the month in which trades ended. Months with no closed trades are empty.">
         <b>{tl('By month')}</b> <span>{tlf('{0} of {1} months up', traded().filter((m) => m.net > 0).length, traded().length)}</span>
       </figcaption>
       <div class="ta-cols" role="list" aria-label={tl('By month')}>
         <For each={months()}>
           {(m) => (
-            <div class="ta-col" role="listitem" aria-label={`${monthText(m.month)}: ${money(m.net)}`} data-tip={m.trades ? `${monthText(m.month)}: ${money(m.net)} from ${m.trades} ${m.trades === 1 ? 'trade' : 'trades'}` : `${monthText(m.month)}: no trade ended`}>
+            <div class="ta-col" role="listitem" aria-label={`${monthText(m.month)}: ${money(m.net)}`} data-tip={m.trades ? `${monthText(m.month)}: ${money(m.net)} from ${m.trades} ${m.trades === 1 ? 'trade' : 'trades'}` : `${monthText(m.month)}: no trades ended`}>
               <Show when={m.trades}>
                 <i class={m.net >= 0 ? 'pos' : 'neg'} style={{ top: `${((top() - Math.max(0, m.net)) / span()) * 100}%`, height: `${(Math.abs(m.net) / span()) * 100}%` }} />
               </Show>
@@ -352,7 +352,7 @@ function Spread(props: { list: Round[] }) {
   const words = (b: { from: number; to: number }) => (b.from === Number.NEGATIVE_INFINITY ? `worse than ${b.to}%`.replace('-', '−') : b.to === Number.POSITIVE_INFINITY ? `${b.from}% or more` : `${b.from}% to ${b.to}%`.replaceAll('-', '−'));
   return (
     <figure class="ta-box">
-      <figcaption data-tip="How many trades ended in each span of gain or loss, in percent of what you paid">
+      <figcaption data-tip="How many trades ended in each range of gain or loss, as a percent of what you paid">
         <b>{tl('Spread of results')}</b> <span>{tl('trades by gain or loss')}</span>
       </figcaption>
       <div class="ta-cols ta-spread" role="list" aria-label={tl('Spread of results')}>
@@ -407,12 +407,12 @@ function Groups(props: { list: Round[]; context: Context | null; kind: Kind }) {
             <thead>
               <tr>
                 <th scope="col">{tl(split().name)}</th>
-                <th scope="col" data-tip="Closed trades in the group">{tl('Trades')}</th>
-                <th scope="col" data-tip="How many of every 100 made money">{tl('Win rate')}</th>
-                <th scope="col" class="jr-hide-sm" data-tip="The average gain of the trades that made money, in percent of what was paid">{tl('Avg gain')}</th>
-                <th scope="col" class="jr-hide-sm" data-tip="The average loss of the trades that lost money, in percent of what was paid">{tl('Avg loss')}</th>
-                <th scope="col" data-tip="Expectancy: the average result of every trade in the group">{tl('Per trade')}</th>
-                <th scope="col" data-tip="Everything the group made or lost together">{tl('Total')}</th>
+                <th scope="col" data-tip="Number of closed trades in this group">{tl('Trades')}</th>
+                <th scope="col" data-tip="Share of trades that made money">{tl('Win rate')}</th>
+                <th scope="col" class="jr-hide-sm" data-tip="The average gain of winning trades, as a percent of what you paid">{tl('Avg gain')}</th>
+                <th scope="col" class="jr-hide-sm" data-tip="The average loss of losing trades, as a percent of what you paid">{tl('Avg loss')}</th>
+                <th scope="col" data-tip="Expectancy: the average result per trade in this group">{tl('Per trade')}</th>
+                <th scope="col" data-tip="Total profit or loss for this group">{tl('Total')}</th>
                 <th scope="col" class="jr-hide-sm jr-barcol" aria-hidden="true" />
               </tr>
             </thead>
@@ -423,7 +423,7 @@ function Groups(props: { list: Round[]; context: Context | null; kind: Kind }) {
                     <th scope="row">
                       <span>{tl(g.name)}</span>
                       <Show when={g.few}>
-                        <em data-tip="Under 10 trades: a result this small in number is mostly chance">{tl('too few to judge')}</em>
+                        <em data-tip="Fewer than 10 trades, so this result is mostly luck">{tl('too few to judge')}</em>
                       </Show>
                       <Show when={g.rule}>
                         <small>{tl(g.rule)}</small>
@@ -433,7 +433,7 @@ function Groups(props: { list: Round[]; context: Context | null; kind: Kind }) {
                     <td data-tip={range(g.figures)}>{pctOf(g.figures.winRate)}</td>
                     <td class={`jr-hide-sm ${g.few ? '' : tone(g.figures.avgWinPct)}`}>{signedPct(g.figures.avgWinPct)}</td>
                     <td class={`jr-hide-sm ${g.few ? '' : tone(g.figures.avgLossPct)}`}>{signedPct(g.figures.avgLossPct)}</td>
-                    <td class={g.few ? '' : tone(g.figures.avgPct)} data-tip={`${money(g.figures.avgRs)} a trade on average`}>
+                    <td class={g.few ? '' : tone(g.figures.avgPct)} data-tip={`Average result per trade: ${money(g.figures.avgRs)}`}>
                       {signedPct(g.figures.avgPct)}
                       <small>{money(g.figures.avgRs)}</small>
                     </td>
@@ -479,7 +479,7 @@ function LeftOut(props: { rounds: ReturnType<typeof roundsOf>; left: number; ope
                   <th scope="col" class="jr-hide-sm">{tl('First bought')}</th>
                   <th scope="col">{tl('Shares left')}</th>
                   <th scope="col">{tl('Their cost')}</th>
-                  <th scope="col" data-tip="Made on the shares of this position already sold, matched first in, first out, before charges. It is in the figures above as a trade marked part sold">{tl('Booked so far')}</th>
+                  <th scope="col" data-tip="Profit or loss on the shares already sold from this position, matched first in, first out, before charges. It is included in the figures above as a part-sold trade.">{tl('Booked so far')}</th>
                 </tr>
               </thead>
               <tbody>

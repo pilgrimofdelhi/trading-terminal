@@ -35,7 +35,7 @@ export function SmoothFilterButton(props: { hidden: number }) {
         classList={{ on: on() }}
         aria-haspopup="menu"
         aria-expanded={at() !== null}
-        data-tip="Hide choppy stocks: keep only those rising smoothly on the daily chart (Smoothness)"
+        data-tip="Hide choppy stocks and keep only those rising smoothly on the daily chart"
         onPointerDown={(e) => at() && e.stopPropagation()}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
@@ -49,7 +49,7 @@ export function SmoothFilterButton(props: { hidden: number }) {
           <Portal>
             <div class="menu sm-menu" ref={popMenu} role="menu" aria-label={tl('Smoothness')} style={{ position: 'fixed', right: `${p().right}px`, top: `${p().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
               <MenuItem label={tl('Hide choppy stocks')} on={smoothFilter().hide} stay pick={() => setSmoothFilter({ hide: !smoothFilter().hide })} />
-              <label class="dplot" data-tip="A stock without the figure is hidden too">
+              <label class="dplot" data-tip="Stocks with no Smoothness score are hidden too">
                 <span class="dplot-name">{tl('Smoothness at least')}</span>
                 <span class="spacer" />
                 <input class="dinput sm-min" type="number" min="0" max="100" step="5" inputmode="numeric" placeholder={tl('any')} aria-label={tl('Smoothness at least')} value={smoothFilter().min ?? ''} onChange={(e) => setSmoothFilter({ min: e.currentTarget.value === '' ? null : Number(e.currentTarget.value) })} />

@@ -616,7 +616,7 @@ function toggleBar(bar: Bar): void {
 /** A bar's own eye, at its end: puts the bar away. */
 function HideBar(props: { bar: Bar; class: string }) {
   return (
-    <button class={`${props.class} hide-bar`} data-tip={props.bar === 'top' ? 'Hide this bar for a quiet screen. The mouse at the very top of the page shows the eye that brings it back (Alt+Shift+H: both bars).' : 'Hide this bar for a quiet screen. The mouse at the very bottom of the page shows the eye that brings it back (Alt+Shift+H: both bars).'} onClick={() => toggleBar(props.bar)}>
+    <button class={`${props.class} hide-bar`} data-tip={props.bar === 'top' ? 'Hide the top bar. To bring it back, move the mouse to the very top of the page and click the eye. Alt+Shift+H hides or shows both bars.' : 'Hide the bottom bar. To bring it back, move the mouse to the very bottom of the page and click the eye. Alt+Shift+H hides or shows both bars.'} onClick={() => toggleBar(props.bar)}>
       <Icon name="eyeOff" size={13} />
     </button>
   );
@@ -661,16 +661,16 @@ function ChartTools() {
       {(t) => (
         <span class="chart-tools">
           <Show when={t().heatFits()}>
-            <button class="heat-btn" classList={{ on: t().heatOn() }} aria-pressed={t().heatOn()} aria-label={tl('Heatmap')} data-tip={tlf('Order-book heatmap on the chart in use ({0}). Once on, this opens its settings.', on())} onPointerDown={(e) => e.stopPropagation()} onClick={() => t().heat()}>
+            <button class="heat-btn" classList={{ on: t().heatOn() }} aria-pressed={t().heatOn()} aria-label={tl('Heatmap')} data-tip={tlf('Show the order-book heatmap on the active chart ({0}). When it is on, click again for its settings.', on())} onPointerDown={(e) => e.stopPropagation()} onClick={() => t().heat()}>
               <Icon name="flame" size={12} />
               <span>{tl('Heatmap')}</span>
             </button>
           </Show>
-          <button class="replay-btn" classList={{ on: t().replayOn() }} aria-pressed={t().replayOn()} aria-label={tl('Bar replay')} data-tip={tlf('Bar replay on the chart in use ({0}): pick a bar, hide what came after it, and play the market forward from there', on())} onClick={() => t().replay()}>
+          <button class="replay-btn" classList={{ on: t().replayOn() }} aria-pressed={t().replayOn()} aria-label={tl('Bar replay')} data-tip={tlf('Replay past bars on the active chart ({0}). Pick a bar to hide everything after it, then play the market forward.', on())} onClick={() => t().replay()}>
             <Icon name="replay" size={12} />
             <span>{tl('Replay')}</span>
           </button>
-          <button class="tester-btn" classList={{ on: t().testerOn() }} aria-pressed={t().testerOn()} aria-label={tl('Strategy tester')} data-tip={tlf('Backtest a strategy on the chart in use ({0}), on its own bars', on())} onClick={() => t().tester()}>
+          <button class="tester-btn" classList={{ on: t().testerOn() }} aria-pressed={t().testerOn()} aria-label={tl('Strategy tester')} data-tip={tlf('Backtest a strategy on the active chart ({0}), using the bars it shows', on())} onClick={() => t().tester()}>
             <Icon name="flask" size={12} />
             <span>{tl('Backtest')}</span>
           </button>
@@ -856,7 +856,7 @@ export function App() {
     <div class="shell" classList={{ 'no-top': barOff('top'), 'no-foot': barOff('foot') }}>
       <header class="topbar">
         {/* Home: out of the journal or paper trading, back to the workspace. */}
-        <button class="brand-home" data-tip="Home: back to the workspace" aria-label={tl('Home')} onClick={() => (setSectionOpen(null), setTrainingOpen(false), closeOverlay())}>
+        <button class="brand-home" data-tip="Go back to the workspace" aria-label={tl('Home')} onClick={() => (setSectionOpen(null), setTrainingOpen(false), closeOverlay())}>
           <Brand />
         </button>
         <button class="item" data-tip="Commands (/ or Ctrl K)" onClick={() => setOverlay({ kind: 'palette' })}>
@@ -864,7 +864,7 @@ export function App() {
         </button>
         <HideBar bar="top" class="item icon" />
         <TopSections />
-        <button class="item" classList={{ on: trainingOpen() }} data-tip="Crypto paper trading: Binance BTC, ETH and SOL at live prices, in USDT (needs crypto on)" onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
+        <button class="item" classList={{ on: trainingOpen() }} data-tip="Paper trade Binance BTC, ETH and SOL in USDT at live prices. Crypto must be turned on." onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
           <Icon name="indicators" size={12} /> <span>{tl('Crypto Paper')}</span>
         </button>
         <span class="layout-at">
@@ -882,7 +882,7 @@ export function App() {
         <button
           class="item icon"
           classList={{ on: markupOpen() }}
-          data-tip="Mark up: draw and write over the whole workspace, then save or copy the picture (Alt+Shift+D). Click again to put it away. Marks stay on the screen; for marks that follow price, use the chart's drawing tools."
+          data-tip="Mark up the whole workspace, then save or copy the picture (Alt+Shift+D). Marks stay fixed on the screen. For marks that follow price, use the chart's drawing tools."
           aria-pressed={markupOpen()}
           onClick={toggleMarkup}
         >
@@ -890,7 +890,7 @@ export function App() {
         </button>
         <button
           class="item icon"
-          data-tip="Save a sharp picture of the whole workspace (PNG, 4K across)"
+          data-tip="Save a sharp picture of the whole workspace as a 4K-wide PNG"
           onClick={() => shot('shootWorkspace')}
         >
           <Icon name="camera" size={13} />

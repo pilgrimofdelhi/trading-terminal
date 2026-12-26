@@ -172,12 +172,12 @@ export function inSpan(rows: readonly Row[], span: Span, from: number | null, to
 // ---------------------------------------------------------------- the summary
 
 export const STATS: readonly { id: StatId; label: string; short: string; tip: string }[] = [
-  { id: 'avg', label: 'Average', short: 'Avg', tip: 'The mean return of the whole periods in this column' },
-  { id: 'median', label: 'Median', short: 'Med', tip: 'The middle return: half the periods did better, half worse' },
-  { id: 'win', label: 'Win rate', short: 'Win%', tip: 'The share of whole periods that closed up' },
+  { id: 'avg', label: 'Average', short: 'Avg', tip: 'The average return of the full periods in this column' },
+  { id: 'median', label: 'Median', short: 'Med', tip: 'The median return. Half the periods did better and half did worse.' },
+  { id: 'win', label: 'Win rate', short: 'Win%', tip: 'Share of full periods that closed higher' },
   { id: 'best', label: 'Best', short: 'Best', tip: 'The highest return in this column' },
   { id: 'worst', label: 'Worst', short: 'Wrst', tip: 'The lowest return in this column' },
-  { id: 'std', label: 'Std dev', short: 'SD', tip: 'How far the returns spread: their sample standard deviation' },
+  { id: 'std', label: 'Std dev', short: 'SD', tip: 'How widely the returns vary, measured by sample standard deviation' },
 ];
 export const DEFAULT_STATS: StatId[] = ['avg', 'win'];
 
@@ -369,10 +369,10 @@ export function tipOf(p: Period, tz: number, price: (v: number) => string, bench
   lines.push(`Return ${pct(p.ret, 2)}`);
   if (bench) {
     const b = bench.get(p.key);
-    lines.push(b ? `NIFTY 50 ${pct(b.ret, 2)} · excess ${pct(p.ret - b.ret, 2).replace('%', ' pts')}` : 'NIFTY 50: no closes for this period');
+    lines.push(b ? `NIFTY 50 ${pct(b.ret, 2)} · excess ${pct(p.ret - b.ret, 2).replace('%', ' pts')}` : 'NIFTY 50: no price data for this period');
   }
-  if (p.partial) lines.push('Still running: up to the last close');
-  if (p.first) lines.push('The first period on record: from its first close, left out of the summary');
-  if (p.gap) lines.push('No closes in the period before: from the last close there was');
+  if (p.partial) lines.push('Period still in progress, shown up to the last close');
+  if (p.first) lines.push('First period on record. It starts at the first close and is left out of the summary.');
+  if (p.gap) lines.push('There is no price data for the period before, so this starts from the last available close');
   return lines.join('\n');
 }

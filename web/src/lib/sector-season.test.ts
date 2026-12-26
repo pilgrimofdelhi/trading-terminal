@@ -75,7 +75,7 @@ Deno.test('the average of all years: whole periods only, with how many years wer
   assertEquals(cellOf(by, { kind: 'avg', unit: 'month', slot: 0, label: 'Jan', id: '' }).v, null);
   const tip = cellTip('Nifty IT', { kind: 'avg', unit: 'month', slot: 2, label: 'Mar', id: '' }, c, 1, 14, 2);
   assert(tip.includes('Up in 2 of 3 years (67% of the time)'), tip);
-  assert(tip.includes('1st of 14 shown (2 hidden, not ranked)'), tip);
+  assert(tip.includes('Ranked 1st of 14 shown (2 hidden and not ranked)'), tip);
   assert(tip.includes('over 3 years (2023–2025)'), tip);
 });
 
@@ -155,7 +155,7 @@ Deno.test('the average of all years leaves out a month that ran from an earlier 
   // June 2024's own cell is still shown, saying what it ran from.
   const jun = cellOf(by, { kind: 'period', unit: 'month', year: 2024, slot: 5, label: 'Jun', partial: false, id: '' });
   assertAlmostEquals(jun.v!, 0.6);
-  assert(cellTip('X', { kind: 'period', unit: 'month', year: 2024, slot: 5, label: 'Jun', partial: false, id: '' }, jun, 1, 3, 0).includes('No closes in the period before'));
+  assert(cellTip('X', { kind: 'period', unit: 'month', year: 2024, slot: 5, label: 'Jun', partial: false, id: '' }, jun, 1, 3, 0).includes('There is no price data for the period before'));
 });
 
 Deno.test('the years chooser works the first year out once, not once a year', () => {
@@ -254,8 +254,8 @@ Deno.test('the average of all years shows the month running now beside it, never
   assertAlmostEquals(c.now!.ret, 0.015);
   assertEquals(c.now!.lastT, at(2026, 11, 19));
   const tip = cellTip('IT', { ...DEC }, c, 2, 9, 0);
-  assert(tip.includes('IT: +1.5% so far this December (to 19 Dec); December’s average +2.0%, up in 10 of 10 years'), tip);
-  assert(tip.includes('this one left out until it ends'), tip);
+  assert(tip.includes('IT: +1.5% so far this December (to 19 Dec). The December average is +2.0%, up in 10 of 10 years.'), tip);
+  assert(tip.includes('without the current one until it ends'), tip);
   // Other months: no "now".
   assertEquals(cellOf(by, { ...DEC, slot: 10, label: 'Nov', id: 's10' }).now, undefined);
   // Quarters alike: Q4 so far is October and November's +1% each and December's +1.5%.
@@ -272,7 +272,7 @@ Deno.test('the average of all years shows the month running now beside it, never
   const young = cellOf(periodCache([[at(2026, 10, 30), 100], [at(2026, 11, 19), 103]], NOW19, at(2026, 11, 19)), DEC);
   assertEquals(young.v, null);
   assertAlmostEquals(young.now!.ret, 0.03);
-  assert(cellTip('New', DEC, young, null, 0, 0).includes('no whole December yet'));
+  assert(cellTip('New', DEC, young, null, 0, 0).includes('There is no full December to average yet'));
 });
 
 Deno.test('years before NSE’s own files (Dhan’s) are marked, and can be left out', () => {
@@ -283,11 +283,11 @@ Deno.test('years before NSE’s own files (Dhan’s) are marked, and can be left
   assertEquals(cellOf(by, year(2018), NSE_FROM).old, undefined, '2018 is NSE’s, though it runs from Dhan’s last close of 2017');
   assertEquals(cellOf(by, year(2017)).old, undefined, 'not marked unless asked');
   assertEquals([colOld(year(2017), NSE_FROM), colOld(year(2018), NSE_FROM), colOld(DEC, NSE_FROM), colOld(year(2017), null)], [true, false, false, false]);
-  assert(cellTip('IT', year(2017), cellOf(by, year(2017), NSE_FROM), 1, 3, 0).includes('From Dhan’s daily bars'));
+  assert(cellTip('IT', year(2017), cellOf(by, year(2017), NSE_FROM), 1, 3, 0).includes('Uses Dhan’s daily bars'));
   // An average says how many of its years are Dhan's.
   const avg = cellOf(by, DEC, NSE_FROM);
   assertEquals(avg.old, 2);
-  assert(cellTip('IT', DEC, avg, 1, 3, 0).includes('2 of the 10 years from Dhan’s daily bars'));
+  assert(cellTip('IT', DEC, avg, 1, 3, 0).includes('2 of the 10 years use Dhan’s daily bars'));
   // "From 2018": the closes before left out but the last (2018's base): 2018 is the first year, December 2017 blank.
   const cut = fromNse(closes, NSE_FROM);
   assertEquals([cut[0]![0], cut[1]![0]], [at(2017, 11, 31), at(2018, 0, 31)]);

@@ -18,44 +18,44 @@ const num = (v: number) => v.toLocaleString('en-IN');
 const FEWER: Record<Word, string> = { up: 'clearly more', down: 'clearly fewer', luck: 'could be luck', few: 'too few' };
 
 /** Of breakouts alone. */
-const LOW_FIRST: Col<Row> = { name: 'If the low came first', tip: 'A breakout’s average had the low of its day come before the buy: daily bars cannot say. The figure before counts it as after', text: (r) => signedPct(r.kindRet) };
+const LOW_FIRST: Col<Row> = { name: 'If the low came first', tip: 'The average result if a breakout day’s low came before your buy. Daily bars cannot show the order, and the figure to the left assumes it came after.', text: (r) => signedPct(r.kindRet) };
 const RESULTS: readonly Col<Row>[] = [
-  { name: 'Trades', tip: 'Every signal that could be bought, on every stock', text: (r) => num(r.trades) },
-  { name: 'Won', tip: 'How many of every 100 made money', text: (r) => whole(r.all.won) },
-  { name: 'Average win', tip: 'Of those that made money', text: (r) => signedPct(r.gain) },
-  { name: 'Average loss', tip: 'Of the rest', text: (r) => signedPct(r.loss) },
-  { name: 'Average', tip: 'The average result after costs', text: (r) => signedPct(r.all.ret), sign: (r) => r.all.ret },
+  { name: 'Trades', tip: 'Every signal that could be bought, across all stocks', text: (r) => num(r.trades) },
+  { name: 'Won', tip: 'Share of trades that made money', text: (r) => whole(r.all.won) },
+  { name: 'Average win', tip: 'The average result of winning trades', text: (r) => signedPct(r.gain) },
+  { name: 'Average loss', tip: 'The average result of losing trades', text: (r) => signedPct(r.loss) },
+  { name: 'Average', tip: 'The average result of all trades, after costs', text: (r) => signedPct(r.all.ret), sign: (r) => r.all.ret },
   LOW_FIRST,
-  { name: 'Random day', tip: 'The same exit from a random day of the same strong stocks, in the same weeks', text: (r) => signedPct(r.random.ret), sign: (r) => r.random.ret },
-  { name: 'Against a random day', tip: 'Over NIFTY for each year in the market, less the random days’, and whether that is clear', gap: (r) => r.againstRandom },
-  { name: 'Over NIFTY a year', tip: 'For each year in the market; judged for the main setup alone', gap: (r) => r.nifty },
-  { name: 'Costs', tip: 'Charges and slippage, already in the average', text: (r) => one(r.cost) },
+  { name: 'Random day', tip: 'The result of the same exit when buying the same strong stocks on a random day in the same weeks', text: (r) => signedPct(r.random.ret), sign: (r) => r.random.ret },
+  { name: 'Against a random day', tip: 'Performance over NIFTY per year in the market, minus the same figure for random days, and whether the gap is clear', gap: (r) => r.againstRandom },
+  { name: 'Over NIFTY a year', tip: 'Performance over NIFTY per year in the market. A verdict is given only for the main setup.', gap: (r) => r.nifty },
+  { name: 'Costs', tip: 'Charges and slippage, already included in the average', text: (r) => one(r.cost) },
 ];
 const ENDINGS: readonly Col<Row>[] = [
-  { name: 'Stopped', tip: 'Sold by the first stop', text: (r) => whole(r.stopped) },
-  { name: 'In 5 sessions', tip: 'Stopped in the first five sessions, of all trades', text: (r) => whole(r.soon) },
-  { name: 'Random day', tip: 'The same of the random days', text: (r) => whole(r.randomSoon) },
-  { name: 'Difference', tip: 'Points of 100, and whether it is clear; judged for the main setup’s tight stops alone', text: (r) => (r.sooner ? `${points(r.sooner.gap)} · ${tl(FEWER[r.sooner.verdict])}` : '–') },
-  { name: 'Then +40%', tip: 'Of the stop-outs, how many were over +40% within 12 months after', text: (r) => whole(r.missed) },
-  { name: 'Random day', tip: 'The same of the random days', text: (r) => whole(r.randomMissed) },
-  { name: 'Reached +40%', tip: 'While held', text: (r) => whole(r.hit40) },
-  { name: 'Given back', tip: 'Of trades 20% up or more and sold: the part of the best gain gone at the last sale, the middle one', text: (r) => whole(r.back) },
-  { name: 'Not known', tip: 'Bought during a breakout’s day and stopped on it by its low, which may have come before the buy; and the stop-outs in 5 sessions had it been so', text: (r) => (r.kindSoon === null ? '–' : `${one(r.unsure)} · ${whole(r.kindSoon)}`) },
-  { name: 'Worst', tip: 'The worst single trade', text: (r) => signedPct(r.worst) },
+  { name: 'Stopped', tip: 'Share of trades sold by the initial stop', text: (r) => whole(r.stopped) },
+  { name: 'In 5 sessions', tip: 'Share of all trades stopped out within the first 5 sessions', text: (r) => whole(r.soon) },
+  { name: 'Random day', tip: 'Share of random-day trades stopped out within the first 5 sessions', text: (r) => whole(r.randomSoon) },
+  { name: 'Difference', tip: 'The gap from random days in percentage points, and whether it is clear. A verdict is given only for the main setup’s tight stops.', text: (r) => (r.sooner ? `${points(r.sooner.gap)} · ${tl(FEWER[r.sooner.verdict])}` : '–') },
+  { name: 'Then +40%', tip: 'Of the trades stopped out, how many were up more than 40% within the next 12 months', text: (r) => whole(r.missed) },
+  { name: 'Random day', tip: 'The same figure for random-day trades that were stopped out', text: (r) => whole(r.randomMissed) },
+  { name: 'Reached +40%', tip: 'Share of trades that were up 40% while held', text: (r) => whole(r.hit40) },
+  { name: 'Given back', tip: 'The median share of the best gain that was lost by the last sale. Covers sold trades that had been up 20% or more.', text: (r) => whole(r.back) },
+  { name: 'Not known', tip: 'Breakout trades stopped out on the day of the buy, when the low may have come first. The second figure is the 5-session stop-out rate if it did.', text: (r) => (r.kindSoon === null ? '–' : `${one(r.unsure)} · ${whole(r.kindSoon)}`) },
+  { name: 'Worst', tip: 'The worst result from a single trade', text: (r) => signedPct(r.worst) },
 ];
 const SIDES: readonly Col<Row>[] = (['before', 'after'] as const).flatMap((k): Col<Row>[] => [
-  { name: k === 'before' ? 'Before: trades' : 'After: trades', tip: 'By the day bought', text: (r) => num(r[k].n) },
-  { name: 'Average', tip: 'After costs', text: (r) => signedPct(r[k].ret), sign: (r) => r[k].ret },
-  { name: 'Won', tip: 'How many of every 100 made money', text: (r) => whole(r[k].won) },
-  { name: 'Over NIFTY a year', tip: 'For each year in the market', text: (r) => points(r[k].aYear), sign: (r) => r[k].aYear },
+  { name: k === 'before' ? 'Before: trades' : 'After: trades', tip: 'Number of trades, split by the date bought', text: (r) => num(r[k].n) },
+  { name: 'Average', tip: 'The average result after costs', text: (r) => signedPct(r[k].ret), sign: (r) => r[k].ret },
+  { name: 'Won', tip: 'Share of trades that made money', text: (r) => whole(r[k].won) },
+  { name: 'Over NIFTY a year', tip: 'Performance over NIFTY per year in the market', text: (r) => points(r[k].aYear), sign: (r) => r[k].aYear },
 ]);
 const COUNTS: readonly Col<SetupCount>[] = [
-  { name: 'Signals', tip: 'First closes of the setup, once in 20 sessions a stock', text: (s) => num(s.signals) },
-  { name: 'Stocks', tip: 'Different ones bought', text: (s) => num(s.stocks) },
-  { name: 'At the next open', tip: 'Trades', text: (s) => num(s.inside) },
-  { name: 'On a breakout', tip: 'Trades over the setup’s high within ten sessions', text: (s) => num(s.breakout) },
-  { name: 'Its low is under', tip: 'The setup’s low under the price paid, the middle one: at the next open, and on a breakout', text: (s) => `${one(s.distance[0])} · ${one(s.distance[1])}` },
-  { name: 'Over 10% away', tip: 'Trades left out of the row with the setup’s stop: at the next open, and on a breakout', text: (s) => `${num(s.tooWide[0])} · ${num(s.tooWide[1])}` },
+  { name: 'Signals', tip: 'The first close that met the setup, counted once per stock every 20 sessions', text: (s) => num(s.signals) },
+  { name: 'Stocks', tip: 'How many different stocks were bought', text: (s) => num(s.stocks) },
+  { name: 'At the next open', tip: 'Trades bought at the next open', text: (s) => num(s.inside) },
+  { name: 'On a breakout', tip: 'Trades bought when price broke above the setup’s high within 10 sessions', text: (s) => num(s.breakout) },
+  { name: 'Its low is under', tip: 'The median distance from the price paid down to the setup’s low: for buys at the next open, then on a breakout', text: (s) => `${one(s.distance[0])} · ${one(s.distance[1])}` },
+  { name: 'Over 10% away', tip: 'Trades left out of the row that uses the setup’s low as the stop: for buys at the next open, then on a breakout', text: (s) => `${num(s.tooWide[0])} · ${num(s.tooWide[1])}` },
 ];
 
 export function EntryPlan(props: { p: Answer }) {
@@ -82,14 +82,14 @@ export function EntryPlan(props: { p: Answer }) {
     </div>
   );
   const account: readonly Col<EntryAccount & { id: string }>[] = [
-    { name: 'A year', tip: 'The middle order of the signals', text: (a) => signedPct(lists(a).aYear[1]), sign: (a) => lists(a).aYear[1] },
-    { name: 'Orders', tip: 'One order in twenty made less than the first, one in twenty more than the second', text: (a) => `${signedPct(lists(a).aYear[0])} to ${signedPct(lists(a).aYear[2])}` },
-    { name: 'Ahead of NIFTY', tip: 'How many of every 100 orders made more than NIFTY 50', text: (a) => whole(lists(a).ahead) },
-    { name: 'Worst fall', tip: 'From a high: the middle order, the 95th of 100, and the worst of all', text: (a) => `${one(lists(a).fall[1])} · ${one(lists(a).fall[2])} · ${one(lists(a).worstFall)}` },
-    { name: 'In one stock', tip: 'Part of the account in a position, the middle one; a fifth at the most', text: (a) => whole(a.size) },
-    { name: 'Risk taken', tip: 'What that risks at the stop’s own price, percent of the account', text: (a) => `${a.taken.toFixed(2)}%` },
+    { name: 'A year', tip: 'The median yearly return across all orders in which the signals could be taken', text: (a) => signedPct(lists(a).aYear[1]), sign: (a) => lists(a).aYear[1] },
+    { name: 'Orders', tip: 'The range of yearly returns. 1 order in 20 did worse than the first figure, and 1 in 20 did better than the second.', text: (a) => `${signedPct(lists(a).aYear[0])} to ${signedPct(lists(a).aYear[2])}` },
+    { name: 'Ahead of NIFTY', tip: 'Share of signal orders that made more than NIFTY 50', text: (a) => whole(lists(a).ahead) },
+    { name: 'Worst fall', tip: 'The largest fall from a high: the median order, the 95th of 100, and the worst of all', text: (a) => `${one(lists(a).fall[1])} · ${one(lists(a).fall[2])} · ${one(lists(a).worstFall)}` },
+    { name: 'In one stock', tip: 'The median position size as a share of the account, capped at one fifth', text: (a) => whole(a.size) },
+    { name: 'Risk taken', tip: 'How much of the account is at risk if price hits the stop exactly', text: (a) => `${a.taken.toFixed(2)}%` },
     { name: 'Trades a year', tip: 'Closed', text: (a) => String(Math.round(lists(a).tradesAYear)) },
-    { name: 'Invested', tip: 'Part of the money in stocks, on average', text: (a) => whole(lists(a).invested) },
+    { name: 'Invested', tip: 'Average share of the money invested in stocks', text: (a) => whole(lists(a).invested) },
   ];
   return (
     <div class="el-results sp">
@@ -97,7 +97,7 @@ export function EntryPlan(props: { p: Answer }) {
         <b>{tl('My entry and exit')}</b>
         <span class="el-dim">{tlf('{0} to {1} · every signal on {2} stocks', dayWords(p().from), dayWords(p().to), num(p().stocks))}</span>
         <span class="grow" />
-        <button class="el-btn" data-tip="All of this and every table in one file, saved to your computer" onClick={() => (saveText(myEntryFileName(p()), (made, version) => myEntryText(p(), made, version)), setSaved(true))}>
+        <button class="el-btn" data-tip="Save this result and all its tables to your computer as one file" onClick={() => (saveText(myEntryFileName(p()), (made, version) => myEntryText(p(), made, version)), setSaved(true))}>
           {tl(saved() ? 'Saved' : 'Export')}
         </button>
       </div>
@@ -115,7 +115,7 @@ export function EntryPlan(props: { p: Answer }) {
       </section>
       <Fold title="Setup, way in and exit" open>
         {pick()}
-        <p class="el-dim sp-note">{`${tl(SETUPS[setup()].about)}. ${tl(TRIGGERS[trigger()].about)}.`}</p>
+        <p class="el-dim sp-note">{`${tl(SETUPS[setup()].about).replace(/\.$/, '')}. ${tl(TRIGGERS[trigger()].about).replace(/\.$/, '')}.`}</p>
         <Table class="xe-results" first="Exit" rows={rows()} name={name} about={about} cols={trigger() === 'breakout' ? RESULTS : RESULTS.filter((c) => c !== LOW_FIRST)} />
       </Fold>
       <Fold title="How the trades ended">
@@ -135,13 +135,13 @@ export function EntryPlan(props: { p: Answer }) {
           {ways()}
           <Segmented
             items={[
-              { id: 'later' as const, label: tl('The later part'), tip: `From ${dayWords(p().split)}, begun anew` },
-              { id: 'whole' as const, label: tl('All years'), tip: 'From the first trade on' },
+              { id: 'later' as const, label: tl('The later part'), tip: `Start a new account on ${dayWords(p().split)}` },
+              { id: 'whole' as const, label: tl('All years'), tip: 'Start the account at the first trade' },
             ]}
             value={part()}
             onChange={setPart}
           />
-          <Segmented items={[1, 0.5].map((r) => ({ id: String(r), label: tlf('Risk {0}%', r), tip: 'Of the account a position, unless a fifth of it in one stock is less' }))} value={String(risk())} onChange={(v) => setRisk(Number(v))} />
+          <Segmented items={[1, 0.5].map((r) => ({ id: String(r), label: tlf('Risk {0}%', r), tip: 'Risk this much of the account on each position, with no more than one fifth in one stock' }))} value={String(risk())} onChange={(v) => setRisk(Number(v))} />
         </div>
         <Table class="xe-accounts" first="Exit" rows={p().accounts.filter((a) => a.risk === risk() && a.trigger === trigger()).map((a) => ({ ...a, id: a.exit }))} name={name} about={about} cols={account}>
           <For each={p().indices.filter((i) => i[part()])}>

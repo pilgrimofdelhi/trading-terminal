@@ -52,9 +52,9 @@ import { doc, focusPanel, marketOf, patchPanel, setPanelMarket, setPanelTimefram
 import './seasonality.css';
 
 const VIEWS: { id: Unit; label: string; tip: string }[] = [
-  { id: 'month', label: 'Monthly', tip: 'Years down, months across, and each year’s return' },
-  { id: 'quarter', label: 'Quarterly', tip: 'Years down, quarters across, and each year’s return' },
-  { id: 'year', label: 'Yearly', tip: 'Each calendar year’s return, with a bar chart' },
+  { id: 'month', label: 'Monthly', tip: 'Show each year’s return by month' },
+  { id: 'quarter', label: 'Quarterly', tip: 'Show each year’s return by quarter' },
+  { id: 'year', label: 'Yearly', tip: 'Show each calendar year’s return, with a bar chart' },
 ];
 const SPANS: { id: Span; label: string }[] = [
   { id: 'last5', label: 'Last 5 years' },
@@ -67,7 +67,7 @@ const DAY = 86_400_000;
 
 /** The info button's words: how the summary rows read together. */
 const HOW_TO_READ =
-  'How to read it: a month with a high win rate, a positive median and a low std dev is a reliable seasonal tendency. A positive average with a low win rate usually means one or two big years are doing all the work. Summary rows look down each column (that month across the years shown); the running period and the first period are left out.';
+  'Look for a high win rate, a positive median and a low standard deviation, which together suggest a reliable seasonal pattern. A positive average with a low win rate usually means 1 or 2 big years did all the work. Each summary row covers the same month or quarter across the years shown, and leaves out the first period and the current one.';
 
 const price = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: v >= 1000 ? 2 : 4 });
 /** A cell's figure: a signed per cent, without the sign of per cent (the header says it). */
@@ -143,7 +143,7 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
   };
   const summaryTip = (id: StatId, col: number, count: number) => {
     const st = STATS.find((x) => x.id === id)!;
-    return `${tl(st.label)} · ${colName(col)}: ${tl(st.tip)}${benchOn() ? ' (excess over NIFTY 50)' : ''} — ${count} whole ${count === 1 ? 'period' : 'periods'}, the first and the running one left out`;
+    return `${tl(st.label)} · ${colName(col)}: ${tl(st.tip)}${benchOn() ? ' (excess over NIFTY 50)' : ''}. Based on ${count} full ${count === 1 ? 'period' : 'periods'}, without the first and the current one.`;
   };
 
   const sortBy = (col: number) => set({ sort: nextSort(s().sort, unit(), col) });
@@ -200,7 +200,7 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
 
   const header = () => (
     <div class="toolbar ssn-bar">
-      <button class="tb ssn-sym" data-tip="Change the symbol: on a linked panel, the whole link group follows" onClick={() => setOverlay({ kind: 'symbol', panelId: id, initial: '' })}>
+      <button class="tb ssn-sym" data-tip="Change the symbol. If this panel is linked, the whole link group changes too." onClick={() => setOverlay({ kind: 'symbol', panelId: id, initial: '' })}>
         <b>{symbolOf(market())}</b>
         <Icon name="search" size={10} />
       </button>
@@ -216,10 +216,10 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
           <For each={years()}>{(y) => <option value={y}>{y}</option>}</For>
         </select>
       </Show>
-      <button class="tb" classList={{ on: s().bench }} aria-pressed={s().bench} data-tip="Against NIFTY 50: each cell its return less NIFTY 50’s over the same period, in percentage points" onClick={() => set({ bench: !s().bench })}>
+      <button class="tb" classList={{ on: s().bench }} aria-pressed={s().bench} data-tip="Show each return minus NIFTY 50’s over the same period, in percentage points" onClick={() => set({ bench: !s().bench })}>
         {tl('vs NIFTY')}
       </button>
-      <button class="tb" classList={{ on: opts() }} aria-expanded={opts()} data-tip="Summary rows, colours, values and decimals" onClick={() => setOpts(!opts())}>
+      <button class="tb" classList={{ on: opts() }} aria-expanded={opts()} data-tip="Choose the summary rows, colours, values and decimals" onClick={() => setOpts(!opts())}>
         <Icon name="settings" size={11} />
         <span class="ssn-lbl">{tl('Options')}</span>
       </button>
@@ -254,8 +254,8 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
         <span class="ssn-ol">{tl('Colours')}</span>
         <Segmented
           items={[
-            { id: 'column' as const, label: tl('Per column'), tip: 'Each column against its own spread: the strongest tenth of its moves at full colour' },
-            { id: 'fixed' as const, label: tl('Fixed ±'), tip: 'One scale for every cell: full colour at ± this % a month, √3 times it a quarter and √12 times it a year' },
+            { id: 'column' as const, label: tl('Per column'), tip: 'Colour each column by its own range, with full colour for the strongest 10% of its moves' },
+            { id: 'fixed' as const, label: tl('Fixed ±'), tip: 'Use one colour scale for every cell. Full colour is ± this % for a month, √3 times that for a quarter and √12 times for a year.' },
           ]}
           value={s().scale}
           onChange={(scale) => set({ scale })}
@@ -268,7 +268,7 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
             max="100"
             step="0.5"
             aria-label={tl('Full colour at ± % a month')}
-            data-tip="Full colour at ± this % a month"
+            data-tip="The monthly move, up or down, that gets full colour"
             value={s().clamp}
             onChange={(e) => {
               const v = Number(e.currentTarget.value);
@@ -282,9 +282,9 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
         <span class="ssn-ol">{tl('Values')}</span>
         <Segmented
           items={[
-            { id: 'auto' as const, label: tl('Auto'), tip: 'Written where the panel is wide enough, colours only where it is not' },
-            { id: 'on' as const, label: tl('Show'), tip: 'Always written: a narrow panel scrolls sideways' },
-            { id: 'off' as const, label: tl('Colours only'), tip: 'Colours alone: hover a cell for its figures' },
+            { id: 'auto' as const, label: tl('Auto'), tip: 'Show the numbers when the panel is wide enough, and only colours when it is not' },
+            { id: 'on' as const, label: tl('Show'), tip: 'Always show the numbers. A narrow panel scrolls sideways.' },
+            { id: 'off' as const, label: tl('Colours only'), tip: 'Show only colours. Hover over a cell to see its numbers.' },
           ]}
           value={s().values}
           onChange={(values) => set({ values })}
@@ -294,7 +294,7 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
         <span class="ssn-ol">{tl('Decimals')}</span>
         <Segmented items={[0, 1, 2].map((d) => ({ id: d as 0 | 1 | 2, label: String(d) }))} value={s().decimals} onChange={(decimals) => set({ decimals })} />
       </div>
-      <label class="ssn-opt ssn-check" data-tip="The period still running drawn with a dashed outline">
+      <label class="ssn-opt ssn-check" data-tip="Mark the current, unfinished period with a dashed outline">
         <input type="checkbox" checked={s().current} onChange={(e) => set({ current: e.currentTarget.checked })} />
         {tl('Outline the running period')}
       </label>
@@ -305,7 +305,7 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
     <Show when={growth()}>
       {(g) => (
         <div class="ssn-foot">
-          <span data-tip="Compound yearly growth over the years shown: from the close before the first to the last close">
+          <span data-tip="Compound annual growth over the years shown, from the close before the first year to the last close">
             {tl('CAGR')} {g().from === g().to ? g().from : `${g().from}–${g().to}`} <span class="dim">({g().years.toFixed(1)} {tl('yrs')})</span>{' '}
             <b class={g().value >= 0 ? 'bull' : 'bear'}>{pct(g().value, 2)}</b>
           </span>
@@ -328,14 +328,14 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
         <thead>
           <tr>
             <th class="ssn-y">
-              <button class="ssn-h" data-tip="Newest year first" onClick={() => set({ sort: null })}>
+              <button class="ssn-h" data-tip="Show the newest year first" onClick={() => set({ sort: null })}>
                 {tl('Year')}
               </button>
             </th>
             <For each={cols()}>
               {(c) => (
                 <th classList={{ 'ssn-tot': c < 0 }}>
-                  <button class="ssn-h" data-tip={`Sort by ${c < 0 ? 'the year’s return' : slotLabel(unit(), c)}: highest first, again for lowest first, again for newest year first`} onClick={() => sortBy(c)}>
+                  <button class="ssn-h" data-tip={`Sort by ${c < 0 ? 'the year’s return' : slotLabel(unit(), c)}. Click for highest first, again for lowest first, and again for newest year first.`} onClick={() => sortBy(c)}>
                     {colLabel(c)}
                     <span class="ssn-arrow">{sortMark(c)}</span>
                   </button>
@@ -447,7 +447,7 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
           </For>
         </div>
         <div class="ssn-sortrow">
-          <button class="tb" data-tip="Tiles by the year’s return: highest first, again for lowest first, again for newest first" onClick={() => sortBy(-1)}>
+          <button class="tb" data-tip="Sort the tiles by yearly return. Click for highest first, again for lowest first, and again for newest first." onClick={() => sortBy(-1)}>
             {tl('Sort by return')} <span class="ssn-arrow">{sortMark(-1)}</span>
           </button>
         </div>

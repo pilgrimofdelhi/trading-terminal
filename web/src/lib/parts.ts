@@ -105,16 +105,16 @@ export interface PartsResult {
 // ---------------------------------------------------------------- names
 
 export const PLANS: Record<PlanId, { name: string; about: string }> = {
-  main: { name: 'In parts, 7% on the whole', about: 'The plan, named beforehand: 40% at the open, 30% after a close 5% over the first price, 30% after one 10% over it; a 15% stop while the first part is alone, then 7% under the average of all; then 20% under the highest close' },
-  one15: { name: 'One buy, 15% stop', about: 'All at the open; sold after a close 15% under the price paid, or 20% under the highest since. What Tracking follows' },
-  one7: { name: 'One buy, 7% stop', about: 'All at the open; sold after a close 7% under the price paid, or 20% under the highest since' },
-  stop6: { name: 'In parts, 6% on the whole', about: 'The plan with a 6% stop on the whole' },
-  stop8: { name: 'In parts, 8% on the whole', about: 'The plan with an 8% stop on the whole' },
-  four: { name: 'Four parts', about: 'A quarter each: at the open and after closes 4%, 8% and 12% over the first price' },
-  dip: { name: 'Second part on a dip', about: 'The second part after a close back within half an average day’s range of the 20-day average, once the stock has been a whole day’s range over it since the first buy, and not 7% under the first price; the third as in the plan' },
-  half: { name: 'Half sold at +50%', about: 'The plan, half of it sold by a limit order 50% over the average price; the rest trails' },
-  tighter: { name: '15% trailing once doubled', about: 'The plan, the trailing stop 15% once the position has been 100% up' },
-  idle: { name: 'Sold if idle at 60 days', about: 'The plan, sold on the 60th trading day if it is not 5% up by then' },
+  main: { name: 'In parts, 7% on the whole', about: 'Buys 40% at the open, 30% after a close 5% above the first price and 30% after a close 10% above it. The stop is 15% for the first part alone, then 7% below the average price of all parts. After that it trails 20% below the highest close.' },
+  one15: { name: 'One buy, 15% stop', about: 'Buys everything at the open. Sells after a close 15% below the price paid or 20% below the highest close since. Tracking follows this plan.' },
+  one7: { name: 'One buy, 7% stop', about: 'Buys everything at the open. Sells after a close 7% below the price paid or 20% below the highest close since.' },
+  stop6: { name: 'In parts, 6% on the whole', about: 'The main plan, with a 6% stop on the full position' },
+  stop8: { name: 'In parts, 8% on the whole', about: 'The main plan, with an 8% stop on the full position' },
+  four: { name: 'Four parts', about: 'Buys a quarter at the open, then a quarter after closes 4%, 8% and 12% above the first price' },
+  dip: { name: 'Second part on a dip', about: 'Buys the second part on a pullback: a close within half an average day’s range of the 20-day average. The stock must first have moved a full day’s range above that average since the first buy, and must not be 7% below the first price. The third part is as in the main plan.' },
+  half: { name: 'Half sold at +50%', about: 'The main plan, but half is sold by a limit order 50% above the average price. The rest trails.' },
+  tighter: { name: '15% trailing once doubled', about: 'The main plan, but the trailing stop tightens to 15% once the position has been up 100%' },
+  idle: { name: 'Sold if idle at 60 days', about: 'The main plan, but sold on the 60th trading day if it is not up 5% by then' },
 };
 export const COMPARED: readonly PlanId[] = ['main', 'one15', 'one7'];
 

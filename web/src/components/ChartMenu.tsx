@@ -86,19 +86,19 @@ export function ChartMenu(props: {
           <Show when={!props.auto}>
             <MenuItem icon="scales" label={tl('Auto-scale price')} note={tl('follow the bars')} pick={() => props.autoScale()} />
           </Show>
-          <MenuItem icon="pin" label={tl('Set zoom and offset as default')} tip="A double-click on the time axis goes back to it" disabled={!props.view.now} pick={() => (props.view.keep(true), toast({ tone: 'info', title: tl('Default view set'), body: tl('Double-click the time axis to go back to it') }, 3_000))} />
+          <MenuItem icon="pin" label={tl('Set zoom and offset as default')} tip="Save this zoom and offset as your default. Double-click the time axis to return to it." disabled={!props.view.now} pick={() => (props.view.keep(true), toast({ tone: 'info', title: tl('Default view set'), body: tl('Double-click the time axis to go back to it') }, 3_000))} />
           <Show when={props.view.kept}>
             <MenuItem icon="eraser" label={tl('Clear default view')} pick={() => props.view.keep(false)} />
           </Show>
           <MenuItem icon="linechart" label={tl('Logarithmic price scale')} keys="Alt+L" on={props.panel.log} pick={() => patchPanel(props.panel.id, { log: !props.panel.log, pct: undefined })} />
         </MenuGroup>
         <MenuGroup title={tl('On this chart')}>
-          <MenuItem icon="section" label={tl('Indicator values')} tip="The settings and figures after each indicator's name in the legend; off, its name alone" on={!names()} pick={() => patchPanel(props.panel.id, { chartTheme: withNamesOnly(doc.theme, props.panel.chartTheme, !names()) })} />
+          <MenuItem icon="section" label={tl('Indicator values')} tip="Show each indicator's settings and values after its name in the legend. When off, only the name shows." on={!names()} pick={() => patchPanel(props.panel.id, { chartTheme: withNamesOnly(doc.theme, props.panel.chartTheme, !names()) })} />
           <Show when={props.own}>
             {(own) => (
               <>
-                <MenuItem icon="trades" label={tl('My trades')} tip="Your own buys and sells on the candles. Chart settings → My trades has the rest" on={own().trades} pick={() => own().flip('trades')} />
-                <MenuItem icon="user" label={tl('My position')} tip="Your average, the stop you plan and what you hold, where you hold this stock" on={own().mine} pick={() => own().flip('mine')} />
+                <MenuItem icon="trades" label={tl('My trades')} tip="Show your buys and sells on the candles. Find more options in Chart settings → My trades." on={own().trades} pick={() => own().flip('trades')} />
+                <MenuItem icon="user" label={tl('My position')} tip="For stocks you hold, show your average price, planned stop and position size" on={own().mine} pick={() => own().flip('mine')} />
               </>
             )}
           </Show>

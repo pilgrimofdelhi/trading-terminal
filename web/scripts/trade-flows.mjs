@@ -1551,7 +1551,7 @@ async function stock360Button(browser) {
     check('360: Setup quality takes one line', box.height < 34, JSON.stringify(box));
     await page.locator('.q-info').click();
     const tip = await page.locator('.tip.show').innerText().catch(() => '');
-    check('360: its (i) tells the rest', /of the time/.test(tip) && /Why: /.test(tip) && /On 3 screens: /.test(tip), tip);
+    check('360: its (i) tells the rest', /of the time/.test(tip) && /Why: /.test(tip) && /Listed on 3 screens: /.test(tip), tip);
     if (args.includes('--quality-shot')) await page.screenshot({ path: args[args.indexOf('--quality-shot') + 1] });
     await context.close();
   }
@@ -2309,7 +2309,7 @@ async function screenerExport(browser) {
   const big = { ...base, screens: [{ id: 'high52', group: 'Classic', name: '52-week high', about: 'At a new 52-week high', hits }] };
   await context.route('**/api/screens?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(big) }));
   await context.route('**/api/screens/export?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(exportAnswer(big, 'high52')) }));
-  await page.locator('.sc .toolbar .iconbtn[data-tip="Ask the server again"]').click();
+  await page.locator('.sc .toolbar .iconbtn[data-tip="Refresh these figures"]').click();
   await page.waitForTimeout(1200);
   const pages = await take('Picture', 2);
   check('export: 30 stocks in two pictures, named by page', pages.map((p) => p.name).join(' ') === '52-week-high-2026-12-15-1-of-2.png 52-week-high-2026-12-15-2-of-2.png', pages.map((p) => p.name).join(' '));
@@ -4046,7 +4046,7 @@ async function smoothnessFlow(browser) {
   const at = rows.findIndex((f) => f[0] === 'Smoothness');
   const TEXT = /^(Very smooth|Smooth|Average|Choppy|Very choppy|Hard to trade)(, \w+)? · \d+ · /;
   check('smoothness: the info box has it after ATR, the server’s daily figure', at > 0 && rows[at - 1][0] === 'ATR' && rows[at][1] === 'Very smooth · 88 · D', rows.map((f) => f.slice(0, 2).join(' ')).join(' | '));
-  check('smoothness: the move, its swings and the parts on hover', /Up 84% since its low on .*1 swing against it.*Straightness 94.*Swings 79.*Depth 88.*250 bars/.test(rows[at]?.[2] ?? ''), rows[at]?.[2]);
+  check('smoothness: the move, its swings and the parts on hover', /Up 84% since its low on .*1 swing against the move.*Straightness 94.*Swings 79.*Depth 88.*250 bars/.test(rows[at]?.[2] ?? ''), rows[at]?.[2]);
   if (shotDir) {
     await box.page.locator('.stock-info .si-row', { hasText: 'Smoothness' }).hover();
     await box.page.waitForTimeout(900);
@@ -4212,7 +4212,7 @@ async function sectorSeason(browser) {
   const firstRow = page.locator('.sse-grid tbody tr:not(.sse-ref)').first();
   const decTip = (await firstRow.locator('td').nth(11).getAttribute('data-tip')) ?? '';
   const nows = await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('.sse-now').count();
-  check('sector season: December so far beside its average, not in it', nows === 1 && (await firstRow.locator('td').nth(11).locator('.sse-now').count()) === 1 && /so far this December \(to 15 Dec\); December’s average [+−]\d/.test(decTip) && /up in \d+ of \d+ years/.test(decTip) && /left out until it ends/.test(decTip), decTip.replace(/\n/g, ' · '));
+  check('sector season: December so far beside its average, not in it', nows === 1 && (await firstRow.locator('td').nth(11).locator('.sse-now').count()) === 1 && /so far this December \(to 15 Dec\)\. The December average is [+−]\d/.test(decTip) && /up in \d+ of \d+ years/.test(decTip) && /without the current one until it ends/.test(decTip), decTip.replace(/\n/g, ' · '));
   await page.locator('.sse-sel').selectOption('2025');
   await page.waitForTimeout(300);
   h = await heads();
@@ -4320,7 +4320,7 @@ async function sectorSeasonTrouble(browser) {
   release();
   await page.waitForTimeout(500);
   const before = asked;
-  await page.locator('.sx .toolbar button[data-tip="Ask the server again"]').click();
+  await page.locator('.sx .toolbar button[data-tip="Refresh these figures"]').click();
   await page.waitForTimeout(800);
   check('sector season: Refresh asks the server again', asked > before && (await page.locator('.sse-grid tbody tr').count()) > 0, `${before} → ${asked}`);
   check('sector season trouble: no page errors', errors.length === 0, errors.join(' | '));
@@ -6794,7 +6794,7 @@ async function trailingStop(browser) {
   check('trailing stop: one line on the chart', line.rows.length === 1, JSON.stringify(line.rows));
   await page.mouse.move(line.xs[0] + 24, line.rows[0]);
   await page.locator('.ct-x-tip').waitFor({ timeout: 5000 }).catch(() => undefined);
-  check('trailing stop: its line’s tip says how it moves', /moves by itself/.test((await page.locator('.ct-x-tip').getAttribute('aria-label').catch(() => '')) ?? ''));
+  check('trailing stop: its line’s tip says how it moves', /rises with the highest close/.test((await page.locator('.ct-x-tip').getAttribute('aria-label').catch(() => '')) ?? ''));
   await shot('chart');
   const drag = async (accept) => {
     let asked = '';
@@ -6928,7 +6928,7 @@ async function trailingStop(browser) {
     const rows = () => p.locator('.hd-row .name').allInnerTexts();
     check('trailing stop: Holdings counts the stocks with no stop', (await count('none')) === 3 && (await rows()).length === 3, `${await count('none')} of ${await rows()}`);
     const tip = await check3('risk').getAttribute('data-tip');
-    check('trailing stop: the account’s size is said, and what it is taken from', /The account is taken as ₹[\d,]+: what these holdings are worth/.test(tip), tip);
+    check('trailing stop: the account’s size is said, and what it is taken from', /Account size is ₹[\d,]+: the value of these holdings/.test(tip), tip);
     await p.locator('.st-all').click();
     await p.locator('.st-list label.st-row').nth(1).waitFor({ timeout: 10_000 });
     await p.waitForTimeout(600);
@@ -7518,7 +7518,7 @@ async function tradebookAnalytics(browser) {
   check('tradebook analytics: the running total steps with the arrow keys', (await line.getAttribute('aria-valuenow')) === String(done.length - 1), await line.getAttribute('aria-valuetext'));
 
   const kaynes = page.locator('.ta-trades tbody tr', { hasText: 'part sold' });
-  check('tradebook analytics: a part sold is marked in the list, once a stock', (await kaynes.count()) >= 1 && /5 of 30 shares sold/.test(await kaynes.locator('.jr-tag').first().getAttribute('data-tip')), await kaynes.first().innerText());
+  check('tradebook analytics: a part sold is marked in the list, once a stock', (await kaynes.count()) >= 1 && /You sold 5 of 30 shares/.test(await kaynes.locator('.jr-tag').first().getAttribute('data-tip')), await kaynes.first().innerText());
   // The list: by result, the largest first; then a stock with a chart, by the pointer and by the keyboard.
   await page.locator('.ta-trades .ta-sort', { hasText: /^Result/ }).nth(1).click();
   check('tradebook analytics: sorted by result, the largest first', digits(await page.locator('.ta-trades tbody tr td.pos').nth(1).innerText()) === digits(await card('Largest win')), await page.locator('.ta-trades tbody tr').first().innerText());

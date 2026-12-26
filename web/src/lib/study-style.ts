@@ -24,18 +24,18 @@ export interface PlotStyle {
  * (`plots::PlotType` in tradoor-render), each with what it looks like in plain words.
  */
 export const PLOT_TYPES: readonly (readonly [code: number, name: string, tip: string])[] = [
-  [1, 'Line', 'A line through each value, joined across bars that have none'],
-  [2, 'Line with breaks', 'A line through each value, with a gap where a bar has none'],
-  [3, 'Step line', 'Each value held flat until the next, joined across bars that have none'],
-  [4, 'Step line with breaks', 'Each value held flat until the next, with a gap where a bar has none'],
-  [11, 'Step line with diamonds', 'A step line with breaks and a diamond on each value'],
-  [5, 'Area', 'A line with the space down to zero shaded, joined across bars that have none'],
-  [6, 'Area with breaks', 'A line with the space down to zero shaded, with a gap where a bar has none'],
-  [7, 'Columns', 'A wide bar from zero to each value, as volume is drawn'],
-  [12, 'Columns by volume', 'Columns as wide as the volume, like volume candles: heavy days much wider, quiet ones thinner'],
-  [8, 'Histogram', 'A thin bar from zero to each value, as thick as the plot’s width'],
-  [9, 'Circles', 'A dot on each value, nothing between them'],
-  [10, 'Cross', 'A cross on each value, nothing between them'],
+  [1, 'Line', 'A line through each value, joined across bars with no value'],
+  [2, 'Line with breaks', 'A line through each value, with a gap at bars with no value'],
+  [3, 'Step line', 'Each value stays flat until the next, joined across bars with no value'],
+  [4, 'Step line with breaks', 'Each value stays flat until the next, with a gap at bars with no value'],
+  [11, 'Step line with diamonds', 'A step line with gaps and a diamond at each value'],
+  [5, 'Area', 'A line shaded down to zero, joined across bars with no value'],
+  [6, 'Area with breaks', 'A line shaded down to zero, with a gap at bars with no value'],
+  [7, 'Columns', 'A wide bar from zero to each value, like a volume chart'],
+  [12, 'Columns by volume', 'Columns with a width based on volume, as in volume candles. High-volume bars are much wider and quiet ones thinner.'],
+  [8, 'Histogram', 'A thin bar from zero to each value, using the thickness you set'],
+  [9, 'Circles', 'A dot at each value, with no line between them'],
+  [10, 'Cross', 'A cross at each value, with no line between them'],
 ];
 
 /** Types drawn as a line, where a line style (solid, dashed, dotted) means something. */

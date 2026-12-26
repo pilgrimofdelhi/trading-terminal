@@ -121,8 +121,8 @@ export const pct = (v: number): string => `${Math.round(v)}%`;
 
 /** The tooltip on a Quality figure. */
 export function tipOf(q: number, base: number | null): string {
-  const avg = base == null ? '' : ` The average setup did so ${pct(base)} of the time.`;
-  return `In the past, setups like this reached +2× a normal move before −1× about ${pct(q)} of the time.${avg}`;
+  const avg = base == null ? '' : ` The average is ${pct(base)}.`;
+  return `In the past, setups like this rose 2× a normal move before falling 1× about ${pct(q)} of the time.${avg}`;
 }
 
 /** The bar's width: the figure on a 0–80% scale (no setup type comes near 100%). */
@@ -174,8 +174,8 @@ export function wholeTip(g: MarketQuality): string {
     tipOf(g.best.q, g.baseRate),
     `Why: ${g.best.line || 'no single reason stands out'}.`,
     g.best.against.length ? `Held back by: ${againstLine(g.best)}.` : '',
-    g.screens.length > 1 ? `On ${g.screens.length} screens: ${g.screens.slice(0, 4).map((s) => `${s.name ?? s.screen} ${pct(s.q)}`).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : '',
-    'More under “How this works” in the Screener.',
+    g.screens.length > 1 ? `Listed on ${g.screens.length} screens: ${g.screens.slice(0, 4).map((s) => `${s.name ?? s.screen} ${pct(s.q)}`).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : '',
+    'Read more under “How this works” in the Screener.',
   ].filter(Boolean).join('\n');
 }
 

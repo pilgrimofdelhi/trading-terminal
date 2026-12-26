@@ -20,12 +20,12 @@ const RUPEE = 'U+20B9';
 const file = (name: string, of: string, weight = '400 700') => ({ name, url: `/fonts/words/${of}.woff2`, weight });
 
 export const WORD_FONTS: readonly WordFont[] = [
-  { id: '', label: 'Stonky', tip: 'The font of the whole page, as set in Themes', stack: '', files: [] },
-  { id: 'jost', label: 'Jost', tip: 'Round and geometric: a free font in the manner of Futura', stack: `WordsJost, ${NEXT}`, files: [file('WordsJost', 'jost-latin-wght-normal'), INTER] },
-  { id: 'inter', label: 'Inter', tip: 'Clean and open', stack: NEXT, files: [INTER] },
-  { id: 'oswald', label: 'Oswald', tip: 'Tall and narrow, for headlines', stack: `WordsOswald, ${NEXT}`, files: [file('WordsOswald', 'oswald-latin-wght-normal'), { ...file('WordsOswald', 'oswald-latin-ext-wght-normal'), range: RUPEE }] },
-  { id: 'architects', label: 'Architects Daughter', tip: 'Neat hand lettering, as on a drawing', stack: `WordsArchitects, ${NEXT}`, files: [file('WordsArchitects', 'architects-daughter-latin-400-normal', '400'), INTER] },
-  { id: 'caveat', label: 'Caveat', tip: 'Like quick handwriting', stack: `WordsCaveat, ${NEXT}`, files: [file('WordsCaveat', 'caveat-latin-wght-normal'), { ...file('WordsCaveat', 'caveat-latin-ext-wght-normal'), range: RUPEE }] },
+  { id: '', label: 'Stonky', tip: 'Use the page font you set in Themes', stack: '', files: [] },
+  { id: 'jost', label: 'Jost', tip: 'A round, geometric font similar to Futura', stack: `WordsJost, ${NEXT}`, files: [file('WordsJost', 'jost-latin-wght-normal'), INTER] },
+  { id: 'inter', label: 'Inter', tip: 'A clean, open font', stack: NEXT, files: [INTER] },
+  { id: 'oswald', label: 'Oswald', tip: 'A tall, narrow font for headlines', stack: `WordsOswald, ${NEXT}`, files: [file('WordsOswald', 'oswald-latin-wght-normal'), { ...file('WordsOswald', 'oswald-latin-ext-wght-normal'), range: RUPEE }] },
+  { id: 'architects', label: 'Architects Daughter', tip: 'Neat hand lettering, as on a technical drawing', stack: `WordsArchitects, ${NEXT}`, files: [file('WordsArchitects', 'architects-daughter-latin-400-normal', '400'), INTER] },
+  { id: 'caveat', label: 'Caveat', tip: 'A casual handwriting font', stack: `WordsCaveat, ${NEXT}`, files: [file('WordsCaveat', 'caveat-latin-wght-normal'), { ...file('WordsCaveat', 'caveat-latin-ext-wght-normal'), range: RUPEE }] },
 ];
 
 /** What a new text is in. */
