@@ -46,7 +46,7 @@ const INFO_ENTRY: Listed = (() => {
     short: 'Info box',
     category: 'Built in' as const,
     keywords: 'stock facts circuit rs rvol relative volume delivery adr atr smoothness smooth choppy choppiness 52 week market cap sector pe promoters results mtf',
-    about: 'The stock’s facts in a box on the chart: market cap, circuit band, RS rating, relative volume, delivery, ADR, ATR, Smoothness (does it grind or whip up and down), 52-week range, trend, P/E, results and sector. For NSE and BSE stocks; its settings choose the rows.',
+    about: 'The stock’s facts in a box on the chart: market cap, circuit band, RS rating, relative volume, delivery, ADR, ATR, Smoothness (does this timeframe grind or whip up and down), 52-week range, trend, P/E, results and sector. Smoothness on every chart, the rest for NSE and BSE stocks; its settings choose the rows.',
     candles: false,
     inputs: [],
     plots: [],

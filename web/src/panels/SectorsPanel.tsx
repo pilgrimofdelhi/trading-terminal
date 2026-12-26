@@ -160,7 +160,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
                     <span>1M</span>
                     <span>3M</span>
                     <span>RS</span>
-                    <span data-tip="Smoothness, 0 to 100: how steadily it moved over the last year. 100 is a clean grind, 0 whips up and down; ↓ after a stock that fell">{tl('Smooth')}</span>
+                    <span data-tip="Smoothness, 0 to 100: how cleanly it got here on the daily chart, bottom to top. 100 is a clean grind, 0 whips up and down; ↓ after a stock that fell">{tl('Smooth')}</span>
                     <span>{tl('Trend')}</span>
                   </div>
                   <KeyedFor each={stocks()} by={(h) => h.market}>

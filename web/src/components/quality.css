@@ -23,11 +23,11 @@
 .sc-q { --sc-q: 54px; }
 /* Narrow: the volume and the note go first, then RS. */
 @container (max-width: 420px) {
-  .sc-q .sc-head, .sc-q .sc-row { grid-template-columns: minmax(64px, 1fr) 58px 52px 26px 44px var(--sc-six,) 52px; }
+  .sc-q .sc-head, .sc-q .sc-row { grid-template-columns: minmax(64px, 1fr) 58px 52px 26px 44px 52px; }
   .sc-q .sc-head > :nth-child(4), .sc-q .sc-row > :nth-child(4), .sc-q .sc-note, .sc-q .sc-note-h { display: none; }
 }
 @container (max-width: 340px) {
-  .sc-q .sc-head, .sc-q .sc-row { grid-template-columns: minmax(60px, 1fr) 54px 48px 44px var(--sc-six,) 50px; }
+  .sc-q .sc-head, .sc-q .sc-row { grid-template-columns: minmax(60px, 1fr) 54px 48px 44px 50px; }
   .sc-q .sc-head > :nth-child(5), .sc-q .sc-row > :nth-child(5) { display: none; }
 }
 .sc-qnote { display: flex; flex-direction: column; gap: 2px; padding: 3px 10px; font-size: .6875rem; color: var(--muted); border-bottom: 1px solid var(--border); min-width: 0; }

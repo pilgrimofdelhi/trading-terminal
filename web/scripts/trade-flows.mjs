@@ -95,8 +95,9 @@
  *   is written to the server and still so after a reload; the panel says it
  *   applies to Auto mode's own orders too.
  *
- * - Smoothness: the info box's row after ATR; the Screener's column and its sort, "Hide choppy stocks" and a least
- *   number, the six months' column, kept over a reload and shared with Market Pulse (--smooth-shot DIR keeps pictures).
+ * - Smoothness: the info box's row after ATR, of the days or of the chart's own bars at another timeframe; the
+ *   Screener's column and its sort, "Hide choppy stocks" and a least number, kept over a reload and shared with
+ *   Market Pulse (--smooth-shot DIR keeps pictures).
  *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
@@ -3829,24 +3830,56 @@ async function ticketSliders(browser) {
 }
 
 /**
- * Smoothness (lib/smoothness): the info box's row after ATR; the Screener's column, sorted; "Hide choppy stocks",
- * off to begin with, then choppy, falling and hard-to-trade stocks gone and counted, one too new to judge kept, the
- * choice there after a reload and in Market Pulse; a least number; the six months as a column.
+ * Smoothness (lib/smoothness): the info box's row after ATR, on the daily chart the server's own figure, on every
+ * other timeframe the chart's own bars' (lib/smooth-bars), at a bar replay's cursor what it was then; the Screener's
+ * column, sorted; "Hide choppy stocks", off to begin with, then choppy, falling and hard-to-trade stocks gone and
+ * counted, one too new to judge kept, the choice there after a reload and in Market Pulse; a least number.
  */
 async function smoothnessFlow(browser) {
+  const shotDir = args.includes('--smooth-shot') ? args[args.indexOf('--smooth-shot') + 1] : null;
   const box = await open(browser, CHART, async () => null);
   await box.page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 10_000 });
-  const facts = await box.page.evaluate(() => [...document.querySelectorAll('.chartcol .stock-info .si-row')].map((r) => [r.children[0].textContent, r.children[1].textContent, r.getAttribute('data-tip')]));
-  const at = facts.findIndex((f) => f[0] === 'Smoothness');
-  check('smoothness: the info box has it after ATR', at > 0 && facts[at - 1][0] === 'ATR' && /^(Very smooth|Smooth|Average|Choppy|Very choppy|Hard to trade)(, \w+)? · \d+$/.test(facts[at][1]), facts.map((f) => f.slice(0, 2).join(' ')).join(' | '));
-  check('smoothness: its parts and six months on hover', /straightness \d+.*pullbacks|bounces \d+.*progress \d+/.test(facts[at]?.[2] ?? '') && facts[at][2].includes('Last 6 months'), facts[at]?.[2]);
-  const shotDir = args.includes('--smooth-shot') ? args[args.indexOf('--smooth-shot') + 1] : null;
+  const facts = () => box.page.evaluate(() => [...document.querySelectorAll('.chartcol .stock-info .si-row')].map((r) => [r.children[0].textContent, r.children[1].textContent, r.getAttribute('data-tip')]));
+  const smooth = async () => (await facts()).find((f) => f[0] === 'Smoothness') ?? [];
+  const rows = await facts();
+  const at = rows.findIndex((f) => f[0] === 'Smoothness');
+  const TEXT = /^(Very smooth|Smooth|Average|Choppy|Very choppy|Hard to trade)(, \w+)? · \d+ · /;
+  check('smoothness: the info box has it after ATR, the server’s daily figure', at > 0 && rows[at - 1][0] === 'ATR' && rows[at][1] === 'Very smooth · 88 · D', rows.map((f) => f.slice(0, 2).join(' ')).join(' | '));
+  check('smoothness: the move, its swings and the parts on hover', /Up 84% since its low on .*1 swing against it.*Straightness 94.*Swings 79.*Depth 88.*250 bars/.test(rows[at]?.[2] ?? ''), rows[at]?.[2]);
   if (shotDir) {
     await box.page.locator('.stock-info .si-row', { hasText: 'Smoothness' }).hover();
     await box.page.waitForTimeout(900);
-    await box.page.screenshot({ path: `${shotDir}/info-box.png` });
+    await box.page.screenshot({ path: `${shotDir}/info-box-mock.png` });
   }
+  for (const [tf, label] of [['1w', 'W'], ['5m', '5m']]) {
+    await box.page.locator('.chartcol .stock-info').first().waitFor();
+    await box.page.locator('.chartcol .tf-fav, .tf-fav', { hasText: new RegExp(`^${label}$`) }).first().click();
+    await box.page.waitForFunction((l) => [...document.querySelectorAll('.chartcol .stock-info .si-row')].some((r) => r.children[0].textContent === 'Smoothness' && r.children[1].textContent.endsWith(` · ${l}`)), label, { timeout: 10_000 }).catch(() => undefined);
+    const [, value = '', tip = ''] = await smooth();
+    check(`smoothness: on the ${tf} chart, of its own bars`, (TEXT.test(value) || value.startsWith('— · too few bars')) && value.endsWith(` · ${label}`) && tip.includes(tf === '1w' ? 'weekly chart' : '5m chart'), `${value} · ${tip.slice(0, 260)}`);
+  }
+  // Back on the days, a bar replay: the figure of the bars before its cursor, not the server's of today; stepped, never of a day after.
+  await box.page.locator('.tf-fav', { hasText: /^D$/ }).first().click();
+  await box.page.waitForFunction(() => document.querySelector('.chartcol .stock-info')?.textContent.includes('88 · D'), null, { timeout: 10_000 }).catch(() => undefined);
+  await box.page.locator('.replay-btn').first().click();
+  const canvas = await box.page.locator('.chartcol .canvasbox').first().boundingBox();
+  await box.page.mouse.click(canvas.x + canvas.width * 0.45, canvas.y + canvas.height * 0.6);
+  await box.page.waitForFunction(() => { const t = document.querySelector('.chartcol .stock-info')?.textContent ?? ''; return / · D/.test(t) && !t.includes('88 · D'); }, null, { timeout: 10_000 }).catch(() => undefined);
+  const [, then = ''] = await smooth();
+  check('smoothness: in a replay, what it was at its bar', TEXT.test(then) && then !== 'Very smooth · 88 · D', then);
+  await box.page.locator('.replay-btn').first().click();
+  await box.page.waitForFunction(() => document.querySelector('.chartcol .stock-info')?.textContent.includes('88 · D'), null, { timeout: 10_000 }).catch(() => undefined);
+  check('smoothness: out of it, the server’s again', (await smooth())[1] === 'Very smooth · 88 · D', (await smooth())[1]);
+  check('smoothness: no page errors on the chart', box.errors.length === 0, box.errors.join(' | '));
   await box.context.close();
+
+  // An index: that row alone, no header.
+  const index = await open(browser, { ...CHART, market: 'index:NIFTY_50_NSEI', link: null }, async () => null);
+  await index.page.waitForSelector('.chartcol .stock-info.bare .si-row', { timeout: 10_000 }).catch(() => undefined);
+  const alone = await index.page.evaluate(() => [...document.querySelectorAll('.chartcol .stock-info.bare .si-row')].map((r) => r.textContent));
+  check('smoothness: an index’s chart has that row alone', alone.length === 1 && /^Smoothness.* · D$/.test(alone[0]), alone.join(' | '));
+  if (shotDir) await index.page.screenshot({ path: `${shotDir}/index-mock.png` });
+  await index.context.close();
 
   const { context, page, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'minervini' }, async () => null);
   await page.waitForSelector('.sc-row', { timeout: 10_000 });
@@ -3858,23 +3891,20 @@ async function smoothnessFlow(browser) {
   check('smoothness: sorts, the smoothest first', sorted.every((v, i) => !i || v <= sorted[i - 1]), sorted.join(' '));
   const btn = page.locator('.sc .sm-btn');
   await btn.click();
-  if (shotDir) await page.screenshot({ path: `${shotDir}/screener-menu.png` });
+  if (shotDir) await page.screenshot({ path: `${shotDir}/screener-mock.png` });
   await page.locator('.sm-menu').getByLabel('Hide choppy stocks').check();
   const kept = await column(5);
   check('smoothness: hidden, the choppy, the falling and the hard to trade; the rest and the new stay', kept.join(' ') === '88 88 48 48 – –' && /^8 choppy hidden/.test(await btn.innerText()), `${kept.join(' ')} · ${await btn.innerText()}`);
   await page.locator('.sm-menu').getByLabel('Smoothness at least').fill('60');
   await page.keyboard.press('Tab');
-  check('smoothness: at least 60 over the year', (await column(5)).join(' ') === '88 88', (await column(5)).join(' '));
-  await page.locator('.sm-menu').getByLabel('6-month column').check();
-  check('smoothness: the six months a column of their own', (await column(6)).join(' ') === '28 28' && (await page.locator('.sc-head').innerText()).includes('6M'), (await column(6)).join(' '));
+  check('smoothness: at least 60', (await column(5)).join(' ') === '88 88', (await column(5)).join(' '));
   await page.reload();
   await page.waitForSelector('.sc-row', { timeout: 15_000 });
   check('smoothness: kept over a reload', (await column(5)).join(' ') === '88 88', (await column(5)).join(' '));
   await page.locator('.sc .sm-btn').click();
   await page.locator('.sm-menu button', { hasText: 'Show every stock' }).click();
   await page.keyboard.press('Escape');
-  check('smoothness: every stock back, the column left', (await page.locator('.sc-row').count()) === 14 && (await page.locator('.sc-list.sc-six').count()) === 1 && (await page.locator('.sm-menu').count()) === 0);
-  if (shotDir) await page.screenshot({ path: `${shotDir}/screener.png` });
+  check('smoothness: every stock back', (await page.locator('.sc-row').count()) === 14 && (await page.locator('.sm-menu').count()) === 0);
   check('smoothness: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 

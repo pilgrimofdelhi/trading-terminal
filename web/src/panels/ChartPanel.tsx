@@ -513,8 +513,8 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
   const tradesOn = () => (look().trades ?? '1') === '1';
 
   // ---------------------------------------------------------------- stock info
-  // An Indian stock's info box at the top right of the price pane (components/ChartInfo,
-  // loaded with the first that shows it); every field turned off, it hides and says so here.
+  // The info box at the top right of the price pane (components/ChartInfo, loaded with the first
+  // that shows it): an Indian stock's facts, and the Smoothness of any chart's own bars; every field turned off, it hides and says so here.
   const [infoEmpty, setInfoEmpty] = createSignal(false);
   const hoveredEvent = () => {
     const at = legend()?.event;
@@ -2010,7 +2010,7 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
 
   const editStudy = (study: string) => setStudyEditing({ panelId: id, id: study });
 
-  const infoAdded = () => !splitList(props.panel.removed).includes(INFO_BOX);
+  const infoAdded = () => (stockExchange(market()) || !(props.training || props.study)) && !splitList(props.panel.removed).includes(INFO_BOX);
 
   /** The built-in layers with a row in the legend. */
   const layers = () => {
@@ -2763,9 +2763,9 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
           <Show when={editing() === null && !typing() && also().length === 0 && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} near={pickedBox()} onRestyle={(patch) => restyle(d(), patch)} onType={() => typeIn(d(), false)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
-          {/* An Indian stock's info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
-          <Show when={infoAdded() && !props.panel.infoShut && stockExchange(market())}>
-            <ChartInfo market={market()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
+          {/* The info box, where it was put on the price pane (lib/stock-info, lib/info-place); "Info" in the header shows and hides it. */}
+          <Show when={infoAdded() && !props.panel.infoShut}>
+            <ChartInfo sid={sid} market={market()} timeframe={timeframe()} bars={bars()} replaying={replaying()} last={price()?.price} events={eventList()} room={infoRoom()} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
           </Show>
           <Show when={look().trends === '1' && !tpoShown() && !footprintOn()}>
             <TrendLayer sid={sid} market={market()} bars={bars()} look={look()} replay={replayAt()} />
@@ -2930,8 +2930,8 @@ export function ChartPanel(props: { panel: ChartPanelState; study?: boolean; tra
             </Show>
             <Show when={!props.panel.legendShut}>
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label), layer.id)} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
-              {/* An Indian stock's info box: an indicator of the picker's (INFO_BOX), hidden, set and taken off here. */}
-              <Show when={stockExchange(market()) && infoAdded()}>
+              {/* The info box: an indicator of the picker's (INFO_BOX), hidden, set and taken off here. */}
+              <Show when={infoAdded()}>
                 <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onRemove={() => removeLayer(INFO_BOX)} onSettings={() => editStudy(INFO_BOX)} />
               </Show>
             </Show>

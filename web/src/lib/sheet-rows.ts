@@ -21,7 +21,7 @@ export interface SheetRow {
   rs: number | null;
   rvol: number | null;
   delivery: number | null;
-  /** How steadily it moved over the year; servers before it was added send none. */
+  /** How cleanly it got here, of daily bars; servers before it was added send none. */
   smooth?: Smoothness | null;
   /** The newest day's range: a stock that made its high (or low) that day. */
   dayHigh: number | null;
@@ -302,7 +302,8 @@ export function sheetCsv(rows: readonly SheetRow[], ext: Extreme, quality?: Read
     'Day change %',
     'Smoothness',
     'Smoothness word',
-    'Smoothness 6M',
+    'Swings',
+    'Swing depth %',
     'Market',
   ];
   const lines = rows.map((r, i) => {
@@ -332,7 +333,8 @@ export function sheetCsv(rows: readonly SheetRow[], ext: Extreme, quality?: Read
       round2(r.change),
       r.smooth?.score ?? null,
       r.smooth ? `${r.smooth.word}${r.smooth.score === null || r.smooth.way === 'rising' ? '' : `, ${r.smooth.way}`}` : null,
-      r.smooth?.six ?? null,
+      r.smooth?.score == null ? null : r.smooth.count,
+      r.smooth?.score == null ? null : round2(r.smooth.deep),
       r.market,
     ]
       .map(csvCell)

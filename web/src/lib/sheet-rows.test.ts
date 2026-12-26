@@ -124,9 +124,9 @@ Deno.test('CSV cells are escaped, and formulas kept as text', () => {
   const csv = sheetCsv([row({ name: 'Bajaj, Auto', mcap: 123456.78 })], 'ath');
   const [head, line] = csv.split('\r\n');
   assert(head!.startsWith('#,Stock,Symbol,Price,Market cap (Rs cr),From ATH %,At ATH,1M %,3M %,Sales YoY %,Profit YoY %'));
-  assertEquals(line, '1,"Bajaj, Auto",AAA,100,123456.78,-16.67,no,5,10,20,30,Sep 2026,80,1.5,25,15,110,60,120,40,1,,,,index:AAA_NS');
-  const smooth = { score: 78, word: 'Smooth', way: 'falling' as const, straight: 80, pullback: 78, progress: 75, dip: 5, stuck: 0, six: 53, six_word: 'Average' };
-  assert(sheetCsv([row({ smooth })], 'ath').includes(',78,"Smooth, falling",53,index:AAA_NS'));
+  assertEquals(line, '1,"Bajaj, Auto",AAA,100,123456.78,-16.67,no,5,10,20,30,Sep 2026,80,1.5,25,15,110,60,120,40,1,,,,,index:AAA_NS');
+  const smooth = { score: 72, word: 'Smooth', way: 'falling' as const, straight: 95, swings: 57, depth: 81, since: 0, moved: -20, count: 3, deep: 9.7, rest: 15, from: 0, bars: 250, stuck: 0 };
+  assert(sheetCsv([row({ smooth })], 'ath').includes(',72,"Smooth, falling",3,9.7,index:AAA_NS'));
   // With setup quality shown on the Screener: a Quality % column after RVol, empty for a stock without one.
   const [qHead, qLine] = sheetCsv([row({ name: 'Bajaj, Auto', mcap: 123456.78 })], 'ath', { 'index:AAA_NS': 41.5 }).split('\r\n');
   assert(qHead!.includes(',RS,RVol x,Quality %,P/E,'));

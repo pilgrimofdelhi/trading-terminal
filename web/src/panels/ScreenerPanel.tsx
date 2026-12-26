@@ -57,7 +57,7 @@ export interface Screen {
   market?: string;
 }
 
-type SortKey = 'screen' | 'change' | 'vol_ratio' | 'rs' | 'close' | 'quality' | 'smooth' | 'six';
+type SortKey = 'screen' | 'change' | 'vol_ratio' | 'rs' | 'close' | 'quality' | 'smooth';
 
 export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   const [aboutOpen, setAboutOpen] = createSignal(false);
@@ -95,15 +95,14 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   // A sector this exchange's screens do not have (chosen on NSE, then BSE picked) filters nothing, as its picker shows.
   const shownSector = () => (sectorsHere().includes(sector()) ? sector() : '');
   const inSector = createMemo(() => (screen()?.hits ?? []).filter((h) => !shownSector() || h.sector === shownSector()));
-  const six = () => smoothFilter().six;
   const hits = createMemo(() => {
     const list = inSector().filter((h) => keeps(smoothFilter(), h.smooth));
     const key = sort();
     if (key === 'quality') {
       const rows = qual()?.rows ?? {};
       list.sort((a, b) => (rows[b.market]?.q ?? -1) - (rows[a.market]?.q ?? -1));
-    } else if (key === 'smooth' || key === 'six') {
-      const of = (h: ScreenHit) => (key === 'six' ? h.smooth?.six : h.smooth?.score) ?? -1;
+    } else if (key === 'smooth') {
+      const of = (h: ScreenHit) => h.smooth?.score ?? -1;
       list.sort((a, b) => of(b) - of(a));
     } else if (key !== 'screen') list.sort((a, b) => (b[key] ?? -1) - (a[key] ?? -1));
     return list;
@@ -230,7 +229,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
             <For each={sectorsHere()}>{(s) => <option value={s} selected={s === shownSector()}>{s}</option>}</For>
           </select>
         </Show>
-        <SmoothFilterButton hidden={inSector().length - hits().length} column />
+        <SmoothFilterButton hidden={inSector().length - hits().length} />
         <span class="spacer" />
         <MarketNote feed={feed} exchange={props.panel.exchange} lead={asOf()} tip={`The trading day the screens ran on${builtAt() && !feed.live() ? `, built ${builtAt()} IST` : ''}.`} after={builtAt() ? `built ${builtAt()}` : undefined} />
         <button class="iconbtn" data-tip="Copy these stocks’ tickers (as filtered and sorted) for the Trade Plan’s Paste shortlist" aria-label={tl('Copy tickers')} disabled={!hits().length} onClick={() => void copy()}>
@@ -322,7 +321,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           </div>
         )}
       </Show>
-      <div class="sc-list" classList={{ 'sc-q': qOn(), 'sc-six': six() }}>
+      <div class="sc-list" classList={{ 'sc-q': qOn() }}>
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Screens not loaded:')} {failed()}</div>}>
           <Show when={got()} fallback={<div class="empty">{tl('Reading the screens')}</div>}>
             <div class="sc-head">
@@ -331,8 +330,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
               {head('change', tl('Chg%'), 'Sort by the day’s change')}
               {head('vol_ratio', tl('Vol×'), live() ? 'Sort by today’s volume so far over the 50-day average of whole days' : 'Sort by volume over its 50-day average')}
               {head('rs', 'RS', 'Sort by relative strength, 1 to 99: the year’s weighted performance ranked among all liquid stocks')}
-              {head('smooth', tl('Smooth'), 'Sort by Smoothness, 0 to 100: how steadily it moved over the last year. 100 is a clean grind, 0 whips up and down; ↓ after a stock that fell')}
-              <Show when={six()}>{head('six', '6M', 'Sort by Smoothness over the last six months alone')}</Show>
+              {head('smooth', tl('Smooth'), 'Sort by Smoothness, 0 to 100: how cleanly it got here on the daily chart, bottom to top. 100 is a clean grind, 0 whips up and down; ↓ after a stock that fell')}
               <Show when={qOn()}>{head('quality', tl('Quality'), `Sort by setup quality: how often setups like this one reached +2× a normal move before −1× in the past${live() ? ', as of the last close' : ''} (the average: ${Math.round(qual()?.baseRate ?? 0)}%)`)}</Show>
               <span class="sc-note-h">{tl('Why')}</span>
             </div>
@@ -354,9 +352,6 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                   </span>
                   <span class="num r" classList={{ bull: (h().rs ?? 0) >= 80 }}>{h().rs ?? '–'}</span>
                   <SmoothCell of={h().smooth} />
-                  <Show when={six()}>
-                    <SmoothCell of={h().smooth} six />
-                  </Show>
                   <Show when={qOn()}>
                     <QualityCell row={qual()?.rows[h().market]} base={qual()?.baseRate ?? null} />
                   </Show>

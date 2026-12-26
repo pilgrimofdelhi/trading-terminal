@@ -1,29 +1,37 @@
 /**
- * Smoothness as the page words it: how steadily a stock moved over the last
- * year, 0 to 100, worked out by the server (crates/screens smooth.rs) and sent
- * with every stock's health and every screen's hit. Here only its words, its
+ * Smoothness as the page words it: how cleanly a stock got here, bottom to
+ * top, 0 to 100 (crates/screens smooth.rs). The server sends it, of daily bars,
+ * with every stock's health and every screen's hit; a chart of another
+ * timeframe measures its own bars (lib/smooth-bars). Here its words, its
  * tooltip and the lists' one filter ("Hide choppy stocks"), kept in this
  * browser and off until asked for.
  */
 import { createSignal } from 'solid-js';
 import { readJson, writePref } from './prefs';
+import { tfLabel } from './timeframes';
 
 export interface Smoothness {
-  /** 0 to 100, higher smoother; null for a stock too new or rarely traded (`word` says which). */
+  /** 0 to 100, higher smoother; null with too few bars (`word` says why). */
   score: number | null;
   word: string;
   way: 'rising' | 'falling' | 'sideways';
   /** The three parts, 0 to 100 each. */
   straight: number;
-  pullback: number;
-  progress: number;
-  /** How far under its last high it typically stood, in percent. */
-  dip: number;
-  /** Percent of the days it could not be traded. */
+  swings: number;
+  depth: number;
+  /** The move it is told of: since when (epoch ms), how far in percent, */
+  since: number;
+  moved: number;
+  /** how many swings against it, and how deep they typically were, in percent. */
+  count: number;
+  deep: number;
+  /** Percent the rest of the bars weigh. */
+  rest: number;
+  /** The first bar read, and how many. */
+  from: number;
+  bars: number;
+  /** Percent of the bars it could not be traded in. */
   stuck: number;
-  /** The last six months alone. */
-  six: number | null;
-  six_word: string | null;
 }
 
 const RAISED = ['Very smooth', 'Smooth'];
@@ -32,43 +40,42 @@ const CHOPPY = ['Choppy', 'Very choppy', 'Hard to trade'];
 /** Green for a smooth riser, red for a choppy stock, plain for the rest: a smooth fall is no good thing. */
 export const smoothTone = (s: Smoothness | null | undefined): 'up' | 'down' | undefined => (!s || s.score === null ? undefined : CHOPPY.includes(s.word) ? 'down' : RAISED.includes(s.word) && s.way === 'rising' ? 'up' : undefined);
 
-/** `Smooth · 78`, `Smooth, falling · 78`, `— · too new`. */
-export const smoothText = (s: Smoothness): string => (s.score === null ? `— · ${s.word.toLowerCase()}` : `${s.word}${s.way === 'rising' ? '' : `, ${s.way}`} · ${s.score}`);
+/** `Smooth · 72 · D`, `Smooth, falling · 72 · 5m`, `— · too new`: the timeframe it was measured on last. */
+export const smoothText = (s: Smoothness, tf = '1d'): string => `${s.score === null ? `— · ${s.word.toLowerCase()}` : `${s.word}${s.way === 'rising' ? '' : `, ${s.way}`} · ${s.score}`} · ${tfLabel(tf)}`;
 
-/** What it means and what it is made of, in a few sentences. */
-export function smoothTip(s: Smoothness | null | undefined): string {
-  const what = 'Smoothness: how steadily it moved over the last year. 100 is a clean grind, 0 whips up and down';
+const NAMES: Record<string, string> = { '1d': 'daily', '1w': 'weekly', '1M': 'monthly' };
+const dayOf = (ms: number) => new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+/** What it means and what it is made of, in a few sentences. `at` writes a bar's time, on a chart of minutes or hours; `nights`: its market closes between sessions. */
+export function smoothTip(s: Smoothness | null | undefined, tf = '1d', at = dayOf, nights = false): string {
+  const what = `Smoothness on the ${NAMES[tf] ?? tf} chart: how cleanly it got here, bottom to top, 0 to 100`;
   if (!s) return `${what}. Not worked out for this stock yet`;
-  if (s.score === null) return `${what}. ${s.word === 'Too new' ? 'No figure yet: it needs about six months of trading days' : 'No figure: it trades on too few days'}`;
+  if (s.score === null) return `${what}. ${s.word === 'Rarely traded' ? 'No figure: it trades on too few days' : `No figure yet: only ${s.bars} bars`}`;
   const falling = s.way === 'falling';
-  const parts = [
-    `straightness ${s.straight} (how close it kept to one steady line)`,
-    `${falling ? 'bounces' : 'pullbacks'} ${s.pullback} (typically ${s.dip.toFixed(0)}% ${falling ? 'over its last low' : 'under its last high'})`,
-    `progress ${s.progress} (how much of the ground it covered it kept)`,
-  ];
-  const stuck = s.stuck > 2 ? ` It could not be traded on ${s.stuck.toFixed(0)}% of the days (one price all day, as when locked at its circuit, or no trade), which counts against it.` : '';
-  const six = s.six === null ? '' : ` Last 6 months: ${s.six_word} · ${s.six}.`;
-  return `${what}. This one: ${smoothText(s)}. Each of 100: ${parts.join(', ')}.${stuck}${six} It does not say how far a stock goes, nor how wide its days are (ADR)`;
+  const pct = (v: number) => `${Math.abs(v).toFixed(Math.abs(v) < 10 ? 1 : 0)}%`;
+  const against = falling ? 'bounce' : 'swing';
+  const told = `${s.moved < 0 ? 'Down' : 'Up'} ${pct(s.moved)} since ${s.rest > 50 ? '' : falling ? 'its high on ' : 'its low on '}${at(s.since)}, with ${s.count === 0 ? `no real ${against} against it` : `${s.count} ${against}${s.count === 1 ? '' : 's'} against it, ${s.count === 1 ? '' : 'typically '}${pct(s.deep)} ${falling ? 'high' : 'deep'}`}.`;
+  const parts = `Straightness ${s.straight}: how close to one steady line. Swings ${s.swings}: how many and how deep, for the ground gained. Depth ${s.depth}: how near its ${falling ? 'low' : 'high'} it stayed.`;
+  const read = `Read over ${s.bars} bars, since ${at(s.from)}; ${s.rest > 50 ? `the move under way is short or has not made up its last fall, so all of it counts` : `what came before the move counts ${s.rest}%`}.${nights ? ' A night’s gap counts as one bar’s move.' : ''}`;
+  const stuck = s.stuck > 5 ? ` It could not be traded in ${s.stuck.toFixed(0)}% of them (one price all through, as when locked at its circuit, or no trade).` : '';
+  return `${what}. ${told} ${parts} ${read}${stuck}`;
 }
 
 // ---------------------------------------------------------------- the lists' filter
 export interface SmoothFilter {
   /** Hide choppy stocks. */
   hide: boolean;
-  /** At least this over the year, and over six months. */
+  /** At least this. */
   min: number | null;
-  min6: number | null;
-  /** The six months as a column of their own. */
-  six: boolean;
 }
 const KEY = 'smooth-filter';
-export const OFF: SmoothFilter = { hide: false, min: null, min6: null, six: false };
+export const OFF: SmoothFilter = { hide: false, min: null };
 
 const least = (v: unknown): number | null => (typeof v === 'number' && v > 0 && v <= 100 ? Math.round(v) : null);
 /** A kept filter read back; anything else is off. */
 export function readFilter(raw: unknown): SmoothFilter {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return { hide: r.hide === true, min: least(r.min), min6: least(r.min6), six: r.six === true };
+  return { hide: r.hide === true, min: least(r.min) };
 }
 
 const [filter, setSignal] = createSignal(readFilter(readJson(KEY)));
@@ -79,7 +86,7 @@ export function setSmoothFilter(change: Partial<SmoothFilter>): void {
   writePref(KEY, JSON.stringify(next));
 }
 
-export const filterOn = (f: SmoothFilter): boolean => f.hide || f.min !== null || f.min6 !== null;
+export const filterOn = (f: SmoothFilter): boolean => f.hide || f.min !== null;
 
 /**
  * Whether a list keeps a stock. Smooth means smooth and rising: a smooth fall
@@ -88,6 +95,6 @@ export const filterOn = (f: SmoothFilter): boolean => f.hide || f.min !== null |
  */
 export function keeps(f: SmoothFilter, s: Smoothness | null | undefined): boolean {
   if (!filterOn(f)) return true;
-  if (!s || s.score === null) return f.min === null && f.min6 === null && (!s || s.word === 'Too new');
-  return s.way === 'rising' && !(f.hide && CHOPPY.includes(s.word)) && s.score >= (f.min ?? 0) && (s.six ?? -1) >= (f.min6 ?? -1);
+  if (!s || s.score === null) return f.min === null && (!s || s.word === 'Too new');
+  return s.way === 'rising' && !(f.hide && CHOPPY.includes(s.word)) && s.word !== 'Hard to trade' && s.score >= (f.min ?? 0);
 }

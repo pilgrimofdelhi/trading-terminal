@@ -1068,10 +1068,9 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .sc-about.open { white-space: normal; }
 .sc-about-more { color: var(--text); }
 .sc-list, .br-list { position: relative; flex: 1; min-height: 0; overflow: auto; }
-.sc-head, .sc-row { display: grid; grid-template-columns: minmax(84px, 1.1fr) 64px 58px 42px 30px 44px var(--sc-six,) var(--sc-q,) minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.sc-head, .sc-row { display: grid; grid-template-columns: minmax(84px, 1.1fr) 64px 58px 42px 30px 44px var(--sc-q,) minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
 .sc-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
 .sc-sort { padding: 0; color: inherit; background: none; border: 0; font: inherit; text-align: right; cursor: pointer; }
-.sc-six { --sc-six: 28px; }
 .sm-menu { width: 250px; max-width: calc(100vw - 8px); padding: 6px 10px; }
 .sm-menu .dnote { margin: 4px 0; white-space: normal; line-height: 1.4; }
 .dinput.sm-min { width: 64px; }
@@ -1084,7 +1083,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .sc-row .r { text-align: right; }
 .sc-note, .sc-note-h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-note { color: var(--dim); }
-@container (max-width: 380px) { .sc-head, .sc-row { grid-template-columns: minmax(64px, 1fr) 58px 52px 26px 44px var(--sc-six,) var(--sc-q,); } .sc-head > :nth-child(4), .sc-row > :nth-child(4), .sc-note, .sc-note-h { display: none; } }
+@container (max-width: 380px) { .sc-head, .sc-row { grid-template-columns: minmax(64px, 1fr) 58px 52px 26px 44px var(--sc-q,); } .sc-head > :nth-child(4), .sc-row > :nth-child(4), .sc-note, .sc-note-h { display: none; } }
 /* Holdings: the sums, the benchmark, the allocation, then a row a holding. */
 .hd { container-type: inline-size; }
 .hd-stop { max-width: 190px; }
@@ -2509,6 +2508,10 @@ table.venues tr.off td { color: var(--dim); }
 /* Never wider than the plot left of the price axis (`--si-side`, how far in it stands), nor taller than the chart: it scrolls. */
 .stock-info { position: absolute; top: 34px; z-index: 4; min-width: min(200px, calc(100% - var(--si-side, 8px) - 8px)); max-width: min(290px, calc(100% - var(--si-side, 8px) - 8px)); max-height: calc(100% - 44px); overflow-y: auto; scrollbar-width: thin; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface) 90%, transparent); font-size: 0.6875rem; line-height: 1.5; backdrop-filter: blur(4px); }
 .stock-info .si-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+/* An index's or a coin's: its one row, the close button at its end. */
+.stock-info.bare { display: flex; flex-direction: row-reverse; align-items: center; gap: 8px; min-width: 0; }
+.stock-info.bare .si-head { margin: 0; }
+.stock-info.bare .si-class { display: none; }
 .stock-info .si-class { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stock-info .si-row { display: flex; justify-content: space-between; gap: 10px; }
 .stock-info .si-row span { flex: none; }

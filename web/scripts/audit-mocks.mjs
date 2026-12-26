@@ -139,8 +139,8 @@ const SMOOTH_WORDS = [['Very smooth', 88], ['Choppy', 31], ['Smooth', 67], ['Ave
 const smoothOf = (k) => {
   const [word, score] = SMOOTH_WORDS[k % SMOOTH_WORDS.length];
   return score === null
-    ? { score, word, way: 'sideways', straight: 0, pullback: 0, progress: 0, dip: 0, stuck: 0, six: null, six_word: null }
-    : { score, word, way: k % 7 === 2 ? 'falling' : 'rising', straight: Math.min(100, score + 6), pullback: score, progress: Math.max(0, score - 9), dip: +(25 - score / 5).toFixed(1), stuck: word === 'Hard to trade' ? 27.5 : 0, six: (score + 40) % 100, six_word: 'Average' };
+    ? { score, word, way: 'sideways', straight: 0, swings: 0, depth: 0, since: NOW - 60 * DAY, moved: 0, count: 0, deep: 0, rest: 0, from: NOW - 60 * DAY, bars: 41, stuck: 0 }
+    : { score, word, way: k % 7 === 2 ? 'falling' : 'rising', straight: Math.min(100, score + 6), swings: Math.max(0, score - 9), depth: score, since: NOW - 280 * DAY, moved: k % 7 === 2 ? -31.5 : 84.2, count: 7 - Math.round(score / 15), deep: +(25 - score / 5).toFixed(1), rest: 15, from: NOW - 364 * DAY, bars: 250, stuck: word === 'Hard to trade' ? 27.5 : 0 };
 };
 
 function health([sym, industry, sector, themes], i) {
