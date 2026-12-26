@@ -58,7 +58,7 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
   {
     name: 'Volume bars',
     items: [
-      { key: 'trLoud', name: 'Above-average volume', tip: 'Colors the volume bars that beat their 50-bar average. Very tall bars are cut short so the rest stay readable', on: true },
+      { key: 'trLoud', name: 'Above-average volume', tip: 'Colours the volume bars that beat their 50-bar average. Very tall bars are cut short so the rest stay readable', on: true },
       { key: 'trLoudUp', name: 'Up on high volume', tip: 'Closed higher on above-average volume. Buyers were in control', on: true, ink: 'inkBull2' },
       { key: 'trLoudDown', name: 'Down on high volume', tip: 'Closed lower on above-average volume. Sellers were in control', on: true, ink: 'inkBear2' },
     ],
@@ -76,29 +76,29 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
     items: [
       { key: 'trBreadth', name: 'Market breadth', tip: 'How much of the market is taking part: the share of stocks above their 20, 50 and 200-day averages', on: true, styles: [
         ['score', 'One score', 'One number for market health. Above 50 is healthy, below 50 is weak'],
-        ['heat', 'Heat rows', 'One row per average. The stronger the color, the stronger the reading. The top row usually turns first'],
+        ['heat', 'Heat rows', 'One row per average. The stronger the colour, the stronger the reading. The top row usually turns first'],
         ['phase', 'Market phase', 'Strong: over half of all stocks are above both their 20 and 200-day averages. Pullback: only the 200-day. Recovering: only the 20-day. Weak: neither'],
         ['lines', 'Three lines', 'A separate line for each average'],
       ] },
-      { key: 'trGood', name: 'Good market', tip: 'The color for healthy readings in the strips below the chart', on: true, ink: 'bull' },
-      { key: 'trPoor', name: 'Poor market', tip: 'The color for weak readings in the strips below the chart', on: true, ink: 'bear' },
+      { key: 'trGood', name: 'Good market', tip: 'The colour for healthy readings in the strips below the chart', on: true, ink: 'bull' },
+      { key: 'trPoor', name: 'Poor market', tip: 'The colour for weak readings in the strips below the chart', on: true, ink: 'bear' },
       { key: 'tr20', name: 'Above the 20-day', tip: 'The share of stocks in a short-term uptrend', on: false, ink: 'study2', width: 1, line: 0, only: 'lines' },
       { key: 'tr50', name: 'Above the 50-day', tip: 'The share of stocks in a medium-term uptrend', on: true, ink: 'study0', width: 2, line: 0, only: 'lines' },
       { key: 'tr200', name: 'Above the 200-day', tip: 'The share of stocks in a long-term uptrend', on: false, ink: 'study1', width: 1, line: 0, only: 'lines' },
       { key: 'trMovers', name: '4% movers', tip: 'How many stocks jumped or dropped 4% or more in a day. On longer timeframes, the daily average', on: false, styles: [
         ['both', 'Up and down', 'Stocks up 4% above the line, stocks down 4% below it'],
-        ['heat', 'Heat rows', 'Rows for stocks up 4%, down 4% and the difference. The stronger the color, the bigger the number'],
+        ['heat', 'Heat rows', 'Rows for stocks up 4%, down 4% and the difference. The stronger the colour, the bigger the number'],
         ['columns', 'Delta, columns', 'Stocks up 4% minus stocks down 4%, day by day'],
         ['line', 'Delta, line', 'Stocks up 4% minus stocks down 4%, smoothed over 10 days'],
       ] },
-      { key: 'trUp4', name: 'Up 4%', tip: 'The color for stocks up 4% or more', on: true, ink: 'study0', only: 'both' },
-      { key: 'trDown4', name: 'Down 4%', tip: 'The color for stocks down 4% or more', on: true, ink: 'ema200', only: 'both' },
+      { key: 'trUp4', name: 'Up 4%', tip: 'The colour for stocks up 4% or more', on: true, ink: 'study0', only: 'both' },
+      { key: 'trDown4', name: 'Down 4%', tip: 'The colour for stocks down 4% or more', on: true, ink: 'ema200', only: 'both' },
       { key: 'trGrowth', name: 'Sales and profit growth', tip: 'Growth compared with the same period a year ago, shown from the day the results were known. If that day is not on record, an estimate is used. Quarterly where available, otherwise yearly', on: true, styles: [
         ['heat', 'Heat rows', 'One row for sales and one for profit, with the growth figure in each box'],
         ['columns', 'Columns', 'A pair of columns for each set of results. Taller means faster growth, capped at 150%'],
       ] },
-      { key: 'trSales', name: 'Sales', tip: 'Show sales growth. The color is for the Columns style', on: true, ink: 'study0' },
-      { key: 'trProfit', name: 'Profit', tip: 'Show profit growth. The color is for the Columns style', on: true, ink: 'ema200' },
+      { key: 'trSales', name: 'Sales', tip: 'Show sales growth. The colour is for the Columns style', on: true, ink: 'study0' },
+      { key: 'trProfit', name: 'Profit', tip: 'Show profit growth. The colour is for the Columns style', on: true, ink: 'ema200' },
     ],
   },
 ];

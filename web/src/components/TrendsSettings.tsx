@@ -83,7 +83,7 @@ export default function TrendsSettings(props: {
                         </select>
                       </Show>
                       <Show when={props.get(`${i.key}C`)}>
-                        <button class="btn" data-tip="Go back to the theme color" onClick={() => props.set(`${i.key}C`, null)}>
+                        <button class="btn" data-tip="Go back to the theme colour" onClick={() => props.set(`${i.key}C`, null)}>
                           {tl('Theme’s')}
                         </button>
                       </Show>
