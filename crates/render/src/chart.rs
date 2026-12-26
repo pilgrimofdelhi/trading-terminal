@@ -3189,13 +3189,12 @@ impl Chart {
     }
 
     /// The scripts' bar marks on the price chart.
-    fn paint_bar_marks(&self, f: &mut Frame, price: &PaneView) {
-        let marks = self.bar_marks(price);
+    fn paint_bar_marks(&self, f: &mut Frame, price: &PaneView, marks: &[BarMark]) {
         if marks.is_empty() {
             return;
         }
         f.clip(Some(price.plot));
-        for m in &marks {
+        for m in marks {
             if let Some(look) = &m.trade {
                 self.paint_trade_mark(f, m, look, price.plot);
                 continue;
@@ -4180,6 +4179,10 @@ impl Chart {
         // The long EMA is worked out still, for what reads it, but no longer drawn: an EMA study of 200 is.
 
         // ---- studies, each in its pane
+        // Scripts' marks by the bars, then his own trades, which stand over all words.
+        let marks = self.bar_marks(&price);
+        let (scripts, own) = marks.split_at(marks.partition_point(|m| m.trade.is_none()));
+        let mut marked = false;
         for (index, study) in self.visible_studies() {
             let Some(pane) = self.panes.iter().find(|p| p.group == self.pane_group(study)) else { continue };
             f.clip(Some(pane.plot));
@@ -4335,6 +4338,11 @@ impl Chart {
                 }
             }
             if let Some(art) = study.art.as_ref() {
+                // The bars' marks go under words that stand by a bar: SETUP is read through no dot.
+                if !marked && pane.group == Group::Price && art.labels.iter().any(|l| l.place < 5) {
+                    marked = true;
+                    self.paint_bar_marks(f, &price, scripts);
+                }
                 self.paint_art(f, &pane, art);
             }
         }
@@ -4364,7 +4372,10 @@ impl Chart {
         }
 
         // ---- scripts' marks under and over the bars, from whatever pane they draw in
-        self.paint_bar_marks(f, &price);
+        if !marked {
+            self.paint_bar_marks(f, &price, scripts);
+        }
+        self.paint_bar_marks(f, &price, own);
 
         // ---- event marks: an announcement or a corporate action, a lettered disc at the foot
         if !self.event_marks.is_empty() {
@@ -8144,6 +8155,18 @@ mod tests {
         assert!(one > 0 && own(&mut c) == before - one, "{one} of {before}");
         c.set_hidden("ws");
         assert_eq!(own(&mut c), before, "hidden, the volume is its own again");
+    }
+
+    #[test]
+    fn a_script_s_words_by_a_bar_stand_over_the_marks_under_it() {
+        let mut c = chart();
+        let i = (c.candles().len() - 5) as f64;
+        let low = c.candles()[i as usize].low;
+        c.set_formula("ws", "Trends", "pane\t0\nlabel\t287454207\t0\t5\t1\t0\t●\nlabel\t1432778751\t0\t1\t1\t0\tSETUP\n", &[i, 0.0, i, low], false);
+        let frame = c.render(1_800_000_000_000);
+        let at = |k: [u8; 4]| frame.colors.chunks(4).enumerate().filter(move |(_, v)| *v == k).map(|(n, _)| n).collect::<Vec<_>>();
+        let (dot, words) = (at([0x11, 0x22, 0x33, 0xff]), at([0x55, 0x66, 0x77, 0xff]));
+        assert!(!dot.is_empty() && dot.last() < words.first(), "{:?} {:?}", dot.last(), words.first());
     }
 
     #[test]
