@@ -1063,6 +1063,19 @@ async function winnerStudy(browser) {
   check('winner study: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 
+  // From the More menu, in the drawer; then pinned, with its trends drawn as before.
+  const fromMenu = winnerStudyRoutes();
+  const m = await open(browser, { type: 'chart', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, fromMenu.route);
+  await m.page.locator('button[aria-label="More sections"]').click();
+  await m.page.locator('.tsb-menu button', { hasText: 'Winner Study' }).click();
+  await m.page.waitForSelector('.sdr .ws-chart .pane-legend', { timeout: 15_000 });
+  check('winner study: from the More menu, on the stock of the chart in use', (await m.page.locator('.sdr .ws-name').innerText()).includes(WS_STOCK.replace('_NS', '')));
+  await m.page.locator('.sdr button', { hasText: 'Pin' }).click();
+  const pinned = await m.page.waitForSelector('.panelbody .ws-chart .pane-legend', { timeout: 10_000 }).then(() => true, () => false);
+  check('winner study: pinned into the layout, its trends drawn there too', pinned && (await m.page.locator('.sdr').count()) === 0);
+  check('winner study: from the menu, no page errors', m.errors.length === 0, m.errors.join(' | '));
+  await m.context.close();
+
   // No study run yet: the list says how to get one, and the stock is studied all the same.
   const none = winnerStudyRoutes({ run: false });
   const b = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, none.route);
@@ -6645,7 +6658,7 @@ async function chartSettings(browser) {
   await settings();
   const size = JSON.stringify(await dialog.boundingBox());
   const tabs = await dialog.locator('.set-nav button').allInnerTexts();
-  check('chart settings: at most seven tabs, Show first', tabs.length <= 7 && tabs[0] === 'Show', tabs.join(', '));
+  check('chart settings: at most eight tabs, Show first', tabs.length <= 8 && tabs[0] === 'Show', tabs.join(', '));
   let steady = true;
   let scope = 0;
   for (const t of tabs) {

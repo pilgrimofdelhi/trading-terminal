@@ -5,7 +5,7 @@
  * theme change. In a bar replay it knows only what was known on the last bar.
  */
 import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from 'solid-js';
-import { send } from '../engine/client';
+import { engineRun, send } from '../engine/client';
 import type { ChartBars } from '../engine/protocol';
 import { errorText } from '../lib/api';
 import { tl } from '../lib/i18n';
@@ -23,8 +23,11 @@ export default function TrendLayer(props: { sid: string; market: string; bars: C
   const [got, setGot] = createSignal<{ market: string; history: History; weeks: MarketWeek[] } | null>(null);
   const [trouble, setTrouble] = createSignal('');
   const here = () => stockExchange(props.market) !== null || /^index:EYE_/.test(props.market);
-  send({ t: 'watchBars', id: props.sid, on: true, by: 'trends' });
+  // Once the chart it is in has made its engine's side, which it does on its own mount, after this one's; and again when the engine was started anew.
+  let gone = false;
+  createEffect(on(engineRun, () => queueMicrotask(() => !gone && send({ t: 'watchBars', id: props.sid, on: true, by: 'trends' }))));
   onCleanup(() => {
+    gone = true;
     send({ t: 'watchBars', id: props.sid, on: false, by: 'trends' });
     send({ t: 'pageDrawing', id: props.sid, list: [] });
   });

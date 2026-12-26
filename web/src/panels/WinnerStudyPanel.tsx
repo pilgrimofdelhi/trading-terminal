@@ -82,6 +82,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
 
   // ---------------------------------------------------------------- zoom
   /** The stretch asked for, until the chart has its bars. */
+  let host: HTMLDivElement | undefined;
   let aim: { from: number; to: number; deepened: boolean } | null = null;
   const go = () => {
     const x = untrack(h);
@@ -102,7 +103,10 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
       const x = untrack(h);
       send({ t: 'depth', id: slot, bars: (x?.weeks.length ?? 600) * (d.timeframe === '1w' ? 1 : 5) + 60 });
     }
-    send({ t: 'span', id: slot, from: Math.max(aim.from, d.from), to: aim.to });
+    // More bars than half a pixel each has room for: the newest of them, not the oldest.
+    const room = ((host?.clientWidth ?? 1200) - 130) * 2;
+    const newest = d.to - ((d.to - d.from) / d.bars) * room;
+    send({ t: 'span', id: slot, from: Math.max(aim.from, d.from, untrack(mode) === 'whole' ? newest : 0), to: aim.to });
     if (d.from <= aim.from + WEEK) aim = null;
   };
   createEffect(on(() => [h(), mode(), pick(), chart()?.timeframe], go));
@@ -297,7 +301,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
               <Show when={on_('trRests')}><span><i class="dash" style={{ 'border-color': swatch('trRests') }} />{tlf('Rest: {0} weeks or more without a new high', restOf(look()))}</span></Show>
               <Show when={on_('trPivot')}><span><i class="dot" style={{ background: swatch('trPivot') }} />{tl('Pocket pivot day')}</span></Show>
             </p>
-            <div class="ws-chart">
+            <div class="ws-chart" ref={host}>
               <Show when={market()} fallback={<p class="el-empty">{tl('Search a stock to see its trends.')}</p>}>
                 <Host panel={chart()} study />
               </Show>
