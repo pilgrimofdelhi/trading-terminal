@@ -768,7 +768,7 @@ fn last_step(dir: &Path) -> Option<f64> {
 async fn run(book: Arc<DepthBook>) {
     let mut tick = tokio::time::interval(Duration::from_millis(SAMPLE_MS as u64));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let (mut planned, mut flushed, mut pruned) = (i64::MIN, (book.now)(), i64::MIN);
+    let (mut planned, mut flushed, mut pruned) = (i64::MIN / 2, (book.now)(), i64::MIN / 2);
     let mut was_recording = false;
     loop {
         tick.tick().await;
