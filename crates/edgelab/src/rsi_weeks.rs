@@ -36,8 +36,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::data::{Day, DayBar, day_str};
-use crate::matrix::{holm, p_value};
-use crate::stats::bootstrap_blocks;
+use crate::stats::{bootstrap_blocks, holm, p_value};
 
 /// RSI's length, weeks.
 const LEN: usize = 14;

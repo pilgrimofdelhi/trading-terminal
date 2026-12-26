@@ -1,5 +1,5 @@
 //! How strong each stock of a list is against the others: the Trade Plan's
-//! "Keep strongest" and Edge Lab's test of it, by one definition.
+//! "Keep strongest", by one definition.
 //!
 //! Charting every pair A/B and asking who outperforms whom is, over one
 //! period, sorting by return: A/B rises exactly when A returned more than B.

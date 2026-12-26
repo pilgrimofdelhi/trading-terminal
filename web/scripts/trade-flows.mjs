@@ -126,17 +126,17 @@
  *
  * - Favourites bar: over a chart; gone while a section is open or a tab with no chart is shown, and back after.
  *
- * - Swing plans: Edge Lab from the bar's More menu, opened on its one button: no settings asked, one post, the progress in
- *   words, Stop; done, the answer first and the tables folded, each unfolded and read against the run's own figures; the
- *   file saved; a run the server had already done opened at once; a failure said (--plans-shot DIR).
- *
  * - Split alerts: an Indian stock's price alerts on a split's ex-date, in a page open since the day before: the first price
  *   of the new shares fires nothing, the alert says what it was set at, a true cross of the carried level is told.
- * - My exit plan: its button beside the swing plans' one, one post, its progress; done, the answer first and each table
- *   read against the run's own figures, by stop and by risk; the file saved (--my-exit-shot DIR).
- *
  * - My entry and exit: its button, one post, its progress; done, the answer first with the counts, the tables by setup
  *   and way in read against the run's own figures; the days a price tore apart named; the file saved (--my-entry-shot DIR).
+ *
+ * - Buying in parts: its button, one post, its progress; done, the question first, the ten plans against the run's own figures,
+ *   the accounts at 1% and at the same worst fall, the file saved (--parts-shot DIR).
+ *
+ * - Winners study: its button, one post, its progress; done, the scoreboard, the traits, the stages, the market and the
+ *   checklist against the run's own figures; the list filtered and sorted; a story opened, read week by week, as a table and
+ *   on the chart, and back to where the list was; a story the server cannot give; the file saved (--winners-shot DIR).
  *
  * - Tracking: the rules and how long it needs before Start, one post, begun with nothing yet, the first positions after an
  *   evening, never a verdict before its time, the file saved, ended and still read (--tracking-shot DIR).
@@ -173,7 +173,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { MOCK_TRADEBOOK } from './mock-tradebook.mjs';
-import { MOCK_MY_ENTRY, MOCK_MY_EXIT, MOCK_PLANS, MOCK_TRACK, MOCK_TRACKS } from './mock-plans.mjs';
+import { MOCK_MY_ENTRY, MOCK_PARTS, MOCK_TRACK, MOCK_TRACKS, MOCK_WINNER_STORIES, MOCK_WINNERS } from './mock-plans.mjs';
 import { MOCK_EXITS, MOCK_TRENDS, MOCK_WEEKLY_RSI } from './mock-exits.mjs';
 import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
@@ -645,22 +645,27 @@ async function manualTicket(browser) {
   await context.close();
 }
 
+/** Edge Lab's Run tab with the momentum portfolio: one run a double click, its results, a run deleted by a second click. */
 async function edgeLab(browser) {
   const { context, page, sent, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async (path) => {
     if (path === '/api/edgelab/runs') {
       await sleep(700);
-      return { body: { id: 'new-run' } };
+      return { body: { id: '20261217-071500-c3d4e5' } };
     }
     return null;
   });
-  await page.locator('.el-modes button', { hasText: 'Whole universe' }).click();
-  const run = page.locator('.el-run .el-btn.primary');
-  await run.waitFor({ timeout: 6000 });
+  const box = page.locator('.sp-run[data-mode=momentum]');
+  await box.waitFor({ timeout: 6000 });
+  check('edge lab: four tests, in their order', (await page.locator('.el-run .primary').allTextContents()).join(' | ') === 'Test buying in parts | Test my entry and exit | Run the winners study | Run the portfolio');
+  await box.locator('input[placeholder="10000000"]').fill('2500000');
+  const run = box.locator('.primary');
   await run.click();
   await run.click({ force: true }).catch(() => undefined);
-  await page.waitForTimeout(1200);
-  check('edge lab: a double click starts one run', (sent['/api/edgelab/runs'] ?? []).length === 1, `${(sent['/api/edgelab/runs'] ?? []).length} posts`);
+  await page.waitForSelector('.el-mom', { timeout: 6000 });
+  const posts = sent['/api/edgelab/runs'] ?? [];
+  check('edge lab: a double click starts one run, with what was typed', posts.length === 1 && posts[0].mode === 'momentum' && posts[0].momentum.topN === 25 && posts[0].settings.capital === 2_500_000, JSON.stringify(posts));
   // The run came back done at once: its results opened.
+  check('edge lab: the portfolios against NIFTY', (await page.locator('.el-mom .el-compare thead th').count()) === 6 && (await page.locator('.el-mom .el-svg path').count()) === 5);
   await page.locator('.el-tabs button', { hasText: 'Run' }).click();
   const x = page.locator('.el-run .el-x').first();
   await x.click();
@@ -671,144 +676,6 @@ async function edgeLab(browser) {
   await page.waitForTimeout(500);
   check('edge lab: the second click deletes', deletes() === 1);
   check('edge lab: no page errors', errors.length === 0, errors.join(' | '));
-  await context.close();
-}
-
-
-/** Edge Lab's swing plans, from the bar's More menu to the saved file, on the server's own answer (mock-plans.json). */
-async function swingPlans(browser) {
-  const dir = args.includes('--plans-shot') ? args[args.indexOf('--plans-shot') + 1] : null;
-  const ID = MOCK_PLANS.id;
-  const plans = MOCK_PLANS.result.plans;
-  let state = 'none';
-  const posts = [];
-  const { context, page, errors } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, {}, async (ctx) => {
-    await ctx.route('**/api/edgelab/runs**', async (route) => {
-      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
-      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-      if (method === 'POST' && url.endsWith('/cancel')) return (state = 'cancelled'), json({});
-      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = state === 'done' ? 'done' : 'running'), json({ id: ID }, 202);
-      const { result, config, ...meta } = MOCK_PLANS;
-      const now = { ...meta, status: state, error: state === 'failed' ? 'the server log names the place' : null };
-      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
-      return json(state === 'done' ? MOCK_PLANS : { ...now, config, result: null, progress: { phase: 'exits', done: 460, total: 2300, day: null, trades: 0 } });
-    });
-  });
-  await page.locator('.tsb .layout-at .tsb-btn').click();
-  await page.locator('.tsb-menu button', { hasText: 'Edge Lab' }).click();
-  const go = page.locator('.sp-go');
-  await go.waitFor({ timeout: 8000 });
-  check('swing plans: More opens Edge Lab on its one button', (await go.textContent()) === 'Run the whole-market test' && (await page.locator('.el-modes button').first().getAttribute('aria-checked')) === 'true' && (await page.locator('.el-run input:visible').count()) === 0);
-  if (dir) await page.screenshot({ path: `${dir}/run.png` });
-  await go.click();
-  await page.waitForSelector('.el-progress', { timeout: 6000 });
-  check('swing plans: one post, nothing to set', posts.length === 1 && JSON.stringify(posts[0]) === '{"mode":"plans","plans":{"capital":1000000,"riskPct":1}}', JSON.stringify(posts));
-  check('swing plans: its progress in words', (await page.locator('.el-progress').innerText()).includes('Trying the exits: 460 of 2300 stocks') && (await page.locator('.el-progress').getAttribute('aria-valuenow')) === '46');
-  await page.locator('.sp-run .el-btn', { hasText: 'Stop' }).click();
-  await go.waitFor({ timeout: 6000 });
-  check('swing plans: stopped, and it can be run again', state === 'cancelled');
-  state = 'failed';
-  await page.waitForTimeout(100);
-  state = 'none';
-  await go.click();
-  await page.waitForSelector('.el-progress', { timeout: 6000 });
-  state = 'done';
-  await page.waitForSelector('.sp-first', { timeout: 8000 });
-  check('swing plans: done, the answer opens by itself', /^One plan held up: buy a new uptrend, all on day one, and sell under the 50-day average/.test(await page.locator('.sp-first').innerText()) && (await page.locator('.sp-said li').count()) === 5);
-  const hints = await page.locator('.sp-hints li').allInnerTexts();
-  check('swing plans: at most four suggestions, each with a figure', hints.length > 0 && hints.length <= 4 && hints.every((h) => /\d/.test(h)), hints.join(' | '));
-  check('swing plans: the tables are folded', (await page.locator('.el-fold').count()) === 8 && (await page.locator('.el-fold[open]').count()) === 0);
-  if (dir) await page.screenshot({ path: `${dir}/answer.png` });
-  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
-  const signed = (v) => `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`;
-  for (const f of await page.locator('.el-fold > summary').all()) await f.click();
-  let t = await rows('.sp > details:first-of-type .sp-entries');
-  check('swing plans: the entries over six months, against random stocks', t.length === 5 && t.every((r, i) => r[1] === String(plans.entries[i].spans[1].n) && r[2] === `${signed(plans.entries[i].spans[1].ret)}%`) && t[4][7] === '–', t.map((r) => r.join(' ')).join(' | '));
-  await page.locator('.el-fold').first().locator('button', { hasText: '12 months' }).click();
-  t = await rows('.sp > details:first-of-type .sp-entries');
-  check('swing plans: and over twelve', t[0][1] === String(plans.entries[0].spans[2].n));
-  t = await rows('.sp-exits');
-  const step = (l, id) => l.find((s) => s.entry === id).rows;
-  check('swing plans: fourteen exits after the entry chosen', t.length === 14 && t.every((r, i) => r[6] === signed(step(plans.exits, plans.choice.entry)[i].aYear)), t.map((r) => `${r[0]} ${r[6]}`).join(' | '));
-  await page.locator('.el-fold', { has: page.locator('.sp-exits') }).locator('select').selectOption('doubled');
-  t = await rows('.sp-exits');
-  check('swing plans: and after another', t.every((r, i) => r[1] === String(step(plans.exits, 'doubled')[i].n)));
-  check('swing plans: buying back, building, the choice', (await rows('.sp-backs')).length === 8 && (await rows('.sp-builds')).length === 5 && (await rows('.sp-choice')).length === 3 && (await rows('.sp-checked')).length === 2);
-  t = await rows('.sp-accounts');
-  const later = t.map((r) => r[1]);
-  await page.locator('.el-fold button', { hasText: 'All years' }).click();
-  t = await rows('.sp-accounts');
-  check('swing plans: the accounts beside the index, later years first', t.length === 4 && later[0] === `${signed(plans.accounts[0].later.aYear)}%` && t[0][1] === `${signed(plans.accounts[0].whole.aYear)}%` && t[3][0] === 'NIFTY 50', later.join(' '));
-  if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
-  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
-  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
-  check('swing plans: the file, with the answer and every table', file.suggestedFilename() === `stonky-swing-plans-${plans.to}.md` && ['entries', 'exits', 'buying_back', 'building', 'choice', 'accounts', 'years'].every((n) => text.includes(`csv ${n}\n`)) && text.includes('One plan held up'), `${file.suggestedFilename()} ${text.length}`);
-  // Again, on the same day's prices: the server answers with the run it has, and it opens at once.
-  await page.locator('.el-tabs button', { hasText: 'Run' }).click();
-  await go.click();
-  await page.waitForSelector('.sp-first', { timeout: 6000 });
-  check('swing plans: the same day again is the same answer, at once', posts.length === 3);
-  check('swing plans: no page errors', errors.length === 0, errors.join(' | '));
-  await context.close();
-}
-
-/** Edge Lab's My exit plan, from its button to the saved file, on the server's own answer (mock-my-exit.json). */
-async function myExitPlan(browser) {
-  const dir = args.includes('--my-exit-shot') ? args[args.indexOf('--my-exit-shot') + 1] : null;
-  const plan = MOCK_MY_EXIT.result.exitPlan;
-  let state = 'none';
-  const posts = [];
-  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
-    await ctx.route('**/api/edgelab/runs**', async (route) => {
-      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
-      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = 'running'), json({ id: MOCK_MY_EXIT.id }, 202);
-      const { result, config, ...meta } = MOCK_MY_EXIT;
-      const now = { ...meta, status: state };
-      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
-      return json(state === 'done' ? MOCK_MY_EXIT : { ...now, config, result: null, progress: { phase: 'myexits', done: 1150, total: 2300, day: null, trades: 0 } });
-    });
-  });
-  const go = page.locator('.sp-mine:not(.sp-both)');
-  await go.waitFor({ timeout: 8000 });
-  check('my exit plan: its button beside the swing plans’', (await go.textContent()) === 'Test my exit plan' && (await page.locator('.sp-go').count()) === 1);
-  if (dir) await page.screenshot({ path: `${dir}/run.png` });
-  await go.click();
-  await page.waitForSelector('.el-progress', { timeout: 6000 });
-  check('my exit plan: one post', posts.length === 1 && posts[0].mode === 'exitPlan', JSON.stringify(posts));
-  check('my exit plan: its progress in words', (await page.locator('.el-progress').innerText()).includes('Selling by your plan and the others: 1150 of 2300 stocks'));
-  state = 'done';
-  await page.waitForSelector('.sp-first', { timeout: 8000 });
-  const said = await page.locator('.sp-said').innerText();
-  check('my exit plan: the answer opens, the date already looked at said', (await page.locator('.sp-said li').count()) === 7 && /already looked at once/.test(said) && !/undefined|NaN|\{\d/.test(said), said.slice(0, 200));
-  check('my exit plan: his entry in one sentence', /^A strong stock in an uptrend:/.test(await page.locator('.sp > p.sp-note').innerText()));
-  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
-  const signed = (v) => (Math.abs(v) < 0.05 ? v.toFixed(1).replace('-', '') : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`);
-  const row = (id) => plan.rows.find((r) => r.id === id);
-  const ids = [3, 4, 5, 6, 8, 10, 15].map((s) => `day${s}`).concat(['avg200', 'avg50', 'trail20', 'time12']);
-  let t = await rows('.xp-results');
-  check('my exit plan: every exit in its fixed order', t.length === 11 && t.every((r, i) => r[4] === `${signed(row(ids[i]).all.ret)}%`), t.map((r) => `${r[0]} ${r[4]}`).join(' | '));
-  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
-  t = await rows('.xp-back');
-  check('my exit plan: what was given back', t.length === 11 && t[7][4] === `${Math.round(row('avg200').back[0])}%` && t[7].at(-1) === '–', t[7].join(' '));
-  t = await rows('.xp-rule');
-  check('my exit plan: the 50-day rule begun later, beside his plan', t.length === 4 && t[0][0] === 'From the buy: your plan' && t[3][1] === `${signed(row('after50_5').all.ret)}%`, t.map((r) => r.join(' ')).join(' | '));
-  await page.locator('.el-fold', { has: page.locator('.xp-rule') }).locator('button', { hasText: '3%' }).click();
-  t = await rows('.xp-rule');
-  check('my exit plan: and with another stop', t[1][1] === `${signed(row('from10_3').all.ret)}%`);
-  check('my exit plan: endings, the close, before and after', (await rows('.xp-endings')).length === 11 && (await rows('.xp-close')).length === 7 && (await rows('.xp-sides'))[0].length === 9);
-  t = await rows('.xp-accounts');
-  const of = (id, risk) => plan.accounts.find((a) => a.id === id && a.risk === risk);
-  check('my exit plan: accounts, a fifth in a stock sizing the tight stops', t.length === 8 + plan.indices.length && t[0][1] === `${signed(of('day3', 1).later.aYear[1])}%` && t[0][5] === '20%' && t[0][6] === '0.60%', t[0].join(' '));
-  await page.locator('.el-fold button', { hasText: 'Risk 0.5%' }).click();
-  await page.locator('.el-fold button', { hasText: 'All years' }).click();
-  t = await rows('.xp-accounts');
-  check('my exit plan: at half the risk, over all years', t[3][1] === `${signed(of('day6', 0.5).whole.aYear[1])}%` && t[3][6] === '0.50%', t[3].join(' '));
-  if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
-  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
-  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
-  check('my exit plan: the file', file.suggestedFilename() === `stonky-my-exit-plan-${plan.to}.md` && ['exits', 'endings', 'before_after', 'accounts', 'indices'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
-  check('my exit plan: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -829,10 +696,10 @@ async function myEntryAndExit(browser) {
       return json(state === 'done' ? MOCK_MY_ENTRY : { ...now, config, result: null, progress: { phase: 'mysetups', done: 575, total: 2300, day: null, trades: 0 } });
     });
   });
-  const go = page.locator('.sp-both');
+  const go = page.locator('.sp-run[data-mode=entryPlan] .primary');
   await go.waitFor({ timeout: 8000 });
   if (dir) await page.screenshot({ path: `${dir}/run.png` });
-  check('my entry: its button after the two before it', (await go.textContent()) === 'Test my entry and exit' && (await page.locator('.sp-run .primary').count()) === 3);
+  check('my entry: its button', (await go.textContent()) === 'Test my entry and exit');
   await go.click();
   await page.waitForSelector('.el-progress', { timeout: 6000 });
   check('my entry: one post, its progress in words', posts.length === 1 && posts[0].mode === 'entryPlan' && (await page.locator('.el-progress').innerText()).includes('Buying and selling them your way: 575 of 2300 stocks'), JSON.stringify(posts));
@@ -866,6 +733,183 @@ async function myEntryAndExit(browser) {
   const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
   check('my entry: the file', file.suggestedFilename() === `stonky-my-entry-and-exit-${plan.to}.md` && ['setups', 'results', 'endings', 'before_after', 'accounts', 'indices', 'torn_prices'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
   check('my entry: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Edge Lab's Buying in parts, from its button to the saved file, on the server's own answer (mock-parts.json). */
+async function buyingInParts(browser) {
+  const dir = args.includes('--parts-shot') ? args[args.indexOf('--parts-shot') + 1] : null;
+  const plan = MOCK_PARTS.result.parts;
+  let state = 'none';
+  const posts = [];
+  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/runs**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = 'running'), json({ id: MOCK_PARTS.id }, 202);
+      const { result, config, ...meta } = MOCK_PARTS;
+      const now = { ...meta, status: state };
+      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
+      return json(state === 'done' ? MOCK_PARTS : { ...now, config, result: null, progress: { phase: 'parts', done: 575, total: 2300, day: null, trades: 0 } });
+    });
+  });
+  const go = page.locator('.sp-run[data-mode=parts] .primary');
+  await go.waitFor({ timeout: 8000 });
+  if (dir) await page.screenshot({ path: `${dir}/run.png` });
+  check('parts: its button is the first', (await page.locator('.sp-run .primary').first().textContent()) === 'Test buying in parts');
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  check('parts: one post, its progress in words', posts.length === 1 && posts[0].mode === 'parts' && (await page.locator('.el-progress').innerText()).includes('Buying and selling them in ten ways: 575 of 2300 stocks'), JSON.stringify(posts));
+  state = 'done';
+  await page.waitForSelector('.sp-first', { timeout: 8000 });
+  const [first, said, head] = [await page.locator('.sp-first').innerText(), await page.locator('.sp-said').innerText(), await page.locator('.sp .el-head').innerText()];
+  check('parts: the question first, then the 50% rally, and the fourth look at the top', /buying in parts with a 7% stop on the whole/.test(first) && said.startsWith('Is a 50% rally normal.') && head.includes('the fourth look at these years') && /fourth test on the same years/.test(said) && !/undefined|NaN|\{\d/.test(first + said), first);
+  await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const inR = (v) => `${Math.abs(v) < 0.005 ? '' : v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)}R`;
+  const signed = (v) => (Math.abs(v) < 0.05 ? v.toFixed(1).replace('-', '') : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`);
+  let t = await rows('.pt-results');
+  check('parts: the ten plans in R, one buy held against nothing', t.length === 10 && t.every((r, i) => r[2] === inR(plan.rows[i].all.r) && r[5] === `${signed(plan.rows[i].all.ret)}%`) && t[1][0] === 'One buy, 15% stop' && t[1][7] === '–' && t[0][7] !== '–', t[0].join(' '));
+  t = await rows('.pt-far');
+  check('parts: how much was bought and how far it went', t.length === 10 && t[0][1] === plan.rows[0].parts.slice(0, 3).map((v) => `${Math.round(v)}%`).join(' · ') && t[1][1] === '100%' && t[1][4] === '–', t[0].join(' '));
+  t = await rows('.pt-rally');
+  check('parts: how often +50% came first', t.length === 2 && t[0][2] === plan.rallies[0].leftOut.toLocaleString('en-IN') && t[0][3] === `${Math.round(plan.rallies[0].share[0])}%`, t.map((r) => r.join(' ')).join(' | '));
+  t = await rows('.pt-accounts');
+  check('parts: as accounts, with NIFTY under them', t.length === 10 + plan.indices.length && t[0][1] === `${signed(plan.accounts[0].whole.aYear[1])}%`, t[0].join(' '));
+  const got = (a) => [a.short, a.firstBought, a.laterBought].map((v) => (v === null ? '–' : `${Math.round(v)}%`)).join(' ');
+  check('parts: the plan whole or not at all, and what was bought', t.slice(0, 10).every((r, i) => r.slice(9, 12).join(' ') === got(plan.accounts[i])) && t[0][10] === '100%' && t[0][11] === '100%' && t[1][11] === '–', t[0].join(' '));
+  await page.locator('.sp button', { hasText: 'Money not set aside' }).click();
+  t = await rows('.pt-accounts');
+  check('parts: and with no money set aside', t.length === 10 + plan.indices.length && t.slice(0, 10).every((r, i) => r[1] === `${signed(plan.loose[i].whole.aYear[1])}%` && r.slice(9, 12).join(' ') === got(plan.loose[i])), t[0].join(' '));
+  await page.locator('.sp button', { hasText: 'Same worst fall' }).click();
+  t = await rows('.pt-accounts');
+  const equal = plan.equal.find((e) => e.by === 'fall');
+  check('parts: and at the same worst fall, three of them', t.length === 3 + plan.indices.length && t.slice(0, 3).every((r, i) => r[1] === `${signed(equal.accounts[i].whole.aYear[1])}%` && r[5] === `${equal.accounts[i].risk.toFixed(2)}%`), t[0].join(' '));
+  if (dir) await page.locator('.sp').screenshot({ path: `${dir}/tables.png` });
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.sp .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('parts: the file', file.suggestedFilename() === `stonky-buying-in-parts-${plan.to}.md` && ['results', 'parts', 'rallies', 'before_after', 'accounts', 'accounts_money_not_set_aside', 'equal_fall', 'equal_invested', 'indices'].every((n) => text.includes(`csv ${n}\n`)) && text.includes('The fourth look at the same years'), file.suggestedFilename());
+  check('parts: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Edge Lab's Winners study, from its button to a story and the saved file, on the server's own answer (mock-winners.json). */
+async function winnersStudy(browser) {
+  const dir = args.includes('--winners-shot') ? args[args.indexOf('--winners-shot') + 1] : null;
+  const w = MOCK_WINNERS.result.winners;
+  let state = 'none';
+  let broken = false;
+  const posts = [];
+  const stories = [];
+  const { context, page, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/edgelab/runs**', async (route) => {
+      const [url, method] = [new URL(route.request().url()).pathname, route.request().method()];
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (method === 'POST') return posts.push(JSON.parse(route.request().postData())), (state = 'running'), json({ id: MOCK_WINNERS.id }, 202);
+      if (url.includes('/stories/')) {
+        const n = Number(url.split('/').at(-1));
+        stories.push(n);
+        return broken ? json({ error: 'no such story' }, 404) : json(MOCK_WINNER_STORIES[n] ?? Object.values(MOCK_WINNER_STORIES)[0]);
+      }
+      const { result, config, ...meta } = MOCK_WINNERS;
+      const now = { ...meta, status: state };
+      if (url.endsWith('/runs')) return json({ runs: state === 'none' ? [] : [now] });
+      return json(state === 'done' ? MOCK_WINNERS : { ...now, config, result: null, progress: { phase: 'winfind', done: 575, total: 2300, day: null } });
+    });
+  });
+  const go = page.locator('.sp-run[data-mode=winners] .primary');
+  await go.waitFor({ timeout: 8000 });
+  check('winners: its button', (await go.textContent()) === 'Run the winners study' && (await page.locator('.sp-run[data-mode=winners] button').count()) === 1);
+  if (dir) await page.screenshot({ path: `${dir}/run.png` });
+  await go.click();
+  await page.waitForSelector('.el-progress', { timeout: 6000 });
+  check('winners: one post, its progress in words', posts.length === 1 && posts[0].mode === 'winners' && (await page.locator('.el-progress').innerText()).includes('Following every rise over the 30-week average: 575 of 2300 stocks'), JSON.stringify(posts));
+  state = 'done';
+  await page.waitForSelector('.wn-tiles', { timeout: 8000 });
+  const pct = (v) => `${Math.abs(v) < 0.5 ? 0 : v.toFixed(0)}%`.replace('-', '−');
+  const tiles = await page.locator('.wn-tile b').allTextContents();
+  const [all, s] = [w.cases.length, w.score];
+  check('winners: the scoreboard', tiles.join('|') === [all.toLocaleString('en-IN'), ...s.reached.map((n) => pct((n / all) * 100)), `${Math.round(s.weeks)} weeks`, pct(-s.back)].join('|'), tiles.join(' '));
+  const body = await page.locator('.wn').innerText();
+  check('winners: what it says is whole, and says how often these years were read', /fifth study of the same years/.test(body) && /restate/.test(body) && /compares survivors/.test(body) && /pure chance about three points in ten/.test(body) && !/undefined|NaN|\{\d/.test(body));
+  const rows = (sel) => page.locator(`${sel} tbody tr`).evaluateAll((l) => l.map((r) => [...r.children].map((c) => c.textContent.trim())));
+  const words = { strong: '●●●Strong', some: '●●○Some', none: '○○○No real gap', few: 'Too few', built: 'Built in' };
+  let t = (await rows('.wn-traits')).filter((r) => r.length > 1);
+  check('winners: every trait with its counts and its word', t.length === 31 && t.every((r, i) => r[4].startsWith(words[w.traits[i].apart.verdict]) && r[0].endsWith(`${w.traits[i].known[0].toLocaleString('en-IN')} winners, ${w.traits[i].known[1].toLocaleString('en-IN')} failures`)), t[10]?.join(' '));
+  const missing = w.traits.findIndex((x) => x.winners === null);
+  check('winners: nothing known is a dash, not a nought', missing < 0 || t[missing][1] === '–', t[missing]?.join(' '));
+  await page.locator('.wn button', { hasText: 'Figures' }).click();
+  t = (await rows('.wn-traits')).filter((r) => r.length > 1);
+  check('winners: and how sure each is', t.every((r, i) => r.length === 8 && r[3] === (w.traits[i].apart.pairs === null ? '–' : w.traits[i].apart.pairs.toFixed(0))), t[10]?.join(' '));
+  await page.locator('.wn button', { hasText: 'Picture' }).click();
+  t = await rows('.wn-stages');
+  const stage = (id) => w.stages.find((x) => x.id === id);
+  check('winners: the journey, the quarters apart from the years', t[0].slice(1).join() === stage('above20').at.map(pct).join() && t.some((r) => r[0].startsWith('Profit growth (YoY), by the quarter')) && t.some((r) => r[0].startsWith('Profit growth, by the full year')), t[0].join(' '));
+  check('winners: what came before a top', (await rows('.wn-signs')).length === 11);
+  const bars = await page.locator('.wn-bar b').allTextContents();
+  check('winners: by market', bars.join() === w.byMarket.map((p) => { const [n, won] = [p.before.n + p.after.n, p.before.won + p.after.won]; return n ? pct((won / n) * 100) : '–'; }).join(), bars.join(' '));
+  check('winners: the checklist, or that there is none', (await page.locator('.wn-checks li').count()) === w.checks.length && (await page.locator('.wn-none').count()) === (w.checks.length ? 0 : 1));
+  // The panel scrolls: a window as tall as all of it for a picture.
+  const picture = async (name) => {
+    if (!dir) return;
+    await page.setViewportSize({ width: 1100, height: Math.min(9000, (await page.locator('.wn').evaluate((el) => el.scrollHeight)) + 260) });
+    await page.waitForTimeout(400);
+    await page.locator('.wn').screenshot({ path: `${dir}/${name}.png` });
+    await page.setViewportSize({ width: 1500, height: 1000 });
+    await page.waitForTimeout(200);
+  };
+  await picture('overview');
+  // The list: winners by their rise, then another order and other filters.
+  const best = w.cases.map((c, n) => ({ c, n })).filter((x) => x.c.outcome === 'winner').sort((a, b) => b.c.rise - a.c.rise);
+  t = await rows('.wn-cases');
+  check('winners: the list begins with the largest rise', t.length === Math.min(100, best.length) && t[0][0].startsWith(best[0].c.symbol) && t[0][2] === `+${pct(best[0].c.rise)}`, t[0].join(' '));
+  await page.locator('.wn-list select').first().selectOption('failure');
+  await page.locator('.wn-cases thead button', { hasText: 'Stock' }).click();
+  t = await rows('.wn-cases');
+  const failures = w.cases.filter((c) => c.outcome === 'failure').map((c) => c.symbol).sort();
+  check('winners: filtered and by name', t[0][0].startsWith(failures[0]) && (await page.locator('.wn-list .el-row .el-dim').first().textContent()) === `${failures.length.toLocaleString('en-IN')} of ${all.toLocaleString('en-IN')}`, t[0].join(' '));
+  await page.locator('.wn-find').fill('no such stock');
+  check('winners: none said so', (await page.locator('.wn-list .el-empty').count()) === 1);
+  await page.locator('.wn-find').fill('');
+  await page.locator('.wn-list select').first().selectOption('winner');
+  await page.locator('.wn-cases thead button', { hasText: 'Rise' }).click();
+  // A story: asked for when it is opened.
+  const story = MOCK_WINNER_STORIES[best[0].n];
+  await page.locator('.wn-cases .pick').first().click();
+  await page.waitForSelector('.wn-strips', { timeout: 6000 });
+  check('winners: one story asked for, the one clicked', stories.join() === String(best[0].n) && (await page.locator('.wn-story .wn-title').textContent()).endsWith(best[0].c.symbol));
+  const marks = await page.locator('.wn-tag').allTextContents();
+  check('winners: a candle a week, its marks', (await page.locator('.wn-svg').first().locator('g.up, g.down').count()) === story.days.length && marks.join() === ['START', 'SETUP', 'TOP', 'END'].filter((_, k) => story.marks[k] !== null).join(), marks.join(' '));
+  check('winners: a dot over each week with a pocket pivot', (await page.locator('.wn-svg circle').count()) === story.pivots.filter(Boolean).length);
+  check('winners: whose rule a pocket pivot is', /by the Screener’s rule/.test(await page.locator('.wn-strips').innerText()));
+  const box = await page.locator('.wn-svg').first().boundingBox();
+  const at = 30;
+  await page.mouse.move(box.x + 46 + ((box.width - 52) / story.days.length) * (at + 0.5), box.y + 150);
+  const read = await page.locator('.wn-read').innerText();
+  check('winners: a week pointed at is read on every strip', /^Week to /.test(read) && /close/.test(read) && /volume/.test(read) && /stocks above 20-day/.test(read) && (await page.locator('.wn-at').count()) === (await page.locator('.wn-svg').count()), read);
+  await picture('story');
+  await page.locator('.wn-story button', { hasText: 'Table' }).click();
+  t = await rows('.wn-weeks');
+  check('winners: the same as a table, blank where nothing is known', t.length === story.days.length && t[0].length === 16 && t.every((r, i) => (story.average[i] === null) === (r[6] === '')) && !/undefined|NaN/.test(t.flat().join()), t[0].join(' '));
+  await picture('story-table');
+  if (best[0].c.market) {
+    await page.locator('.wn-story button', { hasText: 'Open the chart' }).click();
+    const linked = await page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace')).links.green.market);
+    await page.waitForTimeout(600);
+    const later = await page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace')).links.green.market);
+    check('winners: its button turns the linked chart to it', [linked, later].includes(`index:${best[0].c.market}`), later);
+  }
+  await page.keyboard.press('Escape');
+  check('winners: back to the list, on the row left', (await page.locator('.wn-story').count()) === 0 && (await page.evaluate(() => document.activeElement?.closest('[data-case]')?.getAttribute('data-case'))) === String(best[0].n));
+  broken = true;
+  await page.locator('.wn-cases .pick').nth(1).click();
+  await page.waitForSelector('.wn-story .el-trouble', { timeout: 6000 });
+  check('winners: a story that cannot be had is said, with another try', (await page.locator('.wn-story .el-trouble button').count()) === 1);
+  await page.locator('.wn-story button', { hasText: 'Back to the study' }).click();
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.wn .el-btn', { hasText: 'Export' }).click()]);
+  const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
+  check('winners: the file, every setup in it', file.suggestedFilename() === `stonky-winners-study-${w.to}.md` && ['reached', 'traits', 'stages', 'before_the_top', 'by_market', 'by_year', 'by_setup', 'cases'].every((n) => text.includes(`csv ${n}\n`)) && text.split('csv cases\n')[1].split('```')[0].trim().split('\n').length === all + 1 && !/undefined|NaN/.test(text), file.suggestedFilename());
+  check('winners: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -7189,7 +7233,7 @@ async function splitAlerts(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['swing plans', swingPlans], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my exit plan', myExitPlan], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

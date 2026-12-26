@@ -1,95 +1,40 @@
-//! One buy followed to its end: how the money goes in ([`Plan`]), what sells
-//! ([`Exit`]), the fills that made, and what they came to.
+//! One buy followed to its end: what sells ([`Exit`]), the fills that made, and
+//! what they came to.
 //!
 //! Everything is decided on a close and done at the next open that can be:
 //! nothing is bought on a day at one price all day over the close before
 //! (locked at the upper limit), nothing sold on one locked at the lower, and
-//! neither on a day without trades. The first buy is on the day the caller
-//! gives. A plan's money is 1; a result is a part of it.
+//! neither on a day without trades. The buy is on the day the caller gives. A
+//! plan's money is 1; a result is a part of it.
 
 use tradoor_engine::charges::{ChargesModel, OrderFill};
 
-use crate::building::{DAILY, Plan, buyable};
+use crate::building::buyable;
 use crate::data::{Day, DayBar, day_str};
 use crate::exits::tradable;
-use crate::rsi_weeks;
+use crate::rsi_weeks::FRESH;
 
 /// Everything still held is sold after this many sessions.
 pub const CAP: usize = 504;
-/// Sessions after a stop's sale in which the stock may be bought back.
-pub const BACK: usize = 126;
 /// ₹ a plan's charges are worked out on (they hold a fixed sum a day sold).
 const MONEY: f64 = 100_000.0;
-const FIRST: f64 = 0.4;
-const STEPS: [f64; 2] = [10.0, 20.0];
-/// The stop from the start that goes with every exit that is none itself, percent.
+/// The first stop of the exits that are none from the start, percent.
 pub const INITIAL: f64 = 15.0;
 
 /// What sells besides the stop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
-    Nothing,
     /// A close this many percent under the highest since the buy (the price paid the first).
     Trail(f64),
     /// A close under the average of this many days, once there has been one over it since the buy.
     Under(usize),
-    /// The second week at an RSI of 80 or more ([`rsi_weeks`]).
-    Rsi,
-    /// A close this many percent over the average price paid: all of it.
-    Target(f64),
-    /// Half at a close this far over it; the rest trails by the second figure.
-    Half(f64, f64),
-    /// This many sessions held.
-    Time(usize),
 }
 
+/// A close `stop` percent under the price paid, or what `kind` says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Exit {
-    /// A close this many percent under the average price paid; none where the trailing stop is there from the start.
-    pub stop: Option<f64>,
+    pub stop: f64,
     pub kind: Kind,
-}
-
-impl Exit {
-    /// What a buy risks, percent: how far under the price paid the first exit is.
-    pub fn risk(&self) -> f64 {
-        match (self.stop, self.kind) {
-            (Some(p), _) | (None, Kind::Trail(p)) => p,
-            _ => INITIAL,
-        }
-    }
-}
-
-const fn with(kind: Kind) -> Exit {
-    Exit { stop: Some(INITIAL), kind }
-}
-const fn stop(p: f64) -> Exit {
-    Exit { stop: Some(p), kind: Kind::Nothing }
-}
-
-/// The list, fixed; the 15% stop is what the rest are compared with.
-pub const EXITS: [(&str, Exit); 14] = [
-    ("stop8", stop(8.0)),
-    ("stop10", stop(10.0)),
-    ("stop15", stop(15.0)),
-    ("stop20", stop(20.0)),
-    ("trail20", Exit { stop: None, kind: Kind::Trail(20.0) }),
-    ("trail30", Exit { stop: None, kind: Kind::Trail(30.0) }),
-    ("avg50", with(Kind::Under(50))),
-    ("avg200", with(Kind::Under(200))),
-    ("rsi2", with(Kind::Rsi)),
-    ("target25", with(Kind::Target(25.0))),
-    ("target50", with(Kind::Target(50.0))),
-    ("half50", with(Kind::Half(50.0, 30.0))),
-    ("time6", with(Kind::Time(126))),
-    ("time12", with(Kind::Time(252))),
-];
-pub const BASE: usize = 2;
-/// The stops tried with a buy-back.
-pub const BACKS: [usize; 2] = [1, 2];
-
-pub fn exit_at(id: &str) -> usize {
-    EXITS.iter().position(|e| e.0 == id).unwrap_or(BASE)
 }
 
 /// The market's sessions and NIFTY 50's prices on them.
@@ -127,7 +72,7 @@ impl Calendar {
         Some(if self.days[i] == day { self.open[i] } else { self.close[i] })
     }
 
-    fn closed(&self, day: Day) -> Option<f64> {
+    pub(super) fn closed(&self, day: Day) -> Option<f64> {
         self.at(day).map(|i| self.close[i])
     }
 
@@ -142,8 +87,6 @@ pub struct Path<'a> {
     pub bars: &'a [DayBar],
     closes: Vec<f64>,
     values: Vec<f64>,
-    /// The bars on whose close weekly RSI was at 80 a second time.
-    hot: Vec<usize>,
     /// Each bar's session of the market; 0 before its first.
     pub at: Vec<usize>,
 }
@@ -178,9 +121,7 @@ pub fn clean(bars: Vec<DayBar>) -> Vec<DayBar> {
 
 impl<'a> Path<'a> {
     pub fn new(bars: &'a [DayBar], market: &Calendar) -> Self {
-        let latest = market.days.last().copied().unwrap_or(0);
-        let hot = rsi_weeks::nths(&rsi_weeks::weeks(bars, latest), rsi_weeks::WINDOW).into_iter().filter(|n| n.1 == 2).map(|n| n.0).collect();
-        Self { closes: sums(bars.iter().map(|b| b.close)), values: sums(bars.iter().map(|b| b.close * b.volume)), hot, at: bars.iter().map(|b| market.at(b.day).unwrap_or(0)).collect(), bars }
+        Self { closes: sums(bars.iter().map(|b| b.close)), values: sums(bars.iter().map(|b| b.close * b.volume)), at: bars.iter().map(|b| market.at(b.day).unwrap_or(0)).collect(), bars }
     }
 
     /// The average close of `n` days ending with bar `i`.
@@ -207,7 +148,7 @@ impl<'a> Path<'a> {
 
     /// The bar a buy decided on the close of `i` is made on: none that can be in ten days, and it is not made.
     pub fn buy_after(&self, i: usize) -> Option<usize> {
-        (i + 1..self.bars.len()).take_while(|&j| self.bars[j].day - self.bars[i].day <= rsi_weeks::FRESH).find(|&j| buyable(&self.bars[j], self.bars[j - 1].close))
+        (i + 1..self.bars.len()).take_while(|&j| self.bars[j].day - self.bars[i].day <= FRESH).find(|&j| buyable(&self.bars[j], self.bars[j - 1].close))
     }
 }
 
@@ -226,9 +167,8 @@ pub struct Trade {
     pub end: usize,
     /// Units left at `end`.
     pub left: f64,
-    /// Whether the first stop sold it, and whether it was bought back.
+    /// Whether the stop sold it.
     pub stopped: bool,
-    pub back: bool,
 }
 
 /// Two closes and opens this far apart are not a market's: no stock here may open a tenth so far from its last close
@@ -241,118 +181,38 @@ pub fn torn(bars: &[DayBar]) -> Vec<(usize, f64)> {
     bars.windows(2).enumerate().filter_map(|(i, w)| Some((i + 1, w[1].open / w[0].close)).filter(|(_, r)| *r < TORN || *r > 1.0 / TORN)).collect()
 }
 
-/// `plan` begun on bar `buy`, sold by `exit`, read no further than bar `last`. `back`: bought once more at the open after a
-/// close over the first price, within [`BACK`] sessions of a stop's sale.
-pub fn run(p: &Path, buy: usize, plan: Plan, exit: Exit, back: bool, last: usize) -> Trade {
-    run_at(p, buy, p.bars[buy].open * (1.0 + p.slip(buy)), plan, exit, back, last)
-}
-
-/// The same, the first buy at `first`: at the open, or during that day.
-pub fn run_at(p: &Path, buy: usize, first: f64, plan: Plan, exit: Exit, back: bool, last: usize) -> Trade {
+/// A plan bought at `paid` on bar `buy`, sold by `exit`, read no further than bar `last`.
+pub fn run_at(p: &Path, buy: usize, paid: f64, exit: Exit, last: usize) -> Trade {
     let bars = p.bars;
-    let mut t = Trade { end: buy, ..Trade::default() };
-    // What is held: units and what they cost; the highest close since; whether a close was over the average.
-    let (mut units, mut put, mut high, mut above, mut halved) = (0.0f64, 0.0f64, first, false, false);
-    let (mut due, mut steps) = (0.0f64, 0);
-    // What the last close decided: a part of the units to sell, and whether to buy back.
-    let (mut sell, mut again, mut over) = (0.0f64, false, false);
-    let mut sold_at: Option<usize> = None;
-    let mut k = 0;
+    let units = 1.0 / paid;
+    let mut t = Trade { fills: vec![Fill { bar: buy, units, price: paid }], end: buy, left: units, stopped: false };
+    // The highest close since, whether one was over the average, and whether the last one decided to sell.
+    let (mut high, mut above, mut sell) = (paid, false, false);
     for j in buy..=last.min(bars.len() - 1) {
         let b = &bars[j];
-        let before = if j > 0 { bars[j - 1].close } else { b.open };
-        if let Some(sold) = sold_at {
-            if again {
-                if buyable(b, before) {
-                    let price = b.open * (1.0 + p.slip(j));
-                    (units, put, high, above) = (1.0 / price, 1.0, price, false);
-                    t.fills.push(Fill { bar: j, units, price });
-                    (t.back, again, sold_at) = (true, false, None);
-                } else {
-                    continue;
-                }
-            } else {
-                // Found out only while it may still be bought back.
-                if t.back || !back || p.at[j] - p.at[sold] > BACK {
-                    break;
-                }
-                again = b.close > first;
-                continue;
-            }
-        } else if sell > 0.0 {
-            if tradable(b, before) {
-                let n = units * sell;
-                t.fills.push(Fill { bar: j, units: -n, price: b.open * (1.0 - p.slip(j)) });
-                put -= put * sell;
-                units -= n;
-                t.end = j;
-                if sell >= 1.0 {
-                    (units, sell) = (0.0, 0.0);
-                    sold_at = Some(j);
-                    if !(back && t.stopped && !t.back) || over {
-                        break;
-                    }
-                    again = b.close > first;
-                    continue;
-                }
-                sell = 0.0;
-            }
-        } else if !halved && !t.back {
-            due += match plan {
-                Plan::Once => (k == 0) as u8 as f64,
-                Plan::Daily if k < DAILY => 1.0 / DAILY as f64,
-                Plan::Steps | Plan::Both { .. } if k == 0 => FIRST,
-                Plan::Both { above } if k <= DAILY && !(above && before < put / units) => (1.0 - FIRST) / DAILY as f64,
-                _ => 0.0,
-            };
-            if due > 0.0 && (k == 0 || buyable(b, before)) {
-                let price = if k == 0 { first } else { b.open * (1.0 + p.slip(j)) };
-                t.fills.push(Fill { bar: j, units: due / price, price });
-                (units, put, due) = (units + due / price, put + due, 0.0);
-            }
-        }
-        k += 1;
         t.end = j;
+        if sell {
+            if tradable(b, bars[j - 1].close) {
+                t.fills.push(Fill { bar: j, units: -units, price: b.open * (1.0 - p.slip(j)) });
+                t.left = 0.0;
+                break;
+            }
+            continue;
+        }
         high = high.max(b.close);
-        if sell > 0.0 {
-            continue;
-        }
-        if plan == Plan::Steps && !t.back {
-            while steps < STEPS.len() && b.close >= first * (1.0 + STEPS[steps] / 100.0) - 1e-9 {
-                steps += 1;
-                due += (1.0 - FIRST) / STEPS.len() as f64;
-            }
-        }
-        let paid = put / units;
         let under = |of: f64, pct: f64| b.close <= of * (1.0 - pct / 100.0) + 1e-9;
-        let gained = |pct: f64| b.close >= paid * (1.0 + pct / 100.0) - 1e-9;
-        if !halved && exit.stop.is_some_and(|s| under(paid, s)) {
-            (sell, t.stopped) = (1.0, true);
-            continue;
-        }
-        if p.at[j] + 1 >= p.at[buy] + CAP {
-            (sell, over) = (1.0, true);
-            continue;
-        }
-        sell = match exit.kind {
-            Kind::Nothing => 0.0,
-            Kind::Trail(pct) => under(high, pct) as u8 as f64,
-            Kind::Under(n) => p.average(j, n).map_or(0.0, |a| {
-                let crossed = above && b.close < a;
-                above |= b.close > a;
-                crossed as u8 as f64
-            }),
-            Kind::Rsi => p.hot.contains(&j) as u8 as f64,
-            Kind::Target(pct) => gained(pct) as u8 as f64,
-            Kind::Half(..) if !halved && matches!(exit.kind, Kind::Half(at, _) if gained(at)) => {
-                halved = true;
-                0.5
-            }
-            Kind::Half(_, trail) => (halved && under(high, trail)) as u8 as f64,
-            Kind::Time(n) => (p.at[j] + 1 >= p.at[buy] + n) as u8 as f64,
-        };
+        t.stopped = under(paid, exit.stop);
+        sell = t.stopped
+            || p.at[j] + 1 >= p.at[buy] + CAP
+            || match exit.kind {
+                Kind::Trail(pct) => under(high, pct),
+                Kind::Under(n) => p.average(j, n).is_some_and(|a| {
+                    let crossed = above && b.close < a;
+                    above |= b.close > a;
+                    crossed
+                }),
+            };
     }
-    t.left = units;
     t
 }
 
@@ -364,14 +224,6 @@ pub struct Made {
     pub over: f64,
     /// Calendar days it was in the market.
     pub days: f64,
-    /// The largest fall of what it had made, from its best close (or the start).
-    pub fall: f64,
-    pub put: f64,
-    pub orders: u32,
-    /// Still held at the end; stopped; bought back.
-    pub open: bool,
-    pub stopped: bool,
-    pub back: bool,
 }
 
 /// The charges on an order of `rs` of a plan of ₹1.
@@ -381,9 +233,8 @@ pub(super) fn charge(model: &ChargesModel, buy: bool, rs: f64, day: Day) -> f64 
 
 /// A trade's figures after charges; none where NIFTY has no price for its days.
 pub fn made(p: &Path, t: &Trade, market: &Calendar, model: &ChargesModel) -> Option<Made> {
-    let mut m = Made { open: t.left > 0.0, stopped: t.stopped, back: t.back, ..Made::default() };
+    let mut m = Made::default();
     let (mut cash, mut units, mut index, mut paid_index) = (0.0, 0.0, 0.0, 0.0);
-    let mut peak = 0.0f64;
     let mut since: Option<Day> = None;
     let mut next = 0;
     for j in t.fills.first()?.bar..=t.end {
@@ -396,8 +247,6 @@ pub fn made(p: &Path, t: &Trade, market: &Calendar, model: &ChargesModel) -> Opt
             if f.units > 0.0 {
                 since.get_or_insert(b.day);
                 (cash, index, paid_index) = (cash - rs - charge, index + rs / nifty, paid_index - rs);
-                m.put += rs;
-                m.orders += 1;
             } else {
                 let part = (-f.units / units).min(1.0);
                 paid_index += index * part * nifty;
@@ -410,19 +259,13 @@ pub fn made(p: &Path, t: &Trade, market: &Calendar, model: &ChargesModel) -> Opt
                 m.days += (b.day - since.take()?) as f64;
             }
         }
-        let now = cash + units * b.close;
-        peak = peak.max(now);
-        m.fall = m.fall.max(peak - now);
     }
     let end = p.bars[t.end].day;
     if let Some(from) = since {
         m.days += (end - from) as f64;
         paid_index += index * market.closed(end)?;
     }
-    // A buy back is the same money again, not more of it.
-    m.put = m.put.min(1.0);
     m.ret = (cash + units * p.bars[t.end].close) * 100.0;
     m.over = m.ret - paid_index * 100.0;
-    (m.fall, m.put) = (m.fall * 100.0, m.put * 100.0);
     Some(m)
 }

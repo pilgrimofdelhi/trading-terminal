@@ -1,6 +1,6 @@
 /** A paper track as one Markdown file, in the style of Edge Lab's studies. Pure. */
 import { field } from './analytics-export';
-import { WORDS } from './swing-plans';
+import { WORDS } from './studies';
 import type { Finding } from './trade-analytics';
 import { facts, headline, needWords, noteWords, PLACES, RULES, type OpenRow, type Track, WHY } from './tracking';
 

@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 use super::account::{self, Lot};
 use super::entries;
-use super::mine::{self, From, Mine, Out, Sold as Followed, Why};
+use super::mine::{self, Out, Sold as Followed, Why};
 use super::setups::{self, SetupsResult, TRAIL};
 use super::trade::{self, Path};
 use super::*;
@@ -58,10 +58,6 @@ pub const WORTH: f64 = 10.0;
 const SURE: f64 = 2.8;
 /// Months without a study's spread to work them out from.
 const UNKNOWN: u32 = 36;
-
-fn own_plan() -> Mine {
-    Mine { stop: OWN_STOP, touch: true, from: From::Buy }
-}
 
 // ------------------------------------------------------------------ the rules and how long
 
@@ -459,7 +455,7 @@ fn follow(p: &Path, key: &Key, paid: f64) -> Option<(usize, Followed)> {
     let day = parse_day(&key.day)?;
     let buy = p.bars.iter().position(|b| b.day == day)?;
     let last = p.bars.len() - 1;
-    Some((buy, if key.own { mine::sell_at(p, buy, paid, own_plan(), last, true) } else { mine::closes(p, buy, paid, TRAIL, last) }))
+    Some((buy, if key.own { mine::sell_at(p, buy, paid, OWN_STOP, last, true) } else { mine::closes(p, buy, paid, TRAIL, last) }))
 }
 
 /// What an evening's prices make of a track: to be written, and then applied.

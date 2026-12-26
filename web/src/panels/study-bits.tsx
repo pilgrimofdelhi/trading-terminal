@@ -1,8 +1,7 @@
-/** Pieces of Edge Lab's whole-market answers (./SwingPlans, ./MyExit, ./MyEntry). */
+/** Pieces of Edge Lab's whole-market answers (./Parts, ./MyEntry, ./Tracking). */
 import { For, type JSX, Show } from 'solid-js';
-import type { Torn } from '../lib/my-exit';
+import { type Gap, points, type Torn, WORDS } from '../lib/studies';
 import { tl, tlf } from '../lib/i18n';
-import { type Gap, points, WORDS } from '../lib/swing-plans';
 
 export const whole = (v: number | null | undefined) => (v === null || v === undefined ? '–' : `${Math.round(v)}%`);
 export const one = (v: number | null | undefined) => (v === null || v === undefined ? '–' : `${v.toFixed(1)}%`);

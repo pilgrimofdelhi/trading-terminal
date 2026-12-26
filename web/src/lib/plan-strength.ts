@@ -1,7 +1,6 @@
 /**
  * The Trade Plan's "Keep strongest": the list ranked against itself by the
- * server (crates/engine strength.rs, the one definition, which Edge Lab tests
- * too), and which stocks go to the bench. Nothing here is applied by itself:
+ * server (crates/engine strength.rs, the one definition), and which stocks go to the bench. Nothing here is applied by itself:
  * the panel saves what comes out only on the owner's click.
  */
 import { call, type PlanEntry, type Result } from './trade.ts';

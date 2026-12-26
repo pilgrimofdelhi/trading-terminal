@@ -124,6 +124,15 @@ pub fn is_results_filing(category: &str, subject: &str, text: &str) -> bool {
     }
 }
 
+/// What is kept here of a ticker's results days: NSE's board meetings, and of its announcements (day, subject, summary)
+/// those that say results came out.
+pub fn candidates(meetings: &[crate::bhavcopy::ResultsMeeting], announced: &[(i64, String, String)]) -> [Vec<Candidate>; 2] {
+    [
+        meetings.iter().map(|m| Candidate { day: m.day, listed: Some(m.listed), text: m.purpose.clone() }).collect(),
+        announced.iter().filter(|(_, subject, text)| is_results_filing(crate::filings::category_of(subject, text), subject, text)).map(|(day, subject, text)| Candidate { day: *day, listed: None, text: format!("{subject} {text}") }).collect(),
+    ]
+}
+
 /// The quarter a real day is of: the period its words name, else the quarter before
 /// it; none where the day is too long after it (a late filing of an old quarter).
 fn quarter_of(c: &Candidate) -> Option<i64> {

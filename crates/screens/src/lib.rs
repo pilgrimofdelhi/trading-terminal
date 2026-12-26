@@ -1,7 +1,7 @@
 //! The stock screens (the server's premade scans, Top Picks among them) as
 //! pure rules over a stock's adjusted daily bars: the same code for the live
 //! screens (the server's bhavcopy build, `bins/server/src/screens.rs`) and for
-//! Edge Lab's shortlists (`crates/edgelab`), which run them point in time,
+//! the setup quality's lists (`crates/edgelab`), which run them point in time,
 //! day by day, over history.
 //!
 //! Only liquid stocks count: a close of ₹20 or more and ₹50 lakh traded a day

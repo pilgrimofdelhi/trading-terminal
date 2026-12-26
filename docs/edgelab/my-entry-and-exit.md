@@ -1,6 +1,7 @@
 # My entry and exit
 
-Edge Lab → Run, the third study on the same years, after swing-plans.md and my-exit-plan.md:
+Edge Lab → Run, the third study on the same years (what-was-tried.md has the two before; design.md
+what the studies share):
 does waiting for the owner's setups beat a random day of the same strong stocks, sold the same
 way? Its trades, tables and tests are its own. Pure part `crates/edgelab/src/plans/setups.rs`;
 page `web/src/panels/MyEntry.tsx`, words `web/src/lib/my-entry.ts`, file `my-entry-export.ts`.
@@ -42,7 +43,7 @@ stops (2 to 10%), as a random day's own low would be another distance away.
 
 One Holm family of 92: 70 rows against the random days; the main setup's 14 against NIFTY 50 as
 well, and its 8 with a tight stop by the stop-outs of five sessions. Months in blocks and the
-halves rule are as in the studies before. Accounts: the main setup alone, 50 random orders.
+halves rule are design.md's. Accounts: the main setup alone, 50 random orders.
 
 ## Prices that tore apart
 
@@ -54,5 +55,4 @@ wrong price, or a previous close outside the accepted 0.01 to 100 times reach th
 
 Here a day that opened over 40% under the close before, or two thirds over it, takes out every
 trade held across it, or whose setup was read in the year before with it inside. They are counted
-and the days listed. My exit plan does the same since its version 2, which changes its figures: its
-page and file tell each row's average with and without them. Swing plans is as it was.
+and the days listed.

@@ -7,7 +7,7 @@ use super::*;
 
 /// A lab whose market has these sessions, NIFTY 500 with NIFTY 50.
 fn lab_with(dir: &Path, stocks: usize, days: usize) -> (Arc<EdgeLab>, Vec<Day>) {
-    let lab = real_shaped(dir, stocks, days, 0);
+    let lab = real_shaped(dir, stocks, days);
     let nifty = (lab.source)().index_daily();
     let rows: Vec<(i64, [f64; 4], f64)> = nifty.iter().map(|b| (b.day * DAY, [b.open * 4.0, b.high * 4.0, b.low * 4.0, b.close * 4.0], 0.0)).collect();
     DataDir::new(dir.join("series")).merge_write(&MarketRef::new(Venue::Index, "NIFTY_500_NSEI").unwrap(), Interval::D1, &crate::bhavcopy::ticks_of(&rows).unwrap(), now_ms()).unwrap();
@@ -167,7 +167,7 @@ fn the_page_s_mock_has_the_shape_sent() {
 }
 
 /// How long an evening and a year caught up take on the whole market, and a track for the page: `TRACK_JSON=/some/file`,
-/// as `time_the_swing_plans`.
+/// as `time_the_studies`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn time_the_tracking() {

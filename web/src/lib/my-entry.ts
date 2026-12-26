@@ -4,8 +4,7 @@
  * page and its file. The main setup was named before any result and is told
  * first; no row is picked for how it did. Pure.
  */
-import { dayWords, ENTRY, type Lists, type Side, type Torn } from './my-exit';
-import { type Gap, type IndexRow, points, type Word } from './swing-plans';
+import { dayWords, ENTRY, type Gap, type IndexRow, type Lists, points, type Side, type Torn, type Word } from './studies';
 import { type Finding, signedPct } from './trade-analytics';
 
 // ---------------------------------------------------------------- shapes
@@ -192,7 +191,7 @@ export const notes = (p: EntryPlan): string[] => [
   `Inside: ${lower(TRIGGERS.inside.about)}. Breakout: ${lower(TRIGGERS.breakout.about)}.`,
   'Of a breakout’s day only this is known from daily bars: that the high was passed, the open, and the close. Whether the day’s low came before or after the buy is not. It is counted as after, so a stop inside that low is a loss that day, and beside it stands the average had it come before. A breakout is called clearly better only if it is so with the first, and clearly worse only if it is so with the second. An account counts the first. NIFTY is taken from that day’s open.',
   `A random day: up to ten stocks a session drawn by chance from those same strong, liquid stocks, in the setup or not, bought at the next open and sold the same way (${num(p.randomDays)} in all). Each trade is set against those of its own week; one with the setup’s low as its stop, against those with a stop of 2, 3, 4, 5, 6, 8 or 10%, whichever is nearest. A breakout is set against them too, though it is bought at another moment.`,
-  'The exits are My exit plan’s, with nothing added but the setup’s low as a stop and the 20% trailing stop with a 15% first stop.',
+  'The exits are your plan with each stop, as in the test before this one; added are the setup’s low as a stop, and the 20% trailing stop with a 15% first stop.',
   `Trades across a price that tore apart overnight, over 40% down or two thirds up from the close before, are left out of every row: ${num(p.leftOut)}. NSE’s price bands do not allow such a move, and no split, bonus or demerger held here explains it. The days are listed for you to check.`,
   `Every company listed on NSE and those that have left it since ${p.from}: ${num(p.stocks)} in all, ${num(p.gone)} of them gone, valued at their last close. Costs are delivery charges and slippage of 0.1% to 1% a side; limit orders pay no slippage. No dividends.`,
   `“Clearly” means: months drawn again and again in blocks, all ${p.tests} tests of this page counted together, and the same in both halves of the time. NIFTY 50 and the early stop-outs were judged for the main setup alone. With so many tests only large and steady differences pass.`,

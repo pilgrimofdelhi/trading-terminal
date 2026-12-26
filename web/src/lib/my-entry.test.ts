@@ -1,15 +1,11 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import file from '../../scripts/mock-my-entry.json' with { type: 'json' };
-import exitFile from '../../scripts/mock-my-exit.json' with { type: 'json' };
 import { progressFrac } from './edgelab.ts';
 import { answers, type EntryPlan, headline, notes, rowsOf, type SetupId, SETUPS, TRIGGERS, WAYS } from './my-entry.ts';
 import { myEntryFileName, myEntryText } from './my-entry-export.ts';
-import { changed, type ExitPlan } from './my-exit.ts';
-import { exitPlanText } from './my-exit-export.ts';
-import type { Word } from './swing-plans.ts';
+import type { Word } from './studies.ts';
 
 const P = file.result.entryPlan as unknown as EntryPlan;
-const X = exitFile.result.exitPlan as unknown as ExitPlan;
 const text = (f: { text: string; values: (string | number)[] }) => f.text.replace(/\{(\d+)\}/g, (_, i) => String(f.values[Number(i)] ?? '??'));
 function judged(main: (i: number) => Word): EntryPlan {
   const p = structuredClone(P);
@@ -54,26 +50,10 @@ Deno.test('the files hold every table, and name the days a price tore apart', ()
   assertEquals(['setups', 'results', 'endings', 'before_after', 'accounts', 'torn_prices'].map((n) => rows(t, n).length - 1), [5, 70, 70, 140, 56, P.torn.length]);
   for (const n of ['setups', 'results', 'endings', 'before_after', 'accounts', 'indices', 'torn_prices']) assert(rows(t, n).every((l) => width(l) === width(rows(t, n)[0]!)), n);
   assert(P.torn.length > 0 && t.includes(`${P.torn[0]!.symbol},${P.torn[0]!.day},`));
-  const x = exitPlanText(X, '', '');
-  assertEquals(rows(x, 'torn_prices').length - 1, X.torn!.length);
-  assert(x.includes(text(changed(X))) && rows(x, 'exits')[0]!.includes('avg_pct_with_torn'));
-});
-
-Deno.test('my exit plan says what leaving the torn prices out changed, and an older answer still reads', () => {
-  const moved = structuredClone(X);
-  moved.rows.forEach((r) => (r.withTorn = r.all.ret));
-  assertEquals(text(changed(moved)), 'The first version of this test kept such trades. Leaving them out changes no row’s average.');
-  moved.rows[2]!.withTorn = moved.rows[2]!.all.ret - 0.31;
-  assert(text(changed(moved)).includes('by up to 0.31 points: Your plan, 5% stop, from'));
-  const old = structuredClone(X);
-  delete old.torn;
-  delete old.leftOut;
-  old.rows.forEach((r) => delete r.withTorn);
-  assert(!/undefined|NaN/.test(exitPlanText(old, '', '')) && !exitPlanText(old, '', '').includes('csv torn_prices'));
 });
 
 Deno.test('its steps run forward', () => {
-  const at = (phase: string, done: number) => progressFrac({ phase, done, total: 10, day: null, trades: 0 });
+  const at = (phase: string, done: number) => progressFrac({ phase, done, total: 10, day: null });
   const all = ['delisted', 'setups', 'mysetups', 'myaccount'].flatMap((p) => [at(p, 0), at(p, 10)]);
   assert(all.every((v, i) => i === 0 || v >= all[i - 1]!) && all.at(-1) === 1);
 });

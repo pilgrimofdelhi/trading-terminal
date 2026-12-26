@@ -1,7 +1,7 @@
 # Paper tracking
 
-Edge Lab → Tracking. The studies (swing-plans.md, my-exit-plan.md, my-entry-and-exit.md) looked
-at the same past years three times. This follows one fixed rule on days that had not come when it
+Edge Lab → Tracking. Three studies (what-was-tried.md, my-entry-and-exit.md) had looked at the
+same past years when it was made. This follows one fixed rule on days that had not come when it
 was begun. On paper: no broker, no order, nothing of the paper account or the journal.
 
 Rules and sums: `crates/edgelab/src/plans/track.rs`. Files and evenings:

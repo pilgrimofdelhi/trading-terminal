@@ -7,14 +7,14 @@
  */
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
 import { tl, tlf } from '../lib/i18n';
-import { dayWords } from '../lib/my-exit';
+import { dayWords } from '../lib/studies';
 import { type Loaded, nextLoad, troubleOfLoad, valueOf } from '../lib/trade';
 import { signedPct } from '../lib/trade-analytics';
 import { type DoneRow, facts, headline, needWords, type NextRow, noteWords, type OpenRow, pathsOf, PLACES, rs, RULES, type Track, trackApi, type Tracks, WHY } from '../lib/tracking';
 import { trackFileName, trackText } from '../lib/tracking-export';
 import { everyVisible } from '../lib/visible-poll';
 import { say } from './exit-test-bits';
-import { type Col, Fold, saveText, Table } from './swing-bits';
+import { type Col, Fold, saveText, Table } from './study-bits';
 
 const W = 800;
 const H = 180;

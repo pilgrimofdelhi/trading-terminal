@@ -20,27 +20,11 @@ pub struct Spec {
     pub intraday_days: usize,
     pub start: Day,
     pub seed: u64,
-    /// Stocks that lead and lag by turns (see [`Phases`]); none: every stock wanders on its own.
-    pub phases: Option<Phases>,
 }
-
-/// Each stock drifts up for some months, then down, out of step with the rest: at any close about half lead the
-/// others, and their returns so far say which.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phases {
-    /// A leader's breakouts follow through and a laggard's fail: strength pays.
-    Pay,
-    /// Breakouts turn out the same whoever breaks out: strength is there to see and worth nothing.
-    Nothing,
-}
-
-/// A phase's length in sessions, and its drift a 5-min bar.
-const PHASE: usize = 110;
-const PHASE_DRIFT: f64 = 0.000_04;
 
 impl Default for Spec {
     fn default() -> Self {
-        Self { stocks: 24, days: 240, intraday_days: 150, start: crate::data::parse_day("2024-01-01").unwrap_or(0), seed: 42, phases: None }
+        Self { stocks: 24, days: 240, intraday_days: 150, start: crate::data::parse_day("2024-01-01").unwrap_or(0), seed: 42 }
     }
 }
 
@@ -168,11 +152,6 @@ pub fn generate(spec: Spec) -> SynthMarket {
         let mut intraday = Vec::new();
         let mut prev_high = close * 1.01;
         for (k, &d) in days.iter().enumerate() {
-            let leads = ((k + s * 47) / PHASE).is_multiple_of(2);
-            let (follow, lean) = match spec.phases {
-                None => (follow, 0.0),
-                Some(p) => (if p == Phases::Nothing { 0.45 } else if leads { 0.8 } else { 0.1 }, if leads { PHASE_DRIFT } else { -PHASE_DRIFT }),
-            };
             let breakout = k > 40 && rng.unit() < 0.07;
             let open = close * (1.0 + 0.003 * rng.normal());
             let bars = if breakout {
@@ -184,7 +163,7 @@ pub fn generate(spec: Spec) -> SynthMarket {
                 let rest = (75 - cross_by) as f64;
                 session(&mut rng, d, open, vol_bar, base_volume, &move |i| if i < cross_by { up / cross_by as f64 } else { after / rest }, &move |i| if i <= cross_by + 6 { 4.0 } else { 2.2 })
             } else {
-                let drift = lean + 0.00003 * rng.normal();
+                let drift = 0.00003 * rng.normal();
                 session(&mut rng, d, open, vol_bar, base_volume, &move |_| drift, &|_| 1.0)
             };
             let day = aggregate(d, &bars);

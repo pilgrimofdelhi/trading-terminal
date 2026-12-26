@@ -17,8 +17,8 @@ the next open. The maths stays behind "How this works".
 ## 1. Events
 
 Every stock on a **long-bias screen's list**, every session since 2020 (the
-default rows of Edge Lab's shortlist mode: Top Picks and every rule but the
-bearish ones and Quality compounders). The lists are Edge Lab's: the live
+default lists: Top Picks and every rule but the
+bearish ones and Quality compounders). The lists are the Edge Lab crate's (`lists.rs`): the live
 screens' code over each day's bars up to its close, RS ranked that day,
 quarterly figures usable by then, Edge Lab's liquidity floor (₹10 cr a day,
 ₹50), each cut as the live page cuts it (200 names, the day's gainers 50, Top
@@ -125,7 +125,8 @@ drawn by a seeded generator. Deterministic: the same data, the same model.
 What the check does not fix: events on one day share the market's move
 (cross-sectional correlation), so the folds' numbers are less certain than
 their counts suggest; the filter table compares one trade per event, not a
-book with the rulebook's limits; survivorship as in Edge Lab (§5 of its design).
+book with the rulebook's limits; survivorship (companies delisted before the store
+began are missing).
 
 ## 6. Calibration
 

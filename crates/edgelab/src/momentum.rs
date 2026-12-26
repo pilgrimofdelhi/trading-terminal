@@ -494,7 +494,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
             }
         }
         if k % 20 == 0 || k + 1 == days.len() {
-            progress(Progress { phase: "simulate".into(), done: k + 1, total: days.len(), day: Some(day_str(day)), trades: 0 });
+            progress(Progress { phase: "simulate".into(), done: k + 1, total: days.len(), day: Some(day_str(day)) });
         }
     }
     // The benchmarks, on the same days.
@@ -549,8 +549,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         from: Some(day_str(cal[first])),
         to: Some(day_str(cal[last])),
         days: days.len(),
-        data: DataUsed { prep: crate::prepare::PrepCounts { stocks: stocks.len(), ..Default::default() }, ..DataUsed::default() },
-        variants: Vec::new(),
+        data: DataUsed { stocks: stocks.len() },
         notes: vec![
             format!("Rebalanced every {} month(s) on the month's last session; scores at that close, trades at the next open with {}% slippage a side and the journal's delivery charges.", mc.months, mc.slippage_pct),
             format!("Universe at each rebalance: the {} most traded stocks over 6 months (point in time) with a year and a month of history and a close ≥ ₹{}.", mc.universe, cfg.min_price),
@@ -559,10 +558,9 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
             "Both sides are price returns: dividends are in neither the stocks' prices nor NIFTY's index.".into(),
         ],
         warnings: std::iter::once(survivorship.clone()).chain(warnings).collect(),
-        matrix: None,
-        plans: None,
-        exit_plan: None,
         entry_plan: None,
+        parts: None,
+        winners: None,
         momentum: Some(MomentumResult { portfolios, benchmarks, avg_universe: mean(&universe_sizes), rebalances: rebal.len(), survivorship }),
     })
 }

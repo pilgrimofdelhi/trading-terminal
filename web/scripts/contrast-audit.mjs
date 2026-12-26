@@ -138,11 +138,8 @@ const PANELS = [
   ['journal', { type: 'journal' }],
   ['edgelab', { type: 'edgelab', tab: 'run' }],
   ['edgelab-results', { type: 'edgelab', tab: 'results' }],
-  ['edgelab-trades', { type: 'edgelab', tab: 'trades' }],
-  ['edgelab-today', { type: 'edgelab', tab: 'today' }],
-  ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
   ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
-  ['edgelab-plans', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }],
+  ['edgelab-winners', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['financials', { type: 'financials' }],
@@ -187,6 +184,19 @@ const unfold = async (page) => {
   await page.locator('.el-fold').first().waitFor({ timeout: 8000 });
   await page.evaluate(() => document.querySelectorAll('.el-fold').forEach((d) => (d.open = true)));
   await page.waitForTimeout(500);
+};
+/** Edge Lab's Winners study: a case opened, as it is with a week pointed at, and as a table. */
+const winnerStory = async (page) => {
+  await page.locator('.wn-cases .pick').first().click({ timeout: 8000 });
+  await page.waitForSelector('.wn-strips', { timeout: 6000 });
+  await page.locator('.wn-strips').focus();
+  for (let i = 0; i < 30; i++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(400);
+};
+const winnerWeeks = async (page) => {
+  await winnerStory(page);
+  await page.locator('.wn-story button', { hasText: 'Table' }).click();
+  await page.waitForTimeout(400);
 };
 const menuItem = (label) => async (page) => {
   await click('.tsb .layout-at .tsb-btn', 600)(page);
@@ -410,12 +420,13 @@ const SCENES = [
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
   // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
-  // The swing plans' results, every table unfolded; and the form of a mode with settings (the first has none).
-  ['edgelab-plans-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261223-181500-e5f6a7' }, unfold],
-  ['edgelab-my-exit-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-101500-a7b8c9' }, unfold],
+  // Each study's results, every table unfolded.
   ['edgelab-tracking-open', '.tk .el-chart', { type: 'edgelab', tab: 'tracking' }, unfold],
+  ['edgelab-parts-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }, unfold],
   ['edgelab-my-entry-open', '.sp', { type: 'edgelab', tab: 'results', runId: '20261225-191500-c1d2e3' }, unfold],
-  ['edgelab-universe', '.el-run', { type: 'edgelab', tab: 'run' }, click('.el-modes button:nth-child(2)', 600)],
+  ['edgelab-winners-open', '.wn', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, unfold],
+  ['edgelab-winners-story', '.wn-strips', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, winnerStory],
+  ['edgelab-winners-weeks', '.wn-weeks', { type: 'edgelab', tab: 'results', runId: '20261225-221500-e5f6a7' }, winnerWeeks],
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
   ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
   // Holdings → Analytics' Export: what the file holds, over the panel.
