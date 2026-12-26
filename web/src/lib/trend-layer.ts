@@ -199,7 +199,7 @@ export function marksSnorts(studies: string, hidden: string): boolean {
 
 /** Each strip's name by its style: its legend's, and in a picture. */
 export const BREADTH_NAMES: Record<string, string> = { score: 'Market breadth score', heat: 'Stocks above their average, heat', phase: 'Market phase', lines: 'Stocks above their average, %' };
-export const MOVER_NAMES: Record<string, string> = { both: 'Stocks up and down 4% a day', heat: 'Stocks up and down 4%, heat', columns: 'Up 4% less down 4%, by the day', line: 'Up 4% less down 4%, 10-day average' };
+export const MOVER_NAMES: Record<string, string> = { both: 'Stocks up and down 4% a day', heat: 'Stocks up and down 4%, heat', heatDelta: 'Stocks up and down 4%, heat, smooth delta', heatAll: 'Stocks up and down 4%, heat, 10-day averages', columns: 'Up 4% less down 4%, by the day', line: 'Up 4% less down 4%, 10-day average' };
 
 /** The market in a word, from the shares of stocks above their 200 and 20-day averages; none before both are known. */
 export function phaseOf(above200: number, above20: number): 'Strong' | 'Pullback' | 'Recovering' | 'Weak' | '' {
@@ -376,10 +376,11 @@ if (words) {
     const style = styleOf(look, 'trMovers');
     const p = new Part('ws-trMovers', tl(MOVER_NAMES[style]!), true);
     edges(p, 0);
+    /** Ten days' average of a day's figure, of days whatever the bars; none before there are ten. */
+    const tenDays = (of: (d: MarketDay) => number) => joined(time, market.map((d, i) => [d.day, i < 9 ? null : market.slice(i - 9, i + 1).reduce((s, x) => s + of(x), 0) / 10] as const));
+    const less = (d: MarketDay) => d.up4 - d.down4;
     if (style === 'line') {
-      // Ten days' average, of days whatever the bars.
-      const net = market.map((d) => d.up4 - d.down4);
-      const line = joined(time, market.map((d, i) => [d.day, i < 9 ? null : net.slice(i - 9, i + 1).reduce((s, v) => s + v, 0) / 10] as const));
+      const line = tenDays(less);
       const tones = (part: number) => line.map((v) => (Number.isFinite(v) ? tone(v >= 0, part) : 0));
       p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
       p.plot('line', rgba(theme('text')), 2, 0, tl('Average of 10 days'), line, tones(1));
@@ -395,14 +396,15 @@ if (words) {
         up[i] = k === 1 ? d.up4 : up[i]! + (d.up4 - up[i]!) / k;
         down[i] = k === 1 ? -d.down4 : down[i]! + (-d.down4 - down[i]!) / k;
       }
-      if (style === 'heat') {
-        const net = up.map((v, i) => v + down[i]!);
+      if (style.startsWith('heat')) {
+        const all = style === 'heatAll';
+        const rows = [all ? tenDays((d) => d.up4) : up, all ? tenDays((d) => d.down4) : down.map((v) => -v), style === 'heat' ? up.map((v, i) => v + down[i]!) : tenDays(less)] as const;
         // The heaviest days have all of the colour: as heavy as one in twenty of those there are.
         const most = (v: Float64Array) => { const all = [...v].filter(Number.isFinite).map(Math.abs).sort((a, b) => a - b); return Math.max(1, all[Math.floor(all.length * 0.95)] ?? 1); };
         const deep = (v: Float64Array, is: (x: number) => boolean) => { const m = most(v); return v.map((x) => (Number.isFinite(x) ? tone(is(x), Math.min(1, Math.abs(x) / m)) : 0)); };
-        const names = [tl('Up 4%'), tl('Down 4%'), tl('Delta')];
-        p.rows(names, [deep(up, () => true), deep(down, () => false), deep(net, (x) => x >= 0)]);
-        [up, down.map((v) => -v), net].forEach((v, i) => p.figure(rgba(theme('text')), names[i]!, v));
+        const names = [all ? tl('Up, 10 days') : tl('Up 4%'), all ? tl('Down, 10 days') : tl('Down 4%'), style === 'heat' ? tl('Delta') : tl('Delta, 10 days')];
+        p.rows(names, [deep(rows[0], () => true), deep(rows[1], () => false), deep(rows[2], (x) => x >= 0)]);
+        rows.forEach((v, i) => p.figure(rgba(theme('text')), names[i]!, v));
       } else if (style === 'columns') {
         const net = up.map((v, i) => v + down[i]!);
         p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));

@@ -87,7 +87,9 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
       { key: 'tr200', name: 'Above the 200-day', tip: 'The share of stocks in a long-term uptrend', on: false, ink: 'study1', width: 1, line: 0, only: 'lines' },
       { key: 'trMovers', name: '4% movers', tip: 'How many stocks jumped or dropped 4% or more in a day. On longer timeframes, the daily average', on: false, styles: [
         ['both', 'Up and down', 'Stocks up 4% above the line, stocks down 4% below it'],
-        ['heat', 'Heat rows', 'Rows for stocks up 4%, down 4% and the difference. The stronger the colour, the bigger the number'],
+        ['heat', 'Heat rows, daily', 'Rows for stocks up 4%, down 4% and the difference, day by day. The stronger the colour, the bigger the number'],
+        ['heatDelta', 'Heat rows, smooth delta', 'The difference is averaged over 10 days to show the market’s phase. The up and down rows stay daily'],
+        ['heatAll', 'Heat rows, all smooth', 'All three rows are averaged over 10 days. The calmest view, but single big days no longer stand out'],
         ['columns', 'Delta, columns', 'Stocks up 4% minus stocks down 4%, day by day'],
         ['line', 'Delta, line', 'Stocks up 4% minus stocks down 4%, smoothed over 10 days'],
       ] },

@@ -201,6 +201,10 @@ Deno.test('the breadth in one: a score, rows of heat, or a word; the 4% movers a
   const cells = busy.find((p) => p.row[0] === 'rows')!;
   assertEquals([cells.row[1], cells.values[11], cells.values[n], cells.values[2 * n], cells.values[2 * n + 11]], ['Up 4%\u001fDown 4%\u001fDelta', 0x0000ffff, 0xff0000ff, 0xff000039, 0x0000ffff]);
   assertEquals(busy.filter((p) => p.row[0] === 'plot').map((p) => p.values[11]), [11, 2, 9]);
+  // The difference alone, or all three, over ten days: none before there are ten, the others by the day still.
+  const heat10 = (v: string) => net({ trMoversV: v }).filter((p) => p.row[0] === 'plot').map((p) => [p.row[7], ...p.values.slice(8, 11)]);
+  assertEquals(heat10('heatDelta'), [['Up 4%', 8, 9, 10], ['Down 4%', 2, 2, 2], ['Delta, 10 days', NaN, 2.5, 3.5]]);
+  assertEquals(heat10('heatAll'), [['Up, 10 days', NaN, 4.5, 5.5], ['Down, 10 days', NaN, 2, 2], ['Delta, 10 days', NaN, 2.5, 3.5]]);
   const line = net({ trMoversV: 'line' });
   assertEquals(line.filter((p) => p.row[0] === 'plot')[1]!.values.slice(8, 11), [NaN, 2.5, 3.5]);
   assertEquals(line.find((p) => p.row[0] === 'fill')!.row.slice(1, 5), ['0', '1', '0', '1']);
