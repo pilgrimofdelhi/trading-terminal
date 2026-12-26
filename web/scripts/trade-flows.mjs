@@ -1034,7 +1034,7 @@ async function winnerStudy(browser) {
   check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
   await page.locator('.ws-show button', { hasText: 'All settings' }).click();
   await page.waitForSelector('.cs-dialog', { timeout: 6000 });
-  check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1 && (await page.locator('.ws-show').count()) === 0);
+  check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1 && (await page.locator('.ws-show:not([data-leaving])').count()) === 0);
   const row = await page.locator('.cs-dialog [data-row="Start line"]').evaluate((e) => [...e.querySelectorAll('.label, input, .swatchbtn, select')].map((x) => { const b = x.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }));
   check('winner study: a part’s name, switch, colour, width and line on one row', row.length === 5 && Math.max(...row) - Math.min(...row) <= 3, row.join(' '));
   await picture(page, 'settings');
@@ -2468,6 +2468,8 @@ async function settingsWindows(browser) {
     const settings = async () => {
       await page.mouse.dblclick(x + 120, y);
       await page.waitForSelector('.dsettings', { timeout: 4000 });
+      // Come in, and still.
+      await page.waitForTimeout(200);
     };
     await settings();
     const head = page.locator('.dsettings > header');
@@ -2617,7 +2619,8 @@ async function railFlow(browser) {
   const store = drawingStore();
   const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
   const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
-  const list = page.locator('.rflyout');
+  // Shut, a list's picture fades a moment, its keys and clicks gone already: `:not([data-leaving])` is one still open.
+  const list = page.locator('.rflyout:not([data-leaving])');
   await page.waitForTimeout(1200);
   await page.locator('[aria-label="Every tool in Fibonacci, Gann and pitchforks"]').click();
   await list.waitFor({ timeout: 4000 });
@@ -6198,7 +6201,7 @@ async function myPosition(browser) {
   check('my position: the stop has a line of its own', stopNow.rows.length === 1 && stopNow.rows[0] > avgNow.rows[0], JSON.stringify(stopNow.rows));
 
   // Picked, with an alert.
-  const box = page.locator('.mypos-box');
+  const box = page.locator('.mypos-box:not([data-leaving])');
   const openStop = async () => {
     await strip.locator('button', { hasText: /My stop|Set a stop/ }).click();
     await box.waitFor({ timeout: 4000 });
@@ -6456,7 +6459,7 @@ async function trailingStop(browser) {
   const STOP = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--warn').trim());
   const strip = page.locator('.mypos');
   await strip.waitFor({ timeout: 10_000 });
-  const box = page.locator('.mypos-box');
+  const box = page.locator('.mypos-box:not([data-leaving])');
   const openStop = async () => {
     await strip.locator('button', { hasText: /My stop|Set a stop/ }).click();
     await box.waitFor({ timeout: 4000 });

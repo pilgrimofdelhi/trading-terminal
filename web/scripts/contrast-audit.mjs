@@ -585,7 +585,7 @@ const SCENES = [
     await page.locator('.al-kind button').nth(1).click();
     await page.waitForTimeout(700);
   }],
-  ['dom-options', '.dom-menu', { type: 'dom', market: 'binance-perp:BTCUSDT', link: null }, click('button[aria-label="DOM options"]', 400)],
+  ['dom-options', '.dom-menu', { type: 'dom', market: 'binance-perp:BTCUSDT', link: null }, click('[data-tip^="Columns, and when the volume"]', 400)],
   ['tape-venues', '.tp-menu', { type: 'tape', market: 'binance-perp:BTCUSDT', link: null }, click('.flowpanel .toolbar .tb', 400)],
   ['watchlist-setup', '.wl-setup', wl(), async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
