@@ -221,7 +221,7 @@ pub struct Health {
     pub delivery_avg: Option<f64>,
     /// The average daily range over 20 days, (high / low − 1) in percent.
     pub adr: Option<f64>,
-    /// How smoothly it moved over the year, and over six months (tradoor-screens smooth.rs).
+    /// How smoothly it got here, of whole days (tradoor-screens smooth.rs).
     #[serde(default)]
     pub smooth: Option<Smoothness>,
     /// NSE's price band (circuit limit) for the next day: "2", "5", "10", "20" or "No Band"; set where the stocks are built.

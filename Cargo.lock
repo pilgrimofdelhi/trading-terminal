@@ -3046,6 +3046,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tradoor-smooth-wasm"
+version = "0.12.1"
+dependencies = [
+ "tradoor-screens",
+]
+
+[[package]]
 name = "tradoor-store"
 version = "0.12.1"
 dependencies = [

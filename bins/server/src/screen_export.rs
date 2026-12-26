@@ -112,7 +112,7 @@ pub fn row(hit: &Value, health: Option<&Value>, days: &[Candle], fin: Option<&Fu
         "rs": hit.get("rs").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| h("rs")),
         "rvol": hit.get("vol_ratio").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| h("vol_ratio")),
         "delivery": h("delivery"),
-        // How smoothly it moved (tradoor-screens smooth.rs), the hit's own or the health's.
+        // How smoothly it got here (tradoor-screens smooth.rs), the hit's own or the health's.
         "smooth": hit.get("smooth").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| h("smooth")),
         // The newest day's range, to tell a stock that made its high (or low) today.
         "dayHigh": f(days.last().map(|d| d.high)),

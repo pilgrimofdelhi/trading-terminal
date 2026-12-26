@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 mod smooth;
-pub use smooth::{Smoothness, Way, Word, smoothness};
+pub use smooth::{Smoothness, Tick, Way, Word, look_back, measure, smoothness};
 
 /// Bars kept a stock: a year of trading days and a little more.
 pub const KEPT: usize = 260;
@@ -61,7 +61,7 @@ pub struct Hit {
     pub vol_ratio: f64,
     /// Relative strength, 1 to 99: the year's weighted performance ranked among all.
     pub rs: Option<u8>,
-    /// How smoothly it moved over the year (smooth.rs): shown and filtered by, no screen reads it.
+    /// How smoothly it got here (smooth.rs): shown and filtered by, no screen reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smooth: Option<Smoothness>,
     /// What the screen measured: "RSI 27.4", "pivot 1,234.50".
