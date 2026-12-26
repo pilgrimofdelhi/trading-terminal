@@ -98,16 +98,16 @@ class Part {
     this.add(['box', fill, border, 10], [x1, y1, x2, y2]);
   }
   /** `place`: 0 over, 1 under, 4 on it; `plain`: words alone. */
-  say(colour: number, place: number, plain: boolean, text: string, x: number, y: number, size = 1): void {
-    this.add(['label', colour, 0, place, size, plain ? 1 : 0, text], [x, y]);
+  say(colour: number, place: number, plain: boolean, text: string, x: number, y: number, size = 1, letters = 0): void {
+    this.add(['label', colour, letters, place, size, plain ? 1 : 0, text], [x, y]);
   }
   /** Words over (or under) a stretch at `y`, the longest that fits it, or none. */
   note(colour: number, above: boolean, texts: string[], from: number, to: number, y: number): void {
     this.add(['note', above ? 1 : 0, colour, texts.join('\u001f')], [from, to, y]);
   }
-  /** `whole`: as high as the pane, not a strip along its top. */
-  ribbon(fill: number, texts: string[], from: number, to: number, whole = false): void {
-    this.add(['ribbon', fill, 0, texts.join('\u001f'), ...(whole ? [1] : [])], [from, to]);
+  /** `row`: which of how many rows that fill the pane together, `0/1` the whole of it; none, a strip along its top. */
+  ribbon(fill: number, texts: string[], from: number, to: number, row?: string): void {
+    this.add(['ribbon', fill, 0, texts.join('\u001f'), ...(row ? [row] : [])], [from, to]);
   }
   done(): StrategyDrawing {
     return { id: this.id, label: this.label, meta: `${this.meta.join('\n')}\n`, values: Float64Array.from(this.values) };
@@ -150,7 +150,7 @@ export function ribbonWords(s: Stretch, tl: (s: string) => string): string[] {
   const rise = sign(s.trend!.rise);
   if (s.kind === 'false') return [`× ${rise}, ${wks}`, `×`, ''];
   if (s.kind === 'early') return [`${tl('over')}, ${wks}: ${tl('too early to tell')}`, `${tl('over')}, ${wks}`, tl('over'), ''];
-  return [`${tl('TREND')} ${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}`, `${s.trend!.n}`, ''];
+  return [`${tl('Trend')} ${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}`, `${s.trend!.n}`, ''];
 }
 
 /** The chart's own bars that are pocket pivots, 1 each, as the Pocket Pivot Volume indicator counts them as it comes
@@ -199,7 +199,7 @@ export function marksSnorts(studies: string, hidden: string): boolean {
 
 /** Each strip's name by its style: its legend's, and in a picture. */
 export const BREADTH_NAMES: Record<string, string> = { score: 'Market breadth score', heat: 'Stocks above their average, heat', phase: 'Market phase', lines: 'Stocks above their average, %' };
-export const MOVER_NAMES: Record<string, string> = { both: 'Stocks up and down 4% a day', columns: 'Up 4% less down 4%, by the day', line: 'Up 4% less down 4%, 10-day average' };
+export const MOVER_NAMES: Record<string, string> = { both: 'Stocks up and down 4% a day', heat: 'Stocks up and down 4%, heat', columns: 'Up 4% less down 4%, by the day', line: 'Up 4% less down 4%, 10-day average' };
 
 /** The market in a word, from the shares of stocks above their 200 and 20-day averages; none before both are known. */
 export function phaseOf(above200: number, above20: number): 'Strong' | 'Pullback' | 'Recovering' | 'Weak' | '' {
@@ -221,6 +221,11 @@ export function drawTrends(o: LayerInput): StrategyDrawing[] {
   // Words alone, on the chart's own ground: a colour picked for a line may not read there.
   const ground = hexRgb(theme('background').slice(0, 7));
   const legible = (c: string) => rgba(readable(c.slice(0, 7), [ground], luminance(ground) > 0.18 ? [0, 0, 0] : [255, 255, 255]));
+  /** A quiet tag by a bar: small letters in the part's colour on a tint of it. */
+  const tag = (p: Part, colour: string, place: number, text: string, x: number, y: number) => {
+    const tint = hexRgb(colour.slice(0, 7)).map((v, i) => Math.round(ground[i]! + (v - ground[i]!) * 0.16)) as typeof ground;
+    p.say(((tint[0] * 65536 + tint[1] * 256 + tint[2]) * 256 + 225) >>> 0, place, false, text, x, y, 0, rgba(readable(colour.slice(0, 7), [tint], luminance(ground) > 0.18 ? [0, 0, 0] : [255, 255, 255])));
+  };
   const read: Reading = readTrends(o.history, limitOf(look), restOf(look));
   const at = (day: string) => (Date.parse(`${day}T00:00:00Z`) >= time[n - 1]! + barMs ? n : barOf(time, day));
   // Of what is before the chart's first bar, or after its last, nothing is drawn; what began before begins at its edge.
@@ -286,9 +291,9 @@ if (words) {
         continue;
       }
       const name = t.n === null ? '' : ` ${t.n}`;
-      if (on('trStart') && seen(a)) main.say(rgba(pen('trStart').colour), 4, false, `${tl('START')}${name}`, a, foot(12));
+      if (on('trStart') && seen(a)) tag(main, pen('trStart').colour, 4, `${tl('Start')}${name}`, a, foot(11));
       // A row up: the next start is often close behind.
-      if (on('trEnd') && seen(b)) main.say(rgba(pen('trEnd').colour), 4, false, `${tl('END')}${name}`, b, foot(32));
+      if (on('trEnd') && seen(b)) tag(main, pen('trEnd').colour, 4, `${tl('End')}${name}`, b, foot(28));
     }
   }
   if (on('trAvg')) {
@@ -302,7 +307,7 @@ if (words) {
     bullSnorts(o.high, o.low, o.close, o.volume).forEach((times, i) => times && main.under(c, '■', `${tl('Bull Snort')} · ${times.toFixed(1)}× ${tl('average volume')}`, i));
   }
   if (on('trPivot')) {
-    pivots.forEach((yes, i) => yes && main.under(ink('trPivot'), '●', tl('Pocket pivot'), i));
+    pivots.forEach((yes, i) => yes && main.under(rgba(pen('trPivot').colour, 0.75), '•', tl('Pocket pivot'), i));
   }
   if (on('trLoud')) {
     const [up, down, pivot, rest] = [on('trLoudUp') ? ink('trLoudUp') : 0, on('trLoudDown') ? ink('trLoudDown') : 0, on('trPivot') ? ink('trPivot') : 0, rgba(theme('text'), 0.22)];
@@ -313,12 +318,12 @@ if (words) {
   for (const t of read.trends) {
     if (t.kind === 'false') continue;
     const [s, k] = [t.setup ? at(t.setup.day) : -1, at(t.top)];
-    if (on('trSetup') && seen(s)) main.say(ink('trSetup'), 1, false, words ? tl('SETUP') : '▴', s, o.low[s]!);
+    if (on('trSetup') && seen(s)) tag(main, pen('trSetup').colour, 1, words ? tl('Setup') : '▴', s, o.low[s]!);
     // Of one still going the highest so far is no top yet.
-    if (on('trTop') && t.ended !== 'open' && seen(k)) main.say(ink('trTop'), 0, false, words ? tl('TOP') : '▾', k, o.high[k]!);
+    if (on('trTop') && t.ended !== 'open' && seen(k)) tag(main, pen('trTop').colour, 0, words ? tl('Top') : '▾', k, o.high[k]!);
   }
   if (on('trRibbon')) {
-    const c = { trend: rgba(pen('trStart').colour), early: rgba(pen('trStart').colour, 0.55), under: rgba(pen('trEnd').colour, 0.45), false: rgba(pen('trFalse').colour, 0.45) };
+    const c = { trend: rgba(pen('trStart').colour, 0.32), early: rgba(pen('trStart').colour, 0.2), under: rgba(pen('trEnd').colour, 0.18), false: rgba(pen('trFalse').colour, 0.16) };
     for (const s of read.stretches) {
       const [a, b] = [Math.max(0, at(s.from)), s.to === null ? n : at(s.to)];
       if (b > a) main.ribbon(c[s.kind], words ? ribbonWords(s, tl) : [''], a, b);
@@ -359,7 +364,7 @@ if (words) {
         for (let a = 0, b = 0; a < n; a = b) {
           const phase = phaseOf(far[a]!, near[a]!);
           for (b = a + 1; b < n && phaseOf(far[b]!, near[b]!) === phase; ) b += 1;
-          if (phase) p.ribbon(tone(phase === 'Strong' || phase === 'Pullback', phase === 'Strong' || phase === 'Weak' ? 1 : 0.4), words ? [tl(phase), ''] : [''], a, b, true);
+          if (phase) p.ribbon(tone(phase === 'Strong' || phase === 'Pullback', phase === 'Strong' || phase === 'Weak' ? 1 : 0.4), words ? [tl(phase), ''] : [''], a, b, '0/1');
         }
       }
       edges(p, 0);
@@ -390,7 +395,15 @@ if (words) {
         up[i] = k === 1 ? d.up4 : up[i]! + (d.up4 - up[i]!) / k;
         down[i] = k === 1 ? -d.down4 : down[i]! + (-d.down4 - down[i]!) / k;
       }
-      if (style === 'columns') {
+      if (style === 'heat') {
+        const net = up.map((v, i) => v + down[i]!);
+        // The heaviest days have all of the colour: as heavy as one in twenty of those there are.
+        const most = (v: Float64Array) => { const all = [...v].filter(Number.isFinite).map(Math.abs).sort((a, b) => a - b); return Math.max(1, all[Math.floor(all.length * 0.95)] ?? 1); };
+        const deep = (v: Float64Array, is: (x: number) => boolean) => { const m = most(v); return v.map((x) => (Number.isFinite(x) ? tone(is(x), Math.min(1, Math.abs(x) / m)) : 0)); };
+        const names = [tl('Up 4%'), tl('Down 4%'), tl('Delta')];
+        p.rows(names, [deep(up, () => true), deep(down, () => false), deep(net, (x) => x >= 0)]);
+        [up, down.map((v) => -v), net].forEach((v, i) => p.figure(rgba(theme('text')), names[i]!, v));
+      } else if (style === 'columns') {
         const net = up.map((v, i) => v + down[i]!);
         p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
         p.columns(0, net, net.map((v) => (Number.isFinite(v) ? tone(v >= 0) : 0)), tl('Up less down'));
@@ -402,32 +415,46 @@ if (words) {
     out.push(p.done());
   }
   if (on('trGrowth')) {
-    const p = new Part('ws-trGrowth', tl('Growth on the year before, %'), true);
-    edges(p, 0);
-    // Bars stand on nought, whatever is in view: a line there, which the scale holds.
-    p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
-    const [sales, profit] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
-    const reports = growthsOf(o.history);
-    const drawn = (v: number | null) => (v === null ? NaN : Math.max(-GROWTH_MOST, Math.min(GROWTH_MOST, v)));
-    reports.forEach((g, k) => {
-      const a = Math.max(0, at(g.day));
-      const b = k + 1 < reports.length ? at(reports[k + 1]!.day) : n;
-      if (b <= a) return;
-      for (let i = a; i < b; i += 1) [sales[i], profit[i]] = [drawn(g.sales), drawn(g.profit)];
-      const mid = a + (b - a) / 2;
-      const gap = Math.min(1, (b - a) * 0.06);
-      for (const [key, v, x1, x2] of [['trSales', g.sales, a, mid], ['trProfit', g.profit, mid, b]] as const) {
-        if (v === null || !on(key)) continue;
-        p.box(ink(key), 0, x1 + gap, 0, x2 - gap, drawn(v));
-if (words) {
-          const text = v > 999.5 ? '>+999%' : sign(v);
-          p.note(legible(pen(key).colour), v >= 0, g.yearly ? [`${text} ${tl('yr')}`] : [text], x1, x2, drawn(v));
+    const p = new Part('ws-trGrowth', tl('Sales and profit growth vs a year ago, %'), true);
+    const reports = growthsOf(o.history).map((g, k, all) => ({ ...g, a: Math.max(0, at(g.day)), b: k + 1 < all.length ? at(all[k + 1]!.day) : n })).filter((g) => g.b > g.a);
+    const said = (v: number, yearly: boolean) => { const t = v > 999.5 ? '>+999%' : sign(v); return yearly ? [`${t} ${tl('yr')}`, t] : [t]; };
+    if (styleOf(look, 'trGrowth') === 'heat') {
+      // A row for each, a cell a report: how strong the growth is by its colour, its figure in it.
+      const kinds = ([['trSales', tl('Sales'), 'sales'], ['trProfit', tl('Profit'), 'profit']] as const).filter(([k]) => on(k));
+      kinds.forEach(([, , of], row) => {
+        for (const g of reports) {
+          const v = g[of];
+          if (v !== null) p.ribbon(tone(v >= 0, 0.12 + 0.68 * Math.min(1, Math.abs(v) / 50)), words ? [...said(v, g.yearly), ''] : [''], g.a, g.b, `${row}/${kinds.length}`);
+        }
+      });
+      edges(p, 0);
+      if (kinds.length) p.rows(kinds.map((k) => k[1]), kinds.map(() => new Float64Array(n)));
+      for (const [, name, of] of kinds) {
+        const v = new Float64Array(n).fill(NaN);
+        for (const g of reports) v.fill(g[of] ?? NaN, g.a, g.b);
+        p.figure(rgba(theme('text')), name, v);
+      }
+    } else {
+      edges(p, 0);
+      // Bars stand on nought, whatever is in view: a line there, which the scale holds.
+      p.plot('level', rgba(theme('text'), 0.4), 1, 0, '', new Float64Array(n));
+      const [sales, profit] = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
+      const drawn = (v: number | null) => (v === null ? NaN : Math.max(-GROWTH_MOST, Math.min(GROWTH_MOST, v)));
+      // Every column as wide as the next, four weeks, a pair from the day its report counts.
+      const four = n > 1 ? (28 * DAY * (n - 1)) / (time[n - 1]! - time[0]!) : 1;
+      for (const g of reports) {
+        const w = Math.min(four, (g.b - g.a) * 0.45);
+        for (let i = g.a; i < g.b; i += 1) [sales[i], profit[i]] = [drawn(g.sales), drawn(g.profit)];
+        for (const [key, v, x] of [['trSales', g.sales, g.a], ['trProfit', g.profit, g.a + w * 1.08]] as const) {
+          if (v === null || !on(key)) continue;
+          p.box(ink(key), 0, x, 0, x + w, drawn(v));
+          if (words) p.note(legible(pen(key).colour), v >= 0, said(v, g.yearly), x - w * 0.6, x + w * 1.6, drawn(v));
         }
       }
-    });
-    // Not stroked: they give the pane its scale, which a box does not.
-    if (on('trSales')) p.plot('line', ink('trSales'), 0, 0, tl('Sales'), sales);
-    if (on('trProfit')) p.plot('line', ink('trProfit'), 0, 0, tl('Profit'), profit);
+      // Not stroked: they give the pane its scale, which a box does not.
+      if (on('trSales')) p.plot('line', ink('trSales'), 0, 0, tl('Sales'), sales);
+      if (on('trProfit')) p.plot('line', ink('trProfit'), 0, 0, tl('Profit'), profit);
+    }
     out.push(p.done());
   }
   return out;

@@ -1559,7 +1559,7 @@ impl Chart {
                 }
                 ["ribbon", fill, ink, words, rest @ ..] => {
                     let Some(&[from, to]) = take(2) else { return };
-                    art.ribbon.push(ArtRibbon { from, to, whole: rest.first() == Some(&"1"), fill: int(fill), text_color: int(ink), texts: words.split('\u{1f}').map(str::to_string).collect() });
+                    art.ribbon.push(ArtRibbon { from, to, row: rest.first().and_then(|r| r.split_once('/')).map(|(k, of)| (small(k), small(of).max(1))), fill: int(fill), text_color: int(ink), texts: words.split('\u{1f}').map(str::to_string).collect() });
                 }
                 ["note", above, color, words] => {
                     let Some(&[from, to, y]) = take(3) else { return };
@@ -3166,7 +3166,8 @@ impl Chart {
                 let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
                 let (glyph, detail) = l.text.split_once('\n').unwrap_or((l.text.as_str(), ""));
                 let shape = bar_shape(glyph);
-                let side = (size * 0.85).max(6.0);
+                // The small dot and square, a mark to be seen past.
+                let side = (size * 0.85).max(6.0) * if matches!(glyph.trim(), "•" | "▪") { 0.62 } else { 1.0 };
                 // A diamond's box a little larger: as much ink as a square's.
                 let (w, h) = if shape == Some(BarShape::Diamond) { (side + 3.0, side + 3.0) } else if shape.is_some() { (side, side) } else { (glyphs::cells(glyph) * self.char_width * size / t.font_px, size * 1.2) };
                 let below = l.place == 5;
@@ -3595,7 +3596,7 @@ impl Chart {
 
     /// Whether a pane is filled with colour by name, its height no figure: nothing is written on its scale.
     fn unscaled(&self, group: Group) -> bool {
-        self.visible_studies().any(|(_, s)| s.group == group && group != Group::Price && s.art.as_ref().is_some_and(|a| !a.rows.is_empty() || a.ribbon.iter().any(|r| r.whole)))
+        self.visible_studies().any(|(_, s)| s.group == group && group != Group::Price && s.art.as_ref().is_some_and(|a| !a.rows.is_empty() || a.ribbon.iter().any(|r| r.row.is_some())))
     }
 
     /// What a script shades behind its bars, in its own pane (a volume band's, the whole price pane): runs of a colour as one box each.
@@ -3648,8 +3649,10 @@ impl Chart {
         };
         // Those as high as the pane go under all else in it.
         let (head, tall) = Self::under_heading(pane);
-        for r in art.ribbon.iter().filter(|r| r.whole) {
-            ribbon(f, r, head, tall);
+        for r in &art.ribbon {
+            let Some((k, of)) = r.row else { continue };
+            let each = tall / f32::from(of);
+            ribbon(f, r, head + each * f32::from(k), if of > 1 { each - 1.0 } else { each });
         }
         for b in &art.boxes {
             let (x0, x1, y0, y1) = (x(b.x1).min(x(b.x2)), x(b.x1).max(x(b.x2)), y(b.y1).min(y(b.y2)), y(b.y1).max(y(b.y2)));
@@ -3684,7 +3687,7 @@ impl Chart {
                 _ => f.line(a.0, a.1, b.0, b.1, l.width, color),
             }
         }
-        for r in art.ribbon.iter().filter(|r| !r.whole) {
+        for r in art.ribbon.iter().filter(|r| r.row.is_none()) {
             ribbon(f, r, pane.plot.y, RIBBON_PX);
         }
         // A row's name at its newest end, on the pane's own ground.
@@ -8229,7 +8232,7 @@ mod tests {
         assert!(frame.texts.iter().any(|t| t.text == "20-day") && frame.texts.iter().any(|t| t.text == "50-day"));
         let on_scale = |f: &Frame| f.texts.iter().filter(|t| t.y > pane.plot.y && t.y < pane.plot.bottom() && t.text.parse::<f64>().is_ok()).count();
         assert_eq!(on_scale(&frame), 0, "no figure on its scale");
-        c.set_formula("ws-trBreadth", "Phase", "pane\t1\nribbon\t16909311\t0\tStrong\u{1f}\t1\n", &[0.0, n as f64], false);
+        c.set_formula("ws-trBreadth", "Phase", "pane\t1\nribbon\t16909311\t0\tStrong\u{1f}\t0/1\n", &[0.0, n as f64], false);
         let frame = c.render(1_800_000_000_000).clone();
         let band = ys(&frame, [1, 2, 3, 255]);
         assert!(band.1 - band.0 > pane.plot.h / 2.0 && frame.texts.iter().any(|t| t.text == "Strong") && on_scale(&frame) == 0, "{band:?}");

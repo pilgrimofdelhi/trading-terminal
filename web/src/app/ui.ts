@@ -18,6 +18,8 @@ export type Overlay =
 
 /** Whether this server follows crypto (`/api/health`): off, the symbol search offers none of it. */
 export const [cryptoOn, setCryptoOn] = createSignal(true);
+/** The Winner Study on the page: its panel, and the chart in it that keys typed there are for. */
+export const studyKeys: { panel: string; chart: string }[] = [];
 
 export const [overlay, setOverlay] = createSignal<Overlay | null>(null);
 

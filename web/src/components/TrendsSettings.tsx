@@ -37,14 +37,14 @@ export default function TrendsSettings(props: {
       <Show when={!stockExchange(props.market) && !/^index:EYE_/.test(props.market)}>
         <p class="trs-note dim">{tl('Trends are drawn on NSE and BSE stocks’ charts.')}</p>
       </Show>
-      <Group label="Trends over the 30-week average" tip="Where each trend of the stock began and ended, over all the years kept" on={on(TRENDS_ON)} flip={() => flip(TRENDS_ON)}>
-        <Row label="A trend is a rise of" tip="From the start to the highest close. One that ended with less is a false start; one still going without it is too early to tell">
+      <Group label="Trends over the 30-week average" tip="Marks where each trend in this stock started and ended, for as far back as your data goes" on={on(TRENDS_ON)} flip={() => flip(TRENDS_ON)}>
+        <Row label="A trend is a rise of" tip="The gain a move needs to count as a trend. Anything that ends sooner is a false start">
           <Num k={LIMIT} low={1} high={200} label="A trend is a rise of" unit="% or more" />
         </Row>
-        <Row label="A rest is" tip="Weeks on end without a new weekly closing high, on the way to the top">
+        <Row label="A rest is" tip="How long a pause must last, with no new weekly closing high, before it is marked">
           <Num k={REST} low={2} high={52} label="A rest is" unit="weeks or more without a new high" />
         </Row>
-        <Row label="Words" tip="START 2, TOP, rest 13 wks, −7%. Off: the lines and marks alone">
+        <Row label="Words" tip="Adds names and figures to the marks, such as Start 2, Top and rest 13 wks, −7%">
           <label class="set-check">
             <input type="checkbox" checked={on(WORDS)} onChange={() => flip(WORDS)} />
             <span>{tl('Write what each mark is')}</span>
@@ -83,7 +83,7 @@ export default function TrendsSettings(props: {
                         </select>
                       </Show>
                       <Show when={props.get(`${i.key}C`)}>
-                        <button class="btn" data-tip="Its colour back to the theme’s" onClick={() => props.set(`${i.key}C`, null)}>
+                        <button class="btn" data-tip="Go back to the theme color" onClick={() => props.set(`${i.key}C`, null)}>
                           {tl('Theme’s')}
                         </button>
                       </Show>

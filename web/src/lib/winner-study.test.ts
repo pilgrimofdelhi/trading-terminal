@@ -100,15 +100,15 @@ Deno.test('a day falls in the bar it was in, on daily and weekly bars', () => {
 });
 
 Deno.test('lines, words and strips stand on their bars, each part off when it is', () => {
-  const all = drawTrends(input({ trMovers: '1', trBreadthV: 'lines' }));
+  const all = drawTrends(input({ trMovers: '1', trBreadthV: 'lines', trGrowthV: 'columns' }));
   assertEquals(all.map((d) => d.id), ['ws', 'ws-trBreadth', 'ws-trMovers', 'ws-trGrowth']);
   const main = parts(all[0]!, daily.length);
   const labels = main.filter((p) => p.row[0] === 'label').map((p) => [p.row[6], p.values[0]]);
   // Fridays: a week's fifth bar.
-  assertEquals(labels, [['×', 24], ['START 1', 44], ['END 1', 94], ['START', 104], ['●\u001fPocket pivot', 49], ['TOP', 89]]);
+  assertEquals(labels, [['×', 24], ['Start 1', 44], ['End 1', 94], ['Start', 104], ['•\u001fPocket pivot', 49], ['Top', 89]]);
   // Its rest's words belong to the rest's own stretch: the engine leaves them out where they do not fit it.
   assertEquals(main.filter((p) => p.row[0] === 'note').map((p) => [p.row[3], ...p.values]), [['rest 7 wks, −11%\u001f7 wks, −11%', 54, 89, 125]]);
-  assertEquals(main.filter((p) => p.row[0] === 'ribbon').map((p) => p.row[3]!.split('\u001f')[0]), ['under, 2 wks', '× +4%, 2 wks', 'under, 2 wks', 'TREND 1  +47%  10 wks', 'under, 2 wks', 'over, 1 wk: too early to tell']);
+  assertEquals(main.filter((p) => p.row[0] === 'ribbon').map((p) => p.row[3]!.split('\u001f')[0]), ['under, 2 wks', '× +4%, 2 wks', 'under, 2 wks', 'Trend 1  +47%  10 wks', 'under, 2 wks', 'over, 1 wk: too early to tell']);
   // The average stands on each week's last bar, joined between, and is not known before its first.
   const avg = main.find((p) => p.row[0] === 'plot')!.values;
   assertEquals([avg[13], avg[14], avg[17], avg.at(-1)], [NaN, 100, 100, 100]);
@@ -122,14 +122,14 @@ Deno.test('lines, words and strips stand on their bars, each part off when it is
   const weekly = Float64Array.from({ length: C.length }, (_, i) => FIRST - 4 * DAY + i * 7 * DAY);
   assertEquals([movers(daily, 2)[0], movers(weekly, 2)[0]!.slice(0, 2), movers(weekly, 1)[0]!.slice(0, 2)], [[10, 20, NaN, NaN, NaN, 30], [15, 30], [41, 42]]);
   const growth = parts(all[3]!, daily.length);
-  assertEquals(growth.filter((p) => p.row[0] === 'note').map((p) => p.row[3]), ['−8% yr', '+20%', '>+999%']);
+  assertEquals(growth.filter((p) => p.row[0] === 'note').map((p) => p.row[3]), ['−8% yr\u001f−8%', '+20%', '>+999%']);
   assert(growth.filter((p) => p.row[0] === 'box').every((p) => Math.abs(p.values[3]!) <= 150));
   // Bars stand on nought, which the scale holds whatever is in view.
   assert(growth.some((p) => p.row[1] === 'level' && p.values.every((v) => v === 0)) && growth.filter((p) => p.row[0] === 'box').every((p) => p.values[1] === 0));
   const off = Object.fromEntries(TREND_ITEMS.map((i) => [i.key, '0']));
   assertEquals(drawTrends(input(off)).map((d) => [d.id, d.meta, d.values.length]), [['ws', 'pane\t0\n', 0]]);
   // Without words the marks stay.
-  assertEquals(parts(drawTrends(input({ trWords: '0' }))[0]!, daily.length).filter((p) => p.row[0] === 'label').map((p) => p.row[6]).filter((w) => !w!.startsWith('●')), ['▾']);
+  assertEquals(parts(drawTrends(input({ trWords: '0' }))[0]!, daily.length).filter((p) => p.row[0] === 'label').map((p) => p.row[6]).filter((w) => !w!.startsWith('•')), ['▾']);
 });
 
 Deno.test('pocket pivots are the Pocket Pivot Volume indicator’s, on whatever bars the chart has', () => {
@@ -191,25 +191,40 @@ Deno.test('the breadth in one: a score, rows of heat, or a word; the 4% movers a
   assertEquals(heat.filter((p) => p.row[0] === 'plot').map((p) => [p.row[7], p.values[0]]), [['20-day', 15], ['50-day', 50], ['200-day', 85]]);
   // A word a stretch, one after the other to the last bar.
   const phases = strip({ trBreadthV: 'phase' }, (i) => [[60, 40, 60, 40][Math.floor(i / 3)]!, 50, i < 6 ? 50 : 49, 0, 0], 'ws-trBreadth').filter((p) => p.row[0] === 'ribbon');
-  assertEquals(phases.map((p) => [p.row[3]!.split('\u001f')[0], p.row[4], ...p.values]), [['Strong', '1', 0, 3], ['Pullback', '1', 3, 6], ['Recovering', '1', 6, 9], ['Weak', '1', 9, 12]]);
+  assertEquals(phases.map((p) => [p.row[3]!.split('\u001f')[0], p.row[4], ...p.values]), [['Strong', '0/1', 0, 3], ['Pullback', '0/1', 3, 6], ['Recovering', '0/1', 6, 9], ['Weak', '0/1', 9, 12]]);
   // One figure: up less down, by the day or over ten days.
   const net = (look: Record<string, string>) => strip({ trMovers: '1', ...look }, (i) => [1, 1, 1, i, 2], 'ws-trMovers');
   const cols = net({ trMoversV: 'columns' }).find((p) => p.row[0] === 'candles')!.values;
   assertEquals([cols[3 * n], cols[4 * n], cols[3 * n + 5], cols[4 * n + 5]], [-2, 0xff0000ff, 3, 0x0000ffff]);
+  // Rows of heat: those up, those down, and the difference; the heaviest day in all of its colour.
+  const busy = net({ trMoversV: 'heat' });
+  const cells = busy.find((p) => p.row[0] === 'rows')!;
+  assertEquals([cells.row[1], cells.values[11], cells.values[n], cells.values[2 * n], cells.values[2 * n + 11]], ['Up 4%\u001fDown 4%\u001fDelta', 0x0000ffff, 0xff0000ff, 0xff000039, 0x0000ffff]);
+  assertEquals(busy.filter((p) => p.row[0] === 'plot').map((p) => p.values[11]), [11, 2, 9]);
   const line = net({ trMoversV: 'line' });
   assertEquals(line.filter((p) => p.row[0] === 'plot')[1]!.values.slice(8, 11), [NaN, 2.5, 3.5]);
   assertEquals(line.find((p) => p.row[0] === 'fill')!.row.slice(1, 5), ['0', '1', '0', '1']);
 });
 
+Deno.test('growth is a cell a report with its figure, or pairs of columns of one width', () => {
+  const g = (look: Record<string, string>) => parts(drawTrends(input({ trGoodC: '#0000ff', trPoorC: '#ff0000', ...look })).find((d) => d.id === 'ws-trGrowth')!, daily.length);
+  const cells = g({}).filter((p) => p.row[0] === 'ribbon');
+  // Sales over profit: the year before quarters are kept, then the quarter; a figure not known has no cell.
+  assertEquals(cells.map((p) => [p.row[3]!.split('\u001f')[0], p.row[4], ...p.values]), [['−8% yr', '0/2', 29, 64], ['+20%', '0/2', 64, daily.length], ['>+999%', '1/2', 64, daily.length]]);
+  assertEquals(g({ trSales: '0' }).filter((p) => p.row[0] === 'ribbon').map((p) => p.row[4]), ['0/1']);
+  const wide = g({ trGrowthV: 'columns' }).filter((p) => p.row[0] === 'box').map((p) => Math.round((p.values[2]! - p.values[0]!) * 100));
+  assert(wide.length === 3, String(wide));
+});
+
 Deno.test('bars that begin after a trend did, or end before it, draw what is in them alone', () => {
   const late = daily.slice(60);
   const main = parts(drawTrends(input({}, late))[0]!, late.length);
-  assertEquals(main.filter((p) => p.row[0] === 'label').map((p) => p.row[6]).filter((w) => !w!.startsWith('●')), ['END 1', 'START', 'TOP']);
+  assertEquals(main.filter((p) => p.row[0] === 'label').map((p) => p.row[6]).filter((w) => !w!.startsWith('•')), ['End 1', 'Start', 'Top']);
   assert(main.every((p) => !['line', 'box', 'ribbon', 'label'].includes(p.row[0]!) || p.values[0]! >= 0));
   // Bars that stop in the first trend: what came after stands nowhere, not on the last of them.
   const early = daily.slice(0, 60);
   const cut = parts(drawTrends(input({}, early))[0]!, early.length);
-  assertEquals(cut.filter((p) => p.row[0] === 'label').map((p) => p.row[6]).filter((w) => !w!.startsWith('●')), ['×', 'START 1']);
+  assertEquals(cut.filter((p) => p.row[0] === 'label').map((p) => p.row[6]).filter((w) => !w!.startsWith('•')), ['×', 'Start 1']);
   assert(cut.every((p) => p.row[0] !== 'line' || p.values[0]! < 60));
   assertEquals(drawTrends(input({}, new Float64Array(0))), []);
 });
@@ -270,7 +285,7 @@ Deno.test('a card’s figures of a setup’s day are the strips’ on that day',
   for (const { history, bars } of Object.values(mock.stocks)) {
     const h = history as unknown as History;
     const time = Float64Array.from(bars, (b) => b[0]!);
-    const strips = drawTrends({ history: h, market: days, time, high: time, low: time, close: time, volume: time, look: { tr20: '1', tr200: '1', trBreadthV: 'lines' }, theme, tl: (s) => s });
+    const strips = drawTrends({ history: h, market: days, time, high: time, low: time, close: time, volume: time, look: { tr20: '1', tr200: '1', trBreadthV: 'lines', trGrowthV: 'columns' }, theme, tl: (s) => s });
     const plots = (id: string) => parts(strips.find((s) => s.id === id)!, time.length).filter((p) => p.row[0] === 'plot');
     const [breadth, growth] = [plots('ws-trBreadth'), plots('ws-trGrowth')];
     for (const t of h.trends.filter((t) => t.setup)) {

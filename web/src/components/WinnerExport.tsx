@@ -14,7 +14,7 @@ import { tl, tlf } from '../lib/i18n';
 import { symbolOf, venueLabel } from '../lib/markets';
 import { toast } from '../lib/toasts';
 import { themeDefault } from '../lib/themes';
-import { limitOf, restOf, TREND_ITEMS, trendColour, trendOn } from '../lib/trend-options';
+import { limitOf, restOf, styleOf, TREND_ITEMS, trendColour, trendOn } from '../lib/trend-options';
 import type { History, Reading, Trend } from '../lib/winner-study';
 import { trendName } from '../lib/winner-study';
 import { studyCsv, studyFileName, studyText } from '../lib/winner-study-export';
@@ -30,7 +30,7 @@ const STRIPS = [['trBreadth', 'Market breadth'], ['trMovers', '4% movers'], ['tr
 const NAMES: readonly (readonly string[])[] = [
   ...Object.entries(BREADTH_NAMES).map(([style, name]) => [name, ...(style === 'lines' ? ['tr20', 'tr50', 'tr200'] : ['trGood', 'trPoor'])]),
   ...Object.entries(MOVER_NAMES).map(([style, name]) => [name, ...(style === 'both' ? ['trUp4', 'trDown4'] : ['trGood', 'trPoor'])]),
-  ['Growth on the year before, %', 'trSales', 'trProfit'],
+  ['Sales and profit growth vs a year ago, %', 'growth'],
 ];
 const frames = (n: number) => new Promise<void>((ok) => setTimeout(ok, n * 60));
 
@@ -64,7 +64,7 @@ export default function WinnerExport(props: { chartId: string; market: string; h
     // What each strip is, from its own legend on the page.
     const names = [...document.querySelectorAll<HTMLElement>(`.canvasbox[data-slot="${CSS.escape(slot)}"] .pane-legend`)].flatMap((el) => {
       const [name, ...lines] = NAMES.find(([n]) => el.textContent?.includes(tl(n!))) ?? [];
-      return name ? [{ top: el.offsetTop - 3 + HEAD, text: tl(name), lines: lines.filter((k) => trendOn(props.look, k)).map((k) => { const i = TREND_ITEMS.find((x) => x.key === k)!; return [tl(i.name), trendColour(props.look, i, (n) => props.look[n] || themeDefault(n) || '#808080')] as const; }) }] : [];
+      return name ? [{ top: el.offsetTop - 3 + HEAD, text: tl(name), lines: (lines[0] === 'growth' ? (styleOf(props.look, 'trGrowth') === 'columns' ? ['trSales', 'trProfit'] : ['trGood', 'trPoor']) : lines).filter((k) => trendOn(props.look, k)).map((k) => { const i = TREND_ITEMS.find((x) => x.key === k)!; return [tl(i.name), trendColour(props.look, i, (n) => props.look[n] || themeDefault(n) || '#808080')] as const; }) }] : [];
     });
     setPicturing(true);
     try {
@@ -136,7 +136,7 @@ export default function WinnerExport(props: { chartId: string; market: string; h
           <button class="btn" disabled={busy()} onClick={() => void picture(true)}>
             {tl('Save picture')}
           </button>
-          <button class="btn" disabled={busy()} data-tip={tl('Put a background round it, then copy or save')} onClick={frame}>
+          <button class="btn" disabled={busy()} data-tip={tl('Add a background frame, then copy or save')} onClick={frame}>
             {tl('Frame…')}
           </button>
         </div>

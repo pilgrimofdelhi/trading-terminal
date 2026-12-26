@@ -12,7 +12,7 @@ import { unwrap } from 'solid-js/store';
 import type { ChartPanel } from './ChartPanel';
 import { Segmented } from '../components/controls';
 import { chartSlot, send } from '../engine/client';
-import { chartControllers, controllersChanged, openChartSettings, setOverlay } from '../app/ui';
+import { chartControllers, controllersChanged, openChartSettings, setOverlay, studyKeys } from '../app/ui';
 import { useDismiss } from '../lib/dismiss';
 import { pointerDrag } from '../lib/drag';
 import { clearPref, readPref, writePref } from '../lib/prefs';
@@ -87,6 +87,13 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   const [cases] = createResource(caseList);
   const list = () => (cases.error ? null : (cases() ?? null));
 
+  // What is typed here is for its chart: a stock's name, a timeframe. In "Train my eye" there is none to change.
+  createEffect(() => {
+    if (mode() === 'eye') return;
+    const keys = { panel: id, chart: chartId };
+    studyKeys.push(keys);
+    onCleanup(() => studyKeys.splice(studyKeys.indexOf(keys), 1));
+  });
   // Its chart, kept beside the layout as the training view's is; what is set on it is kept with this panel.
   if (!detached[chartId]) holdDetached({ ...(newPanel('chart') as ChartPanelState), ...first.chart, id: chartId, link: null, market: first.market } as ChartPanelState);
   onCleanup(() => queueMicrotask(() => !doc.panels[id] && !detached[id] && dropDetached(chartId)));
@@ -182,8 +189,8 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   const Head = () => (
     <header class="ws-head">
       <Show when={mode() !== 'eye'}>
-        <button class="ws-name" data-tip={tl('Search any NSE or BSE stock')} onClick={search}>
-          <b>{market() ? symbolOf(market()) : tl('Search any stock')}</b>
+        <button class="ws-name" data-tip={tl('Change stock, or just start typing its name')} onClick={search}>
+          <b>{market() ? symbolOf(market()) : tl('Pick a stock')}</b>
           <span aria-hidden="true">▾</span>
         </button>
         <span class="el-dim ws-sector">{h()?.sector ?? ''}</span>
@@ -209,7 +216,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
       />
       <span class="grow" />
       <span class="ws-pop">
-        <button class="ws-chip" aria-haspopup="true" aria-expanded={showing()} data-tip={tl('What is drawn on the chart and under it')} onPointerDown={(e) => showing() && e.stopPropagation()} onClick={() => setShowing(!showing())}>
+        <button class="ws-chip" aria-haspopup="true" aria-expanded={showing()} data-tip={tl('Choose what the chart shows and how')} onPointerDown={(e) => showing() && e.stopPropagation()} onClick={() => setShowing(!showing())}>
           {tl('Show')} <span aria-hidden="true">▾</span>
         </button>
         <Show when={showing()}>
@@ -249,7 +256,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
           )}
         </For>
       </div>
-      <button class="el-btn" disabled={!h() || replaying()} data-tip={replaying() ? tl('Not in a replay: it would tell what came after') : undefined} onClick={() => setExporting(true)}>
+      <button class="el-btn" disabled={!h() || replaying()} data-tip={replaying() ? tl('Hidden during a replay, so it does not give away what happens next') : undefined} onClick={() => setExporting(true)}>
         {tl('Export')}
       </button>
       </Show>
@@ -258,9 +265,6 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
 
   const List = () => (
     <aside class="ws-list" aria-label={tl('Winners and failures')}>
-      <button class="el-btn primary ws-search" onClick={search}>
-        {tl('Search any stock')}
-      </button>
       <Show
         when={list()?.run}
         fallback={
@@ -308,7 +312,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
           <For each={rows().slice(0, most())}>
             {(r) => (
               <li>
-                <button classList={{ cur: `index:${r.market}` === market() }} aria-current={`index:${r.market}` === market() || undefined} data-tip={tlf('{0}, set up {1}. Its rise is from the open after the setup; the table’s is from the start line', r.best.sector ?? r.symbol, dayWords(r.best.setup))} onClick={() => open(r)}>
+                <button classList={{ cur: `index:${r.market}` === market() }} aria-current={`index:${r.market}` === market() || undefined} data-tip={tlf('{0}. Setup on {1}. The gain here is measured from the next day’s open, so it differs from the table', r.best.sector ?? r.symbol, dayWords(r.best.setup))} onClick={() => open(r)}>
                   <b>{r.symbol}</b>
                   <span class="ws-rise">{replaying() && `index:${r.market}` === market() ? '' : signed0(r.best.rise)}</span>
                   <small>{tlf(r.trends === 1 ? '{0} trend' : '{0} trends', r.trends)}</small>
@@ -356,10 +360,11 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
               <Show when={on_('trRests')}><span><i class="dash" style={{ 'border-color': swatch('trRests') }} />{tlf('Rest: {0} weeks or more without a new high', restOf(look()))}</span></Show>
               <Show when={on_('trPivot')}><span><i class="dot" style={{ background: swatch('trPivot') }} />{tl('Pocket pivot')}</span></Show>
               <Show when={on_('trSnort')}><span><i style={{ background: swatch('trSnort') }} />{tl('Bull Snort')}</span></Show>
-              <Show when={on_('trLoud')}><span data-tip={tl('Volume bars above the 50-bar average: up, down')}><Show when={on_('trLoudUp')}><i class="bar" style={{ background: swatch('trLoudUp') }} /></Show><Show when={on_('trLoudDown')}><i class="bar" style={{ background: swatch('trLoudDown') }} /></Show>{tl('High volume')}</span></Show>
+              <Show when={on_('trLoud') && on_('trLoudUp')}><span><i class="bar" style={{ background: swatch('trLoudUp') }} />{tl('High volume, up')}</span></Show>
+              <Show when={on_('trLoud') && on_('trLoudDown')}><span><i class="bar" style={{ background: swatch('trLoudDown') }} />{tl('High volume, down')}</span></Show>
             </p>
             <div class="ws-chart" ref={host}>
-              <Show when={market()} fallback={<p class="el-empty">{tl('Search a stock to see its trends.')}</p>}>
+              <Show when={market()} fallback={<p class="el-empty">{tl('Type any stock’s name to see its trends.')}</p>}>
                 <Host panel={chart()} study />
               </Show>
             </div>
@@ -375,7 +380,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
                   tabIndex={0}
                   aria-orientation="horizontal"
                   aria-label={tl('Chart height')}
-                  data-tip="Drag up or down: a taller chart, or more of the table; scroll down for the rest of it. Double-click to put it back"
+                  data-tip="Drag to resize the chart. Double-click to reset"
                   onPointerDown={(e) => {
                     e.preventDefault();
                     const [y, size] = [e.clientY, sizer()];

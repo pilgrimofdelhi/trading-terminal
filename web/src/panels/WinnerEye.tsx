@@ -196,10 +196,10 @@ export default function WinnerEye(props: { panelId: string; chart: typeof ChartP
                       <button class="el-btn" disabled={busy()} onClick={() => void say('skip')}>
                         {tl('Skip')}
                       </button>
-                      <button class="el-btn" disabled={busy() || !c().more} data-tip={tl('One week more of the chart. The answer still counts from the setup')} onClick={() => void run(async () => take(await eyeMore()))}>
+                      <button class="el-btn" disabled={busy() || !c().more} data-tip={tl('Reveal one more week. Your answer is still judged from the setup')} onClick={() => void run(async () => take(await eyeMore()))}>
                         {tl('+1 week')}
                       </button>
-                      <button class="el-btn" disabled={busy()} data-tip={tl('Without choosing: it is not in your score')} onClick={() => void say(null)}>
+                      <button class="el-btn" disabled={busy()} data-tip={tl('Skip this one. It does not affect your score')} onClick={() => void say(null)}>
                         {tl('Show it all')}
                       </button>
                     </div>

@@ -1024,8 +1024,8 @@ async function winnerPivots(browser) {
         if (from >= 0) out.push([from, width]);
         return out;
       };
-      const [hi, lo] = [(v) => v > 200, (v) => v < 60];
-      return { dots: runs((r, g, b) => hi(r) && lo(g) && hi(b)), pivots: runs((r, g, b) => lo(r) && hi(g) && hi(b)), snorts: runs((r, g, b) => hi(r) && hi(g) && lo(b)), up: runs((r, g, b) => lo(r) && hi(g) && lo(b), 12), down: runs((r, g, b) => hi(r) && lo(g) && lo(b), 12) };
+      const [hi, lo] = [(v) => v > 165, (v) => v < 70];
+      return { dots: runs((r, g, b) => hi(r) && lo(g) && hi(b)), pivots: runs((r, g, b) => lo(r) && hi(g) && hi(b)), snorts: runs((r, g, b) => r > 200 && g > 200 && b < 60), up: runs((r, g, b) => lo(r) && hi(g) && lo(b), 12), down: runs((r, g, b) => hi(r) && lo(g) && lo(b), 12) };
     }, png);
     if (args.includes('--wstudy-shot')) await page.screenshot({ path: `${args[args.indexOf('--wstudy-shot') + 1]}/${name}-${timeframe}.png` });
     check(`winner pivots: no page errors, ${name}, ${timeframe}`, errors.length === 0, errors.join(' | '));
@@ -1061,7 +1061,7 @@ async function winnerPivots(browser) {
 async function winnerStyles(browser) {
   const light = { background: '#ffffff', text: '#131722', bull: '#2962ff', bear: '#f23645' };
   const chart = (more) => ({ mode: 'whole', market: `index:${WS_STOCK}`, pick: null, list: false, facts: false, table: false, chart: { timeframe: '1d', studies: '', chartTheme: { ...light, trGrowth: '0', trMovers: '1', trLoud: '0', trGoodC: '#00c8ff', trPoorC: '#ff00c8', ...more } } });
-  const looks = [['score', { trMoversV: 'columns' }], ['heat', { trBreadthV: 'heat', trMoversV: 'line' }], ['phase', { trBreadthV: 'phase', trMoversV: 'line' }]];
+  const looks = [['score', { trMoversV: 'columns' }], ['heat', { trBreadthV: 'heat', trMoversV: 'heat' }], ['phase', { trBreadthV: 'phase', trMoversV: 'line' }]];
   await Promise.all(looks.map(async ([name, more]) => {
     const { context, page, errors } = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}`, ws: chart(more) }, async () => null, {}, winnerStudyRoutes({}).route);
     await page.waitForSelector('.ws-chart .pane-legend', { timeout: 15_000 });
@@ -1207,23 +1207,23 @@ async function winnerStudy(browser) {
   check('winner study: its menu has a tick a part', (await page.locator('.ws-show [role=menuitemcheckbox][aria-checked=true]').count()) === 7 && (await page.locator('.ws-show [role=menuitemcheckbox]').count()) === 8);
   // The breadth's and the movers' styles: one picked is drawn, its strip on with it.
   const strip = () => page.locator('.ws-chart .pane-legend').allInnerTexts();
-  const names = { 'Heat rows': 'Stocks above their average, heat', 'Market phase': 'Market phase', 'Three lines': 'Stocks above their average, %', 'One score': 'Market breadth score', 'Delta, columns': 'Up 4% less down 4%, by the day', 'Delta, line': 'Up 4% less down 4%, 10-day average' };
+  const names = { 'Heat rows': 'Stocks above their average, heat', 'Market phase': 'Market phase', 'Three lines': 'Stocks above their average, %', 'One score': 'Market breadth score', 'Delta, columns': 'Up 4% less down 4%, by the day', 'Delta, line': 'Up 4% less down 4%, 10-day average', Columns: 'Sales and profit growth vs a year ago' };
   const lost = [];
-  for (const [row, styles] of [['Market breadth', ['Heat rows', 'Market phase', 'Three lines', 'One score']], ['4% movers', ['Delta, columns', 'Delta, line']]]) {
+  for (const [row, styles] of [['Market breadth', ['Heat rows', 'Market phase', 'Three lines', 'One score']], ['4% movers', ['Heat rows', 'Delta, columns', 'Delta, line']], ['Sales and profit growth', ['Columns', 'Heat rows']]]) {
     await page.locator('.ws-show [aria-expanded=false]', { hasText: row }).click();
     for (const style of styles) {
       await page.locator('.ws-show [role=menuitemradio]', { hasText: style }).click();
       await page.waitForTimeout(500);
-      if (!(await strip()).some((t) => t.includes(names[style]))) lost.push(`${style}: ${(await strip()).join(' / ')}`);
+      if (!(await strip()).some((t) => t.includes(style === 'Heat rows' && row !== 'Market breadth' ? (row === '4% movers' ? 'Stocks up and down 4%, heat' : 'Sales and profit growth vs a year ago') : names[style]))) lost.push(`${style}: ${(await strip()).join(' / ')}`);
       if (dir) {
-        await page.locator('.ws-chart').screenshot({ path: `${dir}/style-${style.replace(/[ ,]+/g, '-')}.png` });
+        await page.locator('.ws-chart').screenshot({ path: `${dir}/style-${`${row} ${style}`.replace(/[ ,%]+/g, '-')}.png` });
       }
     }
   }
   // Off again, as it came.
   await page.locator('.ws-show [role=menuitemcheckbox]', { hasText: '4% movers' }).click();
   check('winner study: each style of the breadth and the movers is drawn by its name', lost.length === 0, lost.join(' | '));
-  await page.locator('.ws-show button', { hasText: 'growth' }).click();
+  await page.locator('.ws-show [role=menuitemcheckbox]', { hasText: 'growth' }).click();
   await page.waitForTimeout(500);
   check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
   await page.locator('.ws-show button', { hasText: 'All settings' }).click();
@@ -1291,8 +1291,8 @@ async function winnerStudy(browser) {
   await page.locator('.ws-steps button').nth(1).click();
   await page.waitForTimeout(800);
   check('winner study: Next opens the list’s first stock from one the filter does not have, or the one after', (await page.locator('.ws-list li .cur').count()) === 1);
-  await page.locator('.ws-search').click();
-  await page.waitForSelector('.dialog input', { timeout: 6000 });
+  // Typed, as on any chart: there is no button for it.
+  await page.mouse.move(5, 500);
   await page.keyboard.type('MACPOWER');
   await page.waitForTimeout(700);
   await page.keyboard.press('Enter');
@@ -1335,6 +1335,19 @@ async function winnerStudy(browser) {
   check('winner study: no order was sent', !seen.posts.length);
   check('winner study: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
+
+  // Over the workspace, a name typed is for its stock, not for the chart behind it.
+  const typed = await open(browser, { type: 'chart', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, winnerStudyRoutes().route);
+  await typed.page.locator('button[aria-label="More sections"]').click();
+  await typed.page.locator('.tsb-menu button', { hasText: 'Winner Study' }).click();
+  await typed.page.waitForSelector('.sdr .ws-chart .pane-legend', { timeout: 15_000 });
+  await typed.page.keyboard.type('MACPOWER');
+  await typed.page.waitForTimeout(900);
+  await typed.page.keyboard.press('Enter');
+  await typed.page.waitForTimeout(1500);
+  const behind = await typed.page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'chart')?.market);
+  check('winner study: a stock typed over the workspace is its own', (await typed.page.locator('.sdr .ws-name').innerText()).includes('MACPOWER') && (behind === undefined || behind === `index:${WS_STOCK}`), `${await typed.page.locator('.sdr .ws-name').innerText()} · ${behind}`);
+  await typed.context.close();
 
   // From the More menu, in the drawer; then pinned, with its trends drawn as before.
   const fromMenu = winnerStudyRoutes();

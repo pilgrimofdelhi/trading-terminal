@@ -14,14 +14,14 @@ export function behaviourFacts(h: History, r: Reading): Fact[] {
   const rest = (x: Rest | null) => (x ? `${wks(x.weeks)}, ${signed0(x.depth)}` : '–');
   return [
     [tlf('Trends since {0}', h.from.slice(0, 4)), b.early ? tlf('{0}, and one too early to tell', b.trends) : String(b.trends)],
-    ['False starts', String(b.falses), 'Closed over the average, but rose less than the limit before closing under it again'],
-    ['Middle rise to top', signed0(b.rise), 'From the start’s close to the highest close, of the trends that ended'],
-    ['Middle weeks to top', wks(b.weeksToTop)],
-    ['Middle fall, top to end', signed0(b.back), 'What a stock gives back before the average is closed under'],
-    ['Rests in all', String(b.rests)],
+    ['False starts', String(b.falses), 'Moves above the average that ended before they gained enough to count as a trend'],
+    ['Typical rise to top', signed0(b.rise), 'The typical gain from start to top (the median), for trends that have ended'],
+    ['Typical weeks to top', wks(b.weeksToTop), 'How long this stock typically takes to reach its top (the median)'],
+    ['Typical fall, top to end', signed0(b.back), 'How much this stock typically gives back from its top before the trend ends (the median)'],
+    ['Rests in all', String(b.rests), 'Pauses with no new weekly closing high, across all trends'],
     ['Longest rest', rest(b.longest)],
     ['Deepest rest', rest(b.deepest)],
-    ['Longest time under', b.under ? wks(b.under.weeks) : '–', 'Weeks on end closing under the average'],
+    ['Longest time under', b.under ? wks(b.under.weeks) : '–', 'The longest stretch of weekly closes below the 30-week average'],
   ];
 }
 /** The figures looked at first; the rest are folded. */
@@ -89,16 +89,16 @@ export interface TrendCol {
   text(t: Trend): string;
 }
 export const TREND_COLS: readonly TrendCol[] = [
-  { id: 'started', name: 'Started', tip: 'The week it closed back over the 30-week average', text: (t) => dayWords(t.start) },
-  { id: 'under', name: 'Under before', tip: 'Weeks closed under the average since the trend before it ended', text: (t) => wks(t.under) + (t.underMore ? '+' : '') },
-  { id: 'falses', name: 'False starts', tip: 'Before it, since the trend before it ended', text: (t) => String(t.falseBefore) },
-  { id: 'before', name: 'Pivots before', tip: 'Days that were pocket pivots, in the ten weeks to the start: the dots of the daily chart. A weekly chart marks weeks instead', text: (t) => String(t.pivots[0]) },
-  { id: 'rise', name: 'Rise', tip: 'From the start’s close to the highest close; of one still going, so far', text: (t) => signed0(t.rise) },
-  { id: 'weeks', name: 'Weeks to top', tip: 'From the start', text: (t) => String(Math.round(t.weeksToTop)) },
-  { id: 'rests', name: 'Rests', tip: 'On the way to the top: their number, and the longest', text: (t) => (t.rests.length ? tlf('{0}, max {1}', t.rests.length, wks(Math.max(...t.rests.map((r) => r.weeks)))) : '0') },
-  { id: 'inside', name: 'Pivots in rise', tip: 'Days that were pocket pivots, from the start to the top: the dots of the daily chart. A weekly chart marks weeks instead', text: (t) => String(t.pivots[1]) },
-  { id: 'back', name: 'Top to end', tip: 'Given back before the average was closed under', text: (t) => pct0(t.back) },
-  { id: 'ended', name: 'Ended', tip: 'The week it closed under the average', text: (t) => (t.end === null ? tl('still going') : t.ended === 'gone' ? tlf('{0}, stopped trading', dayWords(t.end)) : dayWords(t.end)) },
+  { id: 'started', name: 'Started', tip: 'The week the price closed back above its 30-week average', text: (t) => dayWords(t.start) },
+  { id: 'under', name: 'Under before', tip: 'Weeks spent below the average before this trend began', text: (t) => wks(t.under) + (t.underMore ? '+' : '') },
+  { id: 'falses', name: 'False starts', tip: 'Failed attempts since the previous trend ended', text: (t) => String(t.falseBefore) },
+  { id: 'before', name: 'Pivots before', tip: 'Pocket pivot days in the 10 weeks before the start. They match the dots on the daily chart', text: (t) => String(t.pivots[0]) },
+  { id: 'rise', name: 'Rise', tip: 'Gain from the start to the highest close. For a running trend, the gain so far', text: (t) => signed0(t.rise) },
+  { id: 'weeks', name: 'Weeks to top', tip: 'Weeks from the start to the highest close', text: (t) => String(Math.round(t.weeksToTop)) },
+  { id: 'rests', name: 'Rests', tip: 'How many times the trend paused before its top, and the longest pause', text: (t) => (t.rests.length ? tlf('{0}, max {1}', t.rests.length, wks(Math.max(...t.rests.map((r) => r.weeks)))) : '0') },
+  { id: 'inside', name: 'Pivots in rise', tip: 'Pocket pivot days from the start to the top. They match the dots on the daily chart', text: (t) => String(t.pivots[1]) },
+  { id: 'back', name: 'Top to end', tip: 'How far the price fell from its top before the trend ended', text: (t) => pct0(t.back) },
+  { id: 'ended', name: 'Ended', tip: 'The week the price closed below its 30-week average', text: (t) => (t.end === null ? tl('still going') : t.ended === 'gone' ? tlf('{0}, stopped trading', dayWords(t.end)) : dayWords(t.end)) },
 ];
 
 export function TrendTable(props: { trends: readonly Trend[]; falses: boolean; pick: string | null; onPick(t: Trend): void }) {
@@ -123,7 +123,7 @@ export function TrendTable(props: { trends: readonly Trend[]; falses: boolean; p
             {(t) => (
               <tr class="pick" classList={{ on: props.pick === t.start, false: t.kind === 'false' }} data-start={t.start} onClick={() => props.onPick(t)}>
                 <th scope="row">
-                  <button class="el-link" aria-pressed={props.pick === t.start} data-tip={tl('Zoom the chart to it')}>
+                  <button class="el-link" aria-pressed={props.pick === t.start} data-tip={tl('Zoom the chart to this trend')}>
                     {t.n !== null ? t.n : tl(trendName(t))}
                   </button>
                 </th>

@@ -649,8 +649,8 @@ pub struct ArtRibbon {
     pub text_color: u32,
     /// The longest first: the first that fits what is in view is written.
     pub texts: Vec<String>,
-    /// As high as its pane, under the pane's heading; else a strip along the top.
-    pub whole: bool,
+    /// Which of how many rows, as high as the pane under its heading together; none: a strip along the top.
+    pub row: Option<(u8, u8)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

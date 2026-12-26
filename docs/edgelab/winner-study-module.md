@@ -25,7 +25,9 @@ Sales and profit are drawn from the day they count, as in the figures of a setup
 The breadth is drawn in one of four styles (`trBreadthV`), the movers in one of three (`trMoversV`), picked in Show → Drawn as, or Chart settings → Trends:
 
 - **One score** (usual): the average of the three shares of stocks above their 20, 50 and 200-day averages, in columns from 50. **Heat rows**: a row for each, no colour at half of the stocks, all of it at 15% or 85%. **Market phase**: Strong, over half above both their 200 and 20-day averages; Pullback, above the 200-day alone; Recovering, above the 20-day alone; Weak, neither. **Three lines**: each share. Nothing is said before the 200-day share is known. They describe the market; whether buying in one phase pays more has not been tested.
-- **Up and down** (usual): two sets of columns. **Delta, columns**: up less down. **Delta, line**: its average over ten days, whatever the chart's bars.
+- **Up and down** (usual): two sets of columns. **Heat rows**: those up, those down and the difference, all of the colour at the heaviest day in twenty. **Delta, columns**: up less down. **Delta, line**: its average over ten days, whatever the chart's bars.
+
+Growth is drawn as **Heat rows** (usual), a cell a report with its figure in it, or as **Columns**, pairs four weeks wide from the day the report counts (`trGrowthV`). A cell is as long as its report was the latest: about a quarter, or a year where only full years are kept.
 
 Breadth and 4% movers are drawn by the day, the very figures a setup's day is read with, so a card and its strip agree; on a weekly chart the breadth is the week's last day's, and the movers its average. Words that do not fit their stretch are left out: the table has every rest, and a closer look every figure.
 

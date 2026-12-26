@@ -56,7 +56,7 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { type Bar, setCryptoOn, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAC, MAGNET_KEY, chartView, setChartView, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, toggleMarkup, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { type Bar, setCryptoOn, studyKeys, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAC, MAGNET_KEY, chartView, setChartView, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, toggleMarkup, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { quietError } from './errors';
@@ -359,7 +359,9 @@ function onKeyDown(e: KeyboardEvent): void {
     setTopMenu(topMenu() === 'layouts' ? null : 'layouts');
     return;
   }
-  const panel = training ? detached[TRAINING_CHART] : (focusedPanel() ?? targetChart());
+  // A Winner Study in use, or open over the workspace, has a chart of its own.
+  const study = studyKeys.findLast((k) => detached[k.panel] || focusedPanel()?.id === k.panel);
+  const panel = training ? detached[TRAINING_CHART] : ((study && detached[study.chart]) ?? focusedPanel() ?? targetChart());
   if (!panel) return;
   if (panel.type === 'chart' && (e.key === 'Escape' || e.key === 'Enter' || e.key === 'Delete' || e.key === 'Backspace')) {
     if (e.key === 'Delete' || e.key === 'Backspace') e.preventDefault();
