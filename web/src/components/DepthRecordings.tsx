@@ -5,6 +5,7 @@
  * the owner sees the disk they take, how many days are kept, and can delete
  * them all now.
  */
+import { ask } from '../lib/ask';
 import { createSignal, For, Show } from 'solid-js';
 import { json } from '../lib/api';
 import { tl, tlf } from '../lib/i18n';
@@ -36,8 +37,8 @@ export function DepthRecordings() {
     json<{ freed: number }>('/api/depth/recordings', { method: 'PUT', body: { retentionDays: days } })
       .then((r) => (setNote(r.freed > 0 ? tlf('{0} older than that deleted.', sizeText(r.freed)) : null), load()))
       .catch((e: Error) => setNote(e.message));
-  const remove = () => {
-    if (!confirm(tl('Delete every NSE order book recording on the server? Replays of past days will be gone; today’s recording carries on from now.'))) return;
+  const remove = async () => {
+    if (!(await ask(tl('Delete every NSE order book recording on the server? Replays of past days will be gone; today’s recording carries on from now.'), tl('Delete'), true))) return;
     void json<{ freed: number }>('/api/depth/recordings', { method: 'DELETE' })
       .then((r) => (setNote(tlf('{0} deleted.', sizeText(r.freed))), load()))
       .catch((e: Error) => setNote(e.message));

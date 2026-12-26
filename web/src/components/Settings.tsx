@@ -1,3 +1,4 @@
+import { ask } from '../lib/ask';
 import { openChartSettings, setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
 import { createMemo, createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { api, type DiscordStatus, errorText, json, type PushStatus, type TelegramStatus } from '../lib/api';
@@ -1096,9 +1097,9 @@ function BrowserFootprints() {
   };
   refresh();
   const total = () => (used() ?? []).reduce((sum, m) => sum + m.bytes, 0);
-  const remove = (market?: string) => {
+  const remove = async (market?: string) => {
     const what = market ? tlf("{0} ({1})'s footprint", symbolOf(market), venueLabel(market)) : tl('every footprint');
-    if (!confirm(tlf("Delete {0} recorded in this browser? This cannot be undone; the server's own markets are not touched.", what))) return;
+    if (!(await ask(tlf("Delete {0} recorded in this browser? This cannot be undone; the server's own markets are not touched.", what), tl('Delete'), true))) return;
     if (!market) void import('../engine/heat-store').then((h) => h.forgetHeat());
     void forgetRecorded(market).then(refresh);
   };
@@ -1181,9 +1182,9 @@ function BrowserHistory() {
       .catch(() => setKept([]));
   refresh();
   const total = () => (kept() ?? []).reduce((sum, m) => sum + m.bytes, 0);
-  const remove = (market?: string) => {
+  const remove = async (market?: string) => {
     const what = market ? tlf('{0} ({1})', symbolOf(market), venueLabel(market)) : tl('every market');
-    if (!confirm(tlf('Delete the candle history of {0} kept in this browser? Charts fetch it again from the exchange.', what))) return;
+    if (!(await ask(tlf('Delete the candle history of {0} kept in this browser? Charts fetch it again from the exchange.', what), tl('Delete'), true))) return;
     void store()
       .then((c) => c.forget(market))
       .then(() => import('../lib/history-fill'))
@@ -1382,8 +1383,8 @@ function AdvancedSection(props: { onClose(): void }) {
           <span class="grow dim">{tl('Replace this workspace\'s panels and layout with the default. Drawings and alerts stay.')}</span>
           <button
             class="btn danger"
-            onClick={() => {
-              if (!confirm('Replace this workspace with the default layout?')) return;
+            onClick={async () => {
+              if (!(await ask(tl('Replace this workspace with the default layout?'), tl('Replace it'), true))) return;
               resetWorkspace();
               props.onClose();
             }}
@@ -1420,8 +1421,9 @@ function OwnerRows() {
           <button
             class="btn"
             disabled={!OWNER_PATTERN.test(other().trim())}
-            onClick={() => {
-              if (confirm("Switch to that id's drawings and layout? This browser's stay under its own id.")) switchOwner(other().trim());
+            onClick={async () => {
+              const to = other().trim();
+              if (await ask(tl("Switch to that id's drawings and layout? This browser's stay under its own id."), tl('Switch'))) switchOwner(to);
             }}
           >
             {tl('Use')}
@@ -1558,9 +1560,11 @@ function TradingRulesSection() {
       setOffer(o && { ...o, flat: got.value.paperFlat });
     } else setState({ tone: 'warn', text: got.trouble.text });
   };
-  const reset = () => {
+  const reset = async () => {
+    if (!form()) return;
+    const go = await ask(tl('Put every rule back to the rulebook’s figures? Your capital and today’s mode stay. Nothing is saved until you press Save.'), tl('Put them back'), true);
     const f = form();
-    if (f && confirm('Put every rule back to the rulebook’s figures? Your capital and today’s mode stay. Nothing is saved until you press Save.')) {
+    if (go && f) {
       setDraft(resetSettings(f));
       setState({ tone: 'dim', text: 'Defaults filled in. Press Save to keep them.' });
     }

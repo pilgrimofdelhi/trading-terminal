@@ -35,6 +35,8 @@ export function Dialog(props: {
   focus?: (() => HTMLElement | undefined) | false;
   /** Dragged by its header (Settings): what a press on it does, and where the dialog now stands. */
   grab?: { down(e: PointerEvent, box: HTMLElement): void; home(): void; at(): string | undefined };
+  /** It stops for an answer (components/Ask). */
+  alert?: boolean;
   onClose(): void;
   children: JSX.Element;
 }) {
@@ -42,10 +44,10 @@ export function Dialog(props: {
   returning(() => box);
   const onHeader = (e: Event) => !(e.target as Element).closest('button, input');
   return (
-    <div class="backdrop" ref={(el) => leaving(el)} onPointerDown={() => props.onClose()}>
+    <div class="backdrop" ref={(el) => leaving(el)} onPointerDown={(e) => (props.alert && e.stopPropagation(), props.onClose())}>
       <div
         class={`dialog ${props.class}`}
-        role="dialog"
+        role={props.alert ? 'alertdialog' : 'dialog'}
         aria-modal="true"
         aria-label={props.title ?? props.label}
         style={{ translate: props.grab?.at() }}

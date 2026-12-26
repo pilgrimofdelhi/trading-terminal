@@ -4,6 +4,8 @@
  * in step. The side panels keep their place at the right; see
  * workspace/templates.
  */
+import { popMenu } from '../lib/pop-menu';
+import { ask } from '../lib/ask';
 import { For } from 'solid-js';
 import type { SyncState } from '../workspace/model';
 import { doc, setSync, update } from '../workspace/store';
@@ -30,22 +32,22 @@ export const SYNCS: { key: keyof SyncState; label: string; tip: string }[] = [
 
 export function LayoutPicker(props: { onClose(): void }) {
   const counts = [...new Set(TEMPLATES.map((t) => t.count))];
-  const pick = (t: Template) => {
+  const pick = async (t: Template) => {
     const n = surplus(doc, t);
-    if (n > 0 && !confirm(tlf(t.count > 1 ? 'This layout has room for {0} charts: the last {1} will be closed. Their drawings stay with their tickers.' : 'This layout has room for {0} chart: the last {1} will be closed. Their drawings stay with their tickers.', t.count, n))) return;
+    if (n > 0 && !(await ask(tlf(t.count > 1 ? 'This layout has room for {0} charts: the last {1} will be closed. Their drawings stay with their tickers.' : 'This layout has room for {0} chart: the last {1} will be closed. Their drawings stay with their tickers.', t.count, n), tl('Close them'), true))) return;
     update((d) => void applyTemplate(d, t));
     props.onClose();
   };
   return (
-    <div class="menu layout-menu" onPointerDown={(e) => e.stopPropagation()}>
-      <div class="cap">{tl('Charts on screen')}</div>
+    <div class="menu layout-menu" ref={popMenu} role="group" aria-label={tl('Charts on screen')} onPointerDown={(e) => e.stopPropagation()}>
+      <div class="menu-head">{tl('Charts on screen')}</div>
       <For each={counts}>
         {(count) => (
           <div class="lm-row">
             <span class="lm-count num">{count}</span>
             <For each={TEMPLATES.filter((t) => t.count === count)}>
               {(t) => (
-                <button class="lm-tpl" data-tip={tl(t.label)} aria-label={tlf('{0}: {1} chart{2}', t.label, t.count, t.count > 1 ? 's' : '')} onClick={() => pick(t)}>
+                <button class="lm-tpl" data-tip={tl(t.label)} aria-label={tlf('{0}: {1} chart{2}', t.label, t.count, t.count > 1 ? 's' : '')} onClick={() => void pick(t)}>
                   <TemplateIcon template={t} />
                 </button>
               )}
@@ -53,7 +55,7 @@ export function LayoutPicker(props: { onClose(): void }) {
           </div>
         )}
       </For>
-      <div class="cap lm-sync-cap">{tl('Keep in step')}</div>
+      <div class="menu-head lm-sync-cap">{tl('Keep in step')}</div>
       <For each={SYNCS}>
         {(s) => (
           <button class="lm-sync" role="switch" aria-checked={doc.sync[s.key]} data-tip={s.tip} onClick={() => setSync(s.key, !doc.sync[s.key])}>

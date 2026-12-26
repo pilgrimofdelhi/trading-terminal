@@ -7,6 +7,8 @@
  * not the watchlists, which stay the reader's; a saved layout is a copy,
  * changed only by saving over it.
  */
+import { popMenu } from '../lib/pop-menu';
+import { ask, askName } from '../lib/ask';
 import { createResource, For, Show } from 'solid-js';
 import { setOverlay } from '../app/ui';
 import { api, errorText } from '../lib/api';
@@ -35,15 +37,15 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
   const [saved, { refetch }] = createResource(signedIn, () => api.layouts());
   const done = () => props.onClose?.();
 
-  const pick = (id: string) => {
+  const pick = async (id: string) => {
     const preset = LAYOUTS.find((l) => l.id === id)!;
-    if (!confirm(tlf('Lay the workspace out as {0}? The layout in use is replaced; save it first to keep it.', tl(preset.name)))) return;
+    if (!(await ask(tlf('Lay the workspace out as {0}? The layout in use is replaced; save it first to keep it.', tl(preset.name)), tl('Use it')))) return;
     update((d) => applyLayout(d, preset));
     done();
   };
 
   const open = async (id: string, name: string) => {
-    if (!confirm(tlf('Open {0}? The layout in use is replaced; save it first to keep it.', name))) return;
+    if (!(await ask(tlf('Open {0}? The layout in use is replaced; save it first to keep it.', name), tl('Open')))) return;
     try {
       const next = validate((await api.workspace(id)).doc);
       if (!next) throw new Error('it is not a layout this version reads');
@@ -55,10 +57,10 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
   };
 
   const save = async () => {
-    const name = prompt('Save this layout as', doc.name)?.trim();
+    const name = (await askName(tl('Save this layout as'), doc.name, tl('Save')))?.trim();
     if (!name) return;
     const same = saved()?.layouts.find((l) => l.name === name);
-    if (same && !confirm(tlf('Save over {0}?', name))) return;
+    if (same && !(await ask(tlf('Save over {0}?', name), tl('Save over it'), true))) return;
     try {
       update((d) => void (d.name = name));
       const id = same?.id ?? `l-${slug(name).slice(0, 40)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -73,7 +75,7 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
   };
 
   const remove = async (id: string, name: string) => {
-    if (!confirm(tlf('Delete {0}? The layout in use stays as it is.', name))) return;
+    if (!(await ask(tlf('Delete {0}? The layout in use stays as it is.', name), tl('Delete'), true))) return;
     try {
       await api.deleteLayout(id);
       void refetch();
@@ -93,7 +95,7 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
 
   const importFile = (file: File | undefined) => {
     if (!file) return;
-    void file.text().then((text) => {
+    void file.text().then(async (text) => {
       let next: WorkspaceDoc | null = null;
       try {
         next = validate(JSON.parse(text));
@@ -104,7 +106,7 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
         toast({ tone: 'warn', title: tlf('{0} is not a Stonky layout', file.name), body: 'Export one from Layouts to see what a layout file holds.' });
         return;
       }
-      if (!confirm(tlf('Open {0} from {1}? The layout in use is replaced; save it first to keep it.', next.name, file.name))) return;
+      if (!(await ask(tlf('Open {0} from {1}? The layout in use is replaced; save it first to keep it.', next.name, file.name), tl('Open')))) return;
       take(next);
       done();
     });
@@ -112,18 +114,18 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
 
   let picker!: HTMLInputElement;
   return (
-    <div class="layouts" classList={{ menu: !props.inSettings, 'layouts-menu': !props.inSettings }} onPointerDown={(e) => e.stopPropagation()}>
-      <div class="cap">{tl('Recommended')}</div>
+    <div class="layouts" ref={(el) => props.inSettings || popMenu(el)} classList={{ menu: !props.inSettings, 'layouts-menu': !props.inSettings }} onPointerDown={(e) => e.stopPropagation()}>
+      <div class="menu-head">{tl('Recommended')}</div>
       <For each={LAYOUTS}>
         {(l) => (
-          <button class="lo-row" onClick={() => pick(l.id)}>
+          <button class="lo-row" onClick={() => void pick(l.id)}>
             <span class="lo-name">{l.name}</span>
             <span class="lo-note">{tl(l.note)}</span>
           </button>
         )}
       </For>
 
-      <div class="cap">{tl('Saved')}</div>
+      <div class="menu-head">{tl('Saved')}</div>
       <Show
         when={signedIn()}
         fallback={
@@ -150,7 +152,7 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
         </button>
       </Show>
 
-      <div class="cap">{tl('File')}</div>
+      <div class="menu-head">{tl('File')}</div>
       <div class="lo-files">
         <button class="lo-action" data-tip="Download the layout in use as a JSON file" onClick={exportFile}>
           {tl('Export JSON')}

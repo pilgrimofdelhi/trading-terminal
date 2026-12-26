@@ -4,6 +4,7 @@
  * Zerodha tradebooks both come from (lib/tradebook-store): files chosen or
  * dropped here, any number at once, each with its own line of what it brought.
  */
+import { ask } from '../lib/ask';
 import { createSignal, For, type JSX, onMount, Show } from 'solid-js';
 import { ColorField } from './ColorField';
 import { tradesOn, tradesWhere } from '../lib/apply-charts';
@@ -47,7 +48,7 @@ export default function TradesSettings(props: TradesSettingsProps) {
     file.value = '';
   };
   const forget = async () => {
-    if (!confirm(tlf('Forget all {0} trades of your tradebook? You would have to import every file again. Files on your computer are not touched.', n(facts().trades)))) return;
+    if (!(await ask(tlf('Forget all {0} trades of your tradebook? You would have to import every file again. Files on your computer are not touched.', n(facts().trades)), tl('Forget them'), true))) return;
     const wrong = await forgetTradebook();
     setResults(wrong ? [{ name: tl('Not forgotten'), ok: false, text: wrong }] : []);
   };

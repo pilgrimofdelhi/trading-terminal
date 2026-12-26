@@ -9,6 +9,7 @@
  * or in its own fields; the footer says so, on every tab, and has the button
  * that gives it to every chart and the two that take it back.
  */
+import { ask } from '../lib/ask';
 import { createEffect, createSignal, For, type JSX, on as when, Show } from 'solid-js';
 import ApplyCharts from './ApplyCharts';
 import { Dialog } from './Dialog';
@@ -149,8 +150,8 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
     pick(Object.assign({}, ...tabs.map(fieldsOf)));
     save(all ? {} : Object.fromEntries(Object.entries(own()).filter(([k]) => !keys.has(k))));
   };
-  const resetAll = () => {
-    if (confirm(tl('Every setting of this chart back to the workspace’s, its style, scale and colours too? Its indicators and drawings stay.'))) reset(TABS.map((t) => t.id), true);
+  const resetAll = async () => {
+    if (await ask(tl('Every setting of this chart back to the workspace’s, its style, scale and colours too? Its indicators and drawings stay.'), tl('Reset all'), true)) reset(TABS.map((t) => t.id), true);
   };
 
   const Row = (p: { label: string; tip?: string; children: JSX.Element }) => (
@@ -665,7 +666,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; tab?: Tab
         <button class="btn" disabled={!changed(tab())} data-tip="This tab's settings back to the workspace's" onClick={() => reset([tab()], false)}>
           {tl('Reset this tab')}
         </button>
-        <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Every setting of this chart back to the workspace's" onClick={resetAll}>
+        <button class="btn" disabled={!props.panel.chartTheme && !TABS.some((t) => changed(t.id))} data-tip="Every setting of this chart back to the workspace's" onClick={() => void resetAll()}>
           {tl('Reset all')}
         </button>
         <button class="btn" aria-expanded={applying()} data-tip="Choose what of this chart the others get: look, indicators, candle type" onClick={() => setApplying(!applying())}>

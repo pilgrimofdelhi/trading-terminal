@@ -7,8 +7,8 @@ export function useDismiss(open: Accessor<unknown>, close: () => void): void {
     if (!open()) return;
     const onDown = () => close();
     const onKey = (e: KeyboardEvent) => {
-      // A colour picker open over it (components/ColorPopover) takes this Escape; the next closes the popup.
-      if (e.key !== 'Escape' || document.querySelector('.cpop')) return;
+      // A colour picker or a question open over it takes this Escape; the next closes the popup.
+      if (e.key !== 'Escape' || document.querySelector('.cpop, .ask:not([data-leaving] *)')) return;
       e.stopPropagation();
       close();
     };

@@ -5,6 +5,7 @@
  * writes a day each evening; nothing here buys, sells or advises. Words and
  * shapes: lib/tracking.
  */
+import { ask } from '../lib/ask';
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
 import { tl, tlf } from '../lib/i18n';
 import { dayWords } from '../lib/studies';
@@ -85,9 +86,9 @@ export function Tracking() {
     if (typeof got.value === 'string') setId(got.value);
     await load();
   }
-  const end = () => {
+  const end = async () => {
     const t = active();
-    if (t && confirm(tl('End this track? It cannot go on again; it stays here to be read.'))) void act(() => trackApi.end(t.id));
+    if (t && (await ask(tl('End this track? It cannot go on again; it stays here to be read.'), tl('End it'), true))) void act(() => trackApi.end(t.id));
   };
 
   return (
