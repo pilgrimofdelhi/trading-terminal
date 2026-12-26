@@ -9,6 +9,8 @@
 //! **Older periods stay.** A page shows about thirteen quarters and a dozen years. Read again,
 //! what it still has is as it is now; the quarters and years it had before and no longer shows
 //! are kept beside them ([`keep`]), the group's figures and the company's own never joined.
+//! What a page shows it shows as restated: after a demerger or a restatement the growth of the
+//! next year may set new figures against older ones that are not alike.
 //!
 //! A page gives the top ratios (market cap, P/E, ROCE, ROE…) and its tables:
 //! quarterly results, profit and loss, balance sheet, cash flow, ratios and
@@ -318,25 +320,41 @@ impl Financials {
 
 /// A company's page written to its file, with the older periods read before that the page no longer shows: about thirteen
 /// quarters are on it, and each new one pushes the oldest off for good. The group's figures and the company's own are never
-/// joined: those of the kind not read this time wait in `other/` for the day it is.
+/// joined: each kind not read this time waits in `other/`, in a file of its own, so that a stop at any moment loses nothing.
 fn keep(path: &std::path::Path, new: Company) -> anyhow::Result<Company> {
-    let read = |p: &std::path::Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Company>(&b).ok());
     let write = |p: &std::path::Path, c: &Company| -> anyhow::Result<()> {
         let tmp = p.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec(c)?)?;
         Ok(std::fs::rename(&tmp, p)?)
     };
-    let aside = path.parent().unwrap_or(std::path::Path::new(".")).join("other").join(path.file_name().unwrap_or_default());
-    let mut before = vec![read(path), read(&aside)].into_iter().flatten().collect::<Vec<_>>();
-    // The other kind's, put aside first: a stop in between loses neither.
-    if let Some(old) = before.first().filter(|c| c.consolidated != new.consolidated) {
-        let older = before.get(1).filter(|c| c.consolidated == old.consolidated);
-        let old = older.map_or_else(|| old.clone(), |o| with_older(old.clone(), o));
-        std::fs::create_dir_all(aside.parent().unwrap_or(path))?;
-        write(&aside, &old)?;
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let others = path.parent().unwrap_or(std::path::Path::new(".")).join("other");
+    let aside = |consolidated: bool| others.join(format!("{name}.{}.json", if consolidated { "group" } else { "own" }));
+    // One that cannot be made sense of is set aside, for its periods may be got back by hand; one that cannot be read now stays.
+    let read = |p: &std::path::Path| -> anyhow::Result<Option<Company>> {
+        let b = match std::fs::read(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            b => b?,
+        };
+        if let Ok(c) = serde_json::from_slice(&b) {
+            return Ok(Some(c));
+        }
+        std::fs::create_dir_all(&others)?;
+        let to = others.join(format!("{}.unreadable-{}", p.file_name().unwrap_or_default().to_string_lossy(), now_ms()));
+        std::fs::rename(p, &to)?;
+        tracing::warn!(file = %to.display(), "financials: a file that could not be made sense of was set aside");
+        Ok(None)
+    };
+    let was = read(path)?;
+    // The other kind's to its own file first, with what waits there: only then is its place taken.
+    if let Some(old) = was.as_ref().filter(|c| c.consolidated != new.consolidated) {
+        let at = aside(old.consolidated);
+        let old = read(&at)?.map_or_else(|| old.clone(), |o| with_older(old.clone(), &o));
+        std::fs::create_dir_all(&others)?;
+        write(&at, &old)?;
     }
-    before.retain(|c| c.consolidated == new.consolidated);
-    let c = before.iter().fold(new, with_older);
+    let waiting = read(&aside(new.consolidated))?;
+    let c = [was.filter(|c| c.consolidated == new.consolidated), waiting].iter().flatten().fold(new, with_older);
     write(path, &c)?;
     Ok(c)
 }
@@ -489,6 +507,36 @@ pub fn parse_page(html: &str) -> Company {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_in_between_two_kinds_loses_nothing_and_a_damaged_file_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("tradoor-keep-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ABC.json");
+        let page = |consolidated: bool, columns: &[&str], from: f64| Company {
+            ticker: "ABC".into(),
+            consolidated,
+            tables: [("quarters".to_string(), Table { columns: columns.iter().map(|c| c.to_string()).collect(), rows: vec![Row { label: "Sales".into(), values: (0..columns.len()).map(|i| Some(from + i as f64)).collect() }] })].into_iter().collect(),
+            ..Company::default()
+        };
+        let columns = |c: &Company| c.tables["quarters"].columns.clone();
+        keep(&path, page(true, &["Mar 2023", "Jun 2023"], 10.0)).unwrap();
+        keep(&path, page(false, &["Jun 2023", "Sep 2023"], 20.0)).unwrap();
+        // The group's again: its older quarters come back, and are in a file of their own until its place is written.
+        let waits = dir.join("other/ABC.group.json");
+        let held = std::fs::read(&waits).unwrap();
+        let c = keep(&path, page(true, &["Sep 2023", "Dec 2023"], 30.0)).unwrap();
+        assert_eq!(columns(&c), ["Mar 2023", "Jun 2023", "Sep 2023", "Dec 2023"]);
+        assert_eq!(c.tables["quarters"].rows[0].values, [Some(10.0), Some(11.0), Some(30.0), Some(31.0)]);
+        assert_eq!(std::fs::read(&waits).unwrap(), held, "a stop before the last write would have lost them");
+        assert_eq!(columns(&serde_json::from_slice(&std::fs::read(dir.join("other/ABC.own.json")).unwrap()).unwrap()), ["Jun 2023", "Sep 2023"]);
+        // Half a file: kept under another name, never written over.
+        std::fs::write(&path, "{half").unwrap();
+        assert_eq!(columns(&keep(&path, page(true, &["Mar 2024"], 40.0)).unwrap()), ["Mar 2023", "Jun 2023", "Mar 2024"]);
+        let bad: Vec<_> = std::fs::read_dir(dir.join("other")).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("unreadable")).collect();
+        assert_eq!((bad.len(), std::fs::read_to_string(bad[0].path()).unwrap().as_str()), (1, "{half"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_company_whose_page_fails_holds_up_no_other() {
