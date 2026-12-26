@@ -17,7 +17,7 @@ import { Icon } from '../lib/icons';
 import { recentOf, usedNow } from '../lib/prefs';
 import { Segmented, Tabs } from './controls';
 import { Dialog, SearchHead } from './Dialog';
-import { idle } from '../app/ui';
+import { cryptoOn, idle } from '../app/ui';
 
 const EXCHANGE_IDS = LIVE_EXCHANGES.map((e) => e.id);
 
@@ -125,10 +125,12 @@ export function SymbolSearch(props: {
   const [markets, { mutate }] = createResource(() => catalog());
   void catalog(true).then((c) => markets.latest !== c && mutate(c), () => {});
   const products = () => (markets.state === 'ready' ? markets()!.products : []);
+  /** On a server that follows no crypto its markets are not offered, only found by name. */
+  const listed = createMemo(() => (cryptoOn() || query().trim() ? products() : products().filter((p) => p.class)));
   const pop = createMemo(() => popularity(products()));
-  const rows = createMemo(() => rank(products(), query(), kind(), exchange(), sort(), pop(), EXCHANGE_IDS, category()));
+  const rows = createMemo(() => rank(listed(), query(), kind(), exchange(), sort(), pop(), EXCHANGE_IDS, category()));
   /** The groups the catalogue has markets in: a group with none is no tab. */
-  const categories = createMemo(() => categoriesOf(products()));
+  const categories = createMemo(() => categoriesOf(products()).filter((c) => cryptoOn() || c.id !== 'crypto'));
   /** Each exchange's markets in the group and kind picked: an exchange with none is greyed out. Counted only while the list of exchanges is open. */
   const counts = createMemo(() => {
     const out = new Map<string, number>();
@@ -244,7 +246,7 @@ export function SymbolSearch(props: {
       e.preventDefault();
       e.stopPropagation();
       setVenuesOpen(false);
-    } else if (e.key === 'Tab') {
+    } else if (e.key === 'Tab' && cryptoOn()) {
       e.preventDefault();
       setKind((k) => (k === 'all' ? 'perp' : k === 'perp' ? 'spot' : 'all'));
     }
@@ -281,13 +283,15 @@ export function SymbolSearch(props: {
   return (
     <Dialog class="ss" label={props.title ?? tl('Symbol')} focus={false} onKey={onKeyDown} onClose={() => props.onClose()} head={
       <>
-        <SearchHead ref={(el) => (input = el)} value={query()} label={props.ratios ? tl('ticker — BTC, sol perp, bybit btc… or a ratio: xpl bybit / btc binance') : tl('ticker — BTC, ETHUSDT, sol perp, bybit btc…')} onInput={setQuery} />
+        <SearchHead ref={(el) => (input = el)} value={query()} label={props.ratios ? tl('Ticker or company: RELIANCE, Tata… or a ratio: TCS / INFY') : tl('Ticker or company: RELIANCE, Tata…')} onInput={setQuery} />
         <span class="ss-what">{props.title ?? tl('Symbol')}</span>
       </>
     }>
         <nav class="ss-groups">
           <Tabs class="ss-tabs" items={categories().map((c) => ({ id: c.id, label: tl(c.label) }))} value={category()} onChange={setCategory} />
-          <Segmented class="ss-seg" label={tl('Kind')} items={KINDS.map((k) => ({ id: k.id, label: tl(k.label) }))} value={kind()} onChange={setKind} />
+          <Show when={cryptoOn()}>
+            <Segmented class="ss-seg" label={tl('Kind')} items={KINDS.map((k) => ({ id: k.id, label: tl(k.label) }))} value={kind()} onChange={setKind} />
+          </Show>
           <Segmented class="ss-seg" label={tl('Order')} items={SORTS.map((o) => ({ id: o.id, label: tl(o.label), tip: o.tip }))} value={sort()} onChange={setSort} />
           <button class="ss-venue" classList={{ on: venuesOpen(), picked: !!picked() }} aria-expanded={venuesOpen()} aria-label={picked()?.name ?? tl('All exchanges')} onClick={() => setVenuesOpen((o) => !o)}>
             <Show when={picked()} fallback={<Icon name="filter" size={13} />}>
@@ -370,11 +374,11 @@ export function SymbolSearch(props: {
         </div>
         <footer>
           <span>
-            {rows().length} {tl('of')} {products().length} {tl('markets')}
+            {rows().length} {tl('of')} {listed().length} {tl('markets')}
             {more() ? tlf(' · {0} shown, scroll for more', visible().length) : ''}
             {unavailable().length > 0 ? tlf(' · {0} unavailable', unavailable().join(', ')) : ''}
           </span>
-          <span>{tl('↑↓ move · ↵ open · tab perp/spot · esc close')}</span>
+          <span>{tl(cryptoOn() ? '↑↓ move · ↵ open · tab perp/spot · esc close' : '↑↓ move · ↵ open · esc close')}</span>
         </footer>
     </Dialog>
   );

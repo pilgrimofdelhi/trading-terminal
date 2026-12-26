@@ -778,9 +778,10 @@ export const api = {
     json<{ messages: MessengerMessage[]; more?: boolean; gone: number[]; online: number; accountsOnly?: boolean }>(before ? `/api/messenger?before=${before}` : `/api/messenger?after=${after}`),
   sendMessage: (text: string) => json<MessengerMessage>('/api/messenger', { method: 'POST', body: { text } }),
   reportMessage: (id: number) => send(`/api/messenger/${id}/report`, { method: 'POST' }),
-  async health(): Promise<{ ok: boolean; db: boolean }> {
+  /** `crypto`: false on a server that follows Indian stocks only (TRADOOR_CRYPTO=false); an older server does not say. */
+  async health(): Promise<{ ok: boolean; db: boolean; crypto?: boolean }> {
     // Asked once: this is the one read whose job is to tell of a bad moment.
-    const { body } = await request<{ ok: boolean; db: boolean }>('/api/health', { once: true });
+    const { body } = await request<{ ok: boolean; db: boolean; crypto?: boolean }>('/api/health', { once: true });
     return body ?? { ok: false, db: false };
   },
   /** `fresh`: today read again from Nasdaq, which the server allows once a minute whoever asks. */

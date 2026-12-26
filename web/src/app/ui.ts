@@ -16,6 +16,9 @@ export type Overlay =
   | { kind: 'interval'; panelId: string; initial: string }
   | { kind: 'goto'; panelId: string };
 
+/** Whether this server follows crypto (`/api/health`): off, the symbol search offers none of it. */
+export const [cryptoOn, setCryptoOn] = createSignal(true);
+
 export const [overlay, setOverlay] = createSignal<Overlay | null>(null);
 
 /** Dialogs whose code is made ready once the page has come up and gone quiet, each in an idle moment of its
