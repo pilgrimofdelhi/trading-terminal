@@ -25,7 +25,7 @@ Deno.test('what it says is whole, and never more than was found', () => {
   assert(all.every((s) => !/\?\?|undefined|NaN|\{\d/.test(s)), all.join('\n'));
   assert(all.some((s) => s.includes('fifth study of the same years') && s.includes('not proof')));
   const with_ = (v: (i: number) => string): WinnersResult => ({ ...R, traits: R.traits.map((t, i) => ({ ...t, apart: { ...t.apart, pairs: i % 2 ? 62 : 38, verdict: v(i) as 'strong' } })) });
-  assert(text(headline(with_(() => 'none'))).startsWith('No trait clearly set the winners apart'));
+  assert(text(headline(with_(() => 'none'))).includes('missed about half the time'));
   assertEquals(text(headline(with_((i) => (i === 10 || i === 11 ? 'strong' : 'built')))), 'What clearly set winners apart at the setup, like for like: strength against other stocks (RS) (winners lower) and below the 52-week high (winners higher).');
   // What chance gives is said beside what was found, and which traits it favours.
   const some = lines(with_((i) => (i === 10 || i === 12 ? 'some' : 'none'))).map(text);

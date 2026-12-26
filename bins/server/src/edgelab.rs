@@ -740,7 +740,8 @@ impl EdgeLab {
         }
         // Drawings whose run is gone, of the names written here alone.
         let runs: std::collections::HashSet<String> = self.ids().into_iter().collect();
-        for f in std::fs::read_dir(self.dir.join("stories")).into_iter().flatten().filter_map(Result::ok) {
+        // None at all may be a folder that could not be read: nothing is an orphan then.
+        for f in std::fs::read_dir(self.dir.join("stories")).into_iter().flatten().filter_map(Result::ok).filter(|_| !runs.is_empty()) {
             if f.file_name().to_str().and_then(|n| n.strip_suffix(".jsonl")).is_some_and(|id| made_here(id) && !runs.contains(id)) {
                 let _ = std::fs::remove_file(f.path());
             }

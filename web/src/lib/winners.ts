@@ -175,7 +175,7 @@ export const PIVOT_RULE = 'By the Screener’s rule: an up day closing over the 
 
 export type GroupId = 'growth' | 'years' | 'price' | 'volume' | 'market';
 export const GROUPS: { id: GroupId; name: string; note?: string }[] = [
-  { id: 'growth', name: 'Growth, by the quarter', note: 'Only for about the last two years, too short a time to judge by: the pages kept hold thirteen quarters. Companies that have left are missing, many of them failures, so growth compares survivors.' },
+  { id: 'growth', name: 'Growth, by the quarter', note: 'Shown to look at only: no verdict is possible until more years of quarterly results are kept. There are about two years of it now. Companies that have left are missing, many of them failures, so growth compares survivors.' },
   { id: 'years', name: 'Growth, by the full year', note: 'For the years before that, and never mixed with the quarters above. Survivors only here too.' },
   { id: 'price', name: 'Price' },
   { id: 'volume', name: 'Volume' },
@@ -267,10 +267,10 @@ export const SIGNS: Record<string, { name: string; about: string; show: (v: numb
 // ---------------------------------------------------------------- words
 
 export const VERDICTS: Record<Verdict, { name: string; dots: string; about: string }> = {
-  strong: { name: 'Strong', dots: '●●●', about: 'Clear with all the traits counted together, wide, the same in both halves of the time, and among setups of the same weeks too. One market of pure chance in 23 still gave one' },
-  some: { name: 'Some', dots: '●●○', about: 'Clear only when looked at alone. On prices of pure chance one or two of the traits got this far each time, most often RS, stocks above the 200-day average, new highs and base length' },
-  none: { name: 'No real gap', dots: '○○○', about: 'Too small, or not the same in both halves of the time, or could well be chance' },
-  few: { name: 'Too few', dots: '', about: 'Under 30 winners or 30 failures with this figure, or in under five separate stretches of time' },
+  strong: { name: 'Strong', dots: '●●●', about: 'Clear with all the traits counted together, wide, the same in both halves of the time, and among setups of the same weeks too. About 1 time in 23, pure chance gave one too. A real but moderate trait is missed about half the time' },
+  some: { name: 'Some', dots: '●●○', about: 'Clear only when looked at alone. On prices of pure chance one or two of the traits got this far each time, most often RS, stocks above the 200-day average, new highs, NIFTY over its 200-day average and base length' },
+  none: { name: 'No real gap', dots: '○○○', about: 'Too small, or not the same in both halves of the time, or could well be chance. It does not prove that the trait does not matter' },
+  few: { name: 'Too few', dots: '', about: 'Under 30 winners or 30 failures with this figure, or in under five separate years: more stocks would not help there, only more time' },
   built: { name: 'Built in', dots: '', about: 'It shows on prices made by pure chance too, because of how a rise is measured. Not a finding' },
 };
 export const HELD: Record<Check['verdict'], { mark: string; name: string; about: string }> = {
@@ -290,11 +290,11 @@ const sided = (t: TraitRow) => `${lower(TRAITS[t.id].name)} (winners ${(t.apart.
 export function headline(r: WinnersResult): Finding {
   const strong = r.traits.filter((t) => t.apart.verdict === 'strong');
   if (!r.score.winners) return { text: 'No setup rose 50% before its trend ended: there is nothing to compare.', values: [] };
-  if (!strong.length) return { text: 'No trait clearly set the winners apart from setups that failed. {0} of {1} setups rose 50% or more, and at the setup they looked much like the rest.', values: [num(r.score.winners), num(r.cases.length)] };
+  if (!strong.length) return { text: 'No trait was clear enough to rely on. {0} of {1} setups rose 50% or more. A real but moderate trait is missed about half the time, so this does not say that none matters.', values: [num(r.score.winners), num(r.cases.length)] };
   return { text: 'What clearly set winners apart at the setup, like for like: {0}.', values: [list(strong.map(sided))] };
 }
 /** Those of them that chance favours: how often each was found on 300 markets of chance is in docs/edgelab/winners-study.md. */
-const LEAN: readonly TraitId[] = ['rating', 'above200', 'newHighs', 'baseWeeks'];
+const LEAN: readonly TraitId[] = ['rating', 'above200', 'newHighs', 'nifty200', 'baseWeeks'];
 const leaning = (l: TraitRow[]) => (l.some((t) => LEAN.includes(t.id)) ? list(l.filter((t) => LEAN.includes(t.id)).map((t) => lower(TRAITS[t.id].name))) : '');
 export function lines(r: WinnersResult): Finding[] {
   const some = r.traits.filter((t) => t.apart.verdict === 'some');
@@ -304,7 +304,7 @@ export function lines(r: WinnersResult): Finding[] {
   out.push(
     r.checks.length
       ? { text: 'Checklist points found in the years before {0}: {1}. Held up after: {2}. On prices of pure chance about three in ten do.', values: [r.split.slice(0, 4), r.checks.length, held] }
-      : { text: 'The years before {0} gave no trait clear enough for a checklist.', values: [r.split.slice(0, 4)] },
+      : { text: 'The years before {0} gave no trait clear enough for a checklist, or are too few to tell.', values: [r.split.slice(0, 4)] },
   );
   out.push({ text: 'This is the fifth study of the same years, and the later years were read by the ones before: take it as a clue, not proof. It is no trading result: no costs, no stop, and nobody sells at the top.', values: [] });
   return out;
@@ -326,7 +326,7 @@ export function notes(r: WinnersResult): string[] {
     'Results count from the day after they came out. Where that day is only estimated, from a jump in volume, they count from the last day the law allows; where none is known, 60 days after a quarter and 120 after a year.',
     'A stock’s industry is today’s, also for the past. Delivery is kept for about a year. No dividends.',
     `The checklist: chosen on setups made a year or more before ${dayWords(r.split)}, as they stood on that day: at most five traits, the surest first, none that says nearly the same as one before it, their round figures chosen on those setups too. So the figures from before flatter it: it was picked for them. The ${num(r.across)} setups of the year between are in neither part.`,
-    'All of this was tried on 300 made-up markets where nothing tells what comes next: in 13 a trait was called Strong, and three in ten checklist points held up.',
+    'All of this was tried on 300 made-up markets where nothing tells what comes next: in 13 a trait was called Strong, and three in ten checklist points held up. With a real trait of moderate size put in, it was called Strong about half the time.',
   ];
 }
 

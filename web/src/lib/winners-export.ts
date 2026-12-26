@@ -71,7 +71,7 @@ export function winnersText(r: WinnersResult, made: string, version: string): st
   table('by_market', r.byMarket, parts('stocks_above_50_day', (p) => MARKETS[p.id] ?? p.id));
   table('by_year', r.byYear, parts('year', (p) => p.id));
   table('by_setup', r.bySetup, parts('setup', (p) => KINDS[p.id as keyof typeof KINDS]));
-  say('## Checklist', '', `Found in setups made by the end of ${Number(year) - 2}, as they stood a year later, then checked on setups from ${year} on, but for the last nine months’. The figures from before flatter it: it was picked for them. On prices of pure chance about three points in ten held up too.`, ...(r.checks.length ? [] : ['', 'None was clear enough.']));
+  say('## Checklist', '', `Found in setups made by the end of ${Number(year) - 2}, as they stood a year later, then checked on setups from ${year} on, but for the last nine months’. The figures from before flatter it: it was picked for them. On prices of pure chance about three points in ten held up too.`, ...(r.checks.length ? [] : ['', 'None was clear enough, or the years before are too few to tell.']));
   table('checklist', r.checks, [
     ['point', 'what it asks', (c) => askWords(c)],
     ['before_with_pct', `setups by the end of ${Number(year) - 2} with it: winners by the start of ${year}`, (c) => rate(c.before[0])],

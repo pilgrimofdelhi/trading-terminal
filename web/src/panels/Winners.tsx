@@ -255,7 +255,7 @@ function Checklist(props: { r: WinnersResult }) {
     <section class="el-box wn-box">
       <h4>{tl('Checklist')}</h4>
       <p class="el-dim sp-note">{tlf('Found in setups made by the end of {0}, as they stood a year later, then checked on setups from {1} on.', Number(year()) - 2, year())}</p>
-      <Show when={props.r.checks.length} fallback={<p class="sp-note wn-none">{tlf('No trait told winners from failures clearly enough before {0} to be put on a list.', year())}</p>}>
+      <Show when={props.r.checks.length} fallback={<p class="sp-note wn-none">{tlf('No trait told winners from failures clearly enough before {0} to be put on a list, or the years before are too few to tell.', year())}</p>}>
         <ul class="wn-checks">
           <For each={props.r.checks}>
             {(c) => (
