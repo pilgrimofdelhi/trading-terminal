@@ -1,3 +1,4 @@
+import { ask as sure } from '../lib/ask';
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { api, errorText, json, type AccountStatus, type Holdings, type Linked } from '../lib/api';
 import { Icon } from '../lib/icons';
@@ -100,14 +101,14 @@ export function AccountCard(props: { onSignedIn?: () => void }) {
 
   const [leaving, setLeaving] = createSignal(false);
   const signOut = async () => {
-    if (!confirm('Sign out of this browser? Everything stays with your account; this browser starts empty until you sign in again.')) return;
+    if (!(await sure(tl('Sign out of this browser? Everything stays with your account; this browser starts empty until you sign in again.'), tl('Sign out')))) return;
     setLeaving(true);
     // Ended on the server when it can be; dropped here whatever happens.
     await api.signOut().catch(() => undefined);
     startOver();
   };
   const signOutEverywhere = async () => {
-    if (!confirm('Sign out of every browser signed in to this account, this one too? Each one has to sign in again.')) return;
+    if (!(await sure(tl('Sign out of every browser signed in to this account, this one too? Each one has to sign in again.'), tl('Sign out everywhere'), true))) return;
     setLeaving(true);
     try {
       await api.signOutEverywhere();
@@ -212,7 +213,7 @@ export function AccountCard(props: { onSignedIn?: () => void }) {
     const o = offer();
     if (!o) return;
     const what = tl(which === 'this' ? 'this account' : 'the other account');
-    if (!confirm(tlf("Keep {0}? Every way of signing in to both will open it. The other one's drawings, alerts and journal are not moved: they stay stored, unopened.", what))) return;
+    if (!(await sure(tlf("Keep {0}? Every way of signing in to both will open it. The other one's drawings, alerts and journal are not moved: they stay stored, unopened.", what), tl('Keep it')))) return;
     try {
       const done = await json<{ session: string | null }>(`/api/account/merge/${encodeURIComponent(o.token)}`, { method: 'POST', body: { keep: which, via: o.other.keys[0]?.provider } });
       setOffer(null);
@@ -230,8 +231,8 @@ export function AccountCard(props: { onSignedIn?: () => void }) {
   const unlink = async (provider: string) => {
     const name = provider === 'discord' ? 'Discord' : 'Telegram';
     const here = status()?.account?.via === provider;
-    if (!confirm(`${tlf('Unlink {0}? It will no longer open this account; everything stays.', name)}${here ? ` ${tlf('This browser signed in with {0}, so it will be signed out.', name)}` : ''} ${tlf('Browsers signed in with {0} are signed out.', name)}`)) return;
-    const stop = confirm(tlf('Also stop alerts to this {0}? Press Cancel to keep receiving them there.', name));
+    if (!(await sure(`${tlf('Unlink {0}? It will no longer open this account; everything stays.', name)}${here ? ` ${tlf('This browser signed in with {0}, so it will be signed out.', name)}` : ''} ${tlf('Browsers signed in with {0} are signed out.', name)}`, tl('Unlink'), true))) return;
+    const stop = await sure(tlf('Also stop alerts to this {0}? Press Cancel to keep receiving them there.', name), tl('Stop alerts'));
     try {
       await json(`/api/account/key/${provider}${stop ? '?alerts=stop' : ''}`, { method: 'DELETE' });
       if (here) startOver(tlf('{0} was unlinked. Sign in again with another way you linked.', name));

@@ -1,4 +1,5 @@
 /** A phone's workspace: one chart, or two one over the other, and the menu the rest waits behind. Loaded on a phone alone. */
+import { leaving } from '../lib/leave';
 import { createEffect, createSignal, For, on, Show } from 'solid-js';
 import { toggleMarkup, setMobileMenu, setOverlay, setTrainingOpen, mobileMenu } from '../app/ui';
 import { unread } from '../lib/alerts';
@@ -164,7 +165,7 @@ export function MobileShell() {
 
       <Show when={open()}>
         {(panel) => (
-          <section class="msheet">
+          <section class="msheet" ref={(el) => leaving(el)}>
             <header class="mhead">
               <span class="grow">{panelTitle(panel())}</span>
               <button class="iconbtn" aria-label={tl('Close')} onClick={() => setSheet(null)}>
@@ -180,7 +181,7 @@ export function MobileShell() {
 
       <Show when={mobileMenu()}>
         <div class="mscrim" onClick={() => setMobileMenu(false)} />
-        <nav class="mdrawer">
+        <nav class="mdrawer" ref={(el) => leaving(el)}>
           {/* Charts have their own section below: `tpo` is one of them, and
               asking for it here would make a new one every time. */}
           <For each={PANEL_TYPES.filter((t) => t !== 'chart' && t !== 'tpo')}>

@@ -114,7 +114,7 @@ export default function WinnerExport(props: { chartId: string; market: string; h
     </label>
   );
   return (
-    <Dialog class="cs-dialog ws-export" title={tlf('Export {0}', symbolOf(props.market))} cross onClose={props.onClose}>
+    <Dialog class="cs-dialog ws-export" title={tlf('Export {0}', symbolOf(props.market))} onClose={props.onClose}>
       <div class="wsx">
         <fieldset>
           <legend>{tl('Picture: the chart as it stands, and')}</legend>

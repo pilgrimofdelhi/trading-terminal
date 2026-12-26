@@ -1,11 +1,11 @@
 /**
- * The indicators, in three tabs: Stonky's built-ins (starred ones first, then by
- * what they are for), the Community's public Frost Scripts under their authors'
- * usernames, and the reader's own scripts. One search runs through all three, each
- * tab saying how many it matches. A click adds one with its usual settings and
- * leaves the list open for the next; one already on the chart opens its
- * settings. A study's identity is its parameters, so another of the same takes
- * other ones.
+ * The indicators: a search, and down the side what to look through — Stonky's
+ * built-ins, whole or by what they are for, the starred, the last added and what
+ * is on this chart; the Community's public Frost Scripts under their authors'
+ * usernames; and the reader's own. A search looks through all of it, and each
+ * side says how many it has. A click adds one with its usual settings and leaves
+ * the list open for the next; one already on the chart opens its settings. A
+ * study's identity is its parameters, so another of the same takes other ones.
  */
 import { createEffect, createMemo, createResource, createSignal, For, onMount, Show } from 'solid-js';
 import { setOverlay, setStudyEditing } from '../app/ui';
@@ -13,10 +13,10 @@ import { studyCatalog } from '../engine/client';
 import { api, errorText } from '../lib/api';
 import { favourites, loadFavourites, toggleFavourite } from '../lib/favourites';
 import { community, communityError, formulaDefinition, formulas, isFormulaKind, isOurs, kindOf, loadCommunity, setEditing } from '../lib/formulas';
-import { Icon } from '../lib/icons';
+import { Icon, type IconName } from '../lib/icons';
 import { session } from '../lib/owner';
-import { readPref, writePref } from '../lib/prefs';
-import { anotherId, CATEGORIES, entries, instanceLabel, savedDefault, searchEntries, startingStyles, startingValues, studyId, type Entry } from '../lib/study-schema';
+import { readPref, recentOf, usedNow, writePref } from '../lib/prefs';
+import { anotherId, CATEGORIES, type Category, entries, instanceLabel, savedDefault, searchEntries, startingStyles, startingValues, studyId, type Entry } from '../lib/study-schema';
 import { BUILT_IN, builtIn } from '../lib/formula-sources';
 import { INFO_BOX, infoSet, infoShown, splitList, withLayer, type StudyStyles } from '../lib/study-style';
 import { toast } from '../lib/toasts';
@@ -24,18 +24,32 @@ import type { ChartPanelState } from '../workspace/model';
 import { stockExchange } from '../lib/markets';
 import { doc, marketOf, patchPanel } from '../workspace/store';
 import { tl, tlf } from '../lib/i18n';
-import { Tabs } from './controls';
-import { Dialog } from './Dialog';
+import { Dialog, SearchHead } from './Dialog';
+import { SideTabs } from './SettingsShell';
 
 /** What the engine keeps of a chart's list (`parse_studies`). */
 const MOST_STUDIES = 12;
 
-type Tab = 'built-in' | 'community' | 'mine';
-const TABS: readonly { id: Tab; label: string }[] = [
-  { id: 'built-in', label: 'Built-in' },
-  { id: 'community', label: 'Community' },
-  { id: 'mine', label: 'My scripts' },
-];
+type Tab = 'built-in' | 'favourites' | 'recent' | 'chart' | 'community' | 'mine' | Category;
+const LABELS: Partial<Record<Tab, string>> = { 'built-in': 'All', favourites: 'Favourites', recent: 'Recent', chart: 'On chart', community: 'Community', mine: 'My scripts' };
+const ICONS: Record<Tab, IconName> = {
+  'built-in': 'indicators',
+  favourites: 'star',
+  recent: 'reset',
+  chart: 'check',
+  'Frost Script': 'ice',
+  'Trend and averages': 'trendline',
+  VWAP: 'avwap',
+  Momentum: 'linechart',
+  Volatility: 'channel',
+  'Levels and structure': 'horizontal',
+  'Flow and positioning': 'footprint',
+  'Time and cycles': 'calendar',
+  'Built in': 'candles',
+  community: 'ice',
+  mine: 'user',
+};
+const RECENT = 'recentIndicators';
 /** A row: an entry, with its author's username for one from the Community, or whether one's own is public. */
 type Listed = Entry & { by?: string; tag?: 'public' | 'private' };
 
@@ -59,8 +73,11 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
   const [query, setQuery] = createSignal('');
   const [cur, setCur] = createSignal(0);
   const [defs] = createResource(() => studyCatalog());
-  // The tab last open, in this browser.
-  const [tab, setTab] = createSignal<Tab>(TABS.find((t) => t.id === readPref('pickerTab'))?.id ?? 'built-in');
+  // The whole list, the Community or the reader's own: whichever was last open, in this browser.
+  const [tab, setTab] = createSignal<Tab>((['community', 'mine'] as const).find((t) => t === readPref('pickerTab')) ?? 'built-in');
+  /** A side picked while a search is on narrows it; a search begun looks through everything. */
+  const [narrowed, setNarrowed] = createSignal(false);
+  const [recent, setRecent] = createSignal(recentOf(RECENT));
   let input!: HTMLInputElement;
   let list!: HTMLDivElement;
   onMount(() => {
@@ -70,6 +87,7 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
   });
   const choose = (t: Tab) => {
     setTab(t);
+    setNarrowed(!!q());
     writePref('pickerTab', t);
     setCur(0);
     list.scrollTop = 0;
@@ -140,28 +158,67 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
       .filter((s) => s.items.length > 0),
   );
   const starred = createMemo(() => ({ title: 'Favourites', items: favourites().flatMap((id) => builtins().filter((e) => e.id === id)) }));
-  /** Each tab's matches for the search, for the tab itself and for the count on the others. */
-  const found = createMemo((): Record<Tab, Listed[]> => ({ 'built-in': searchEntries(builtins(), q()), community: searchEntries(shared(), q()), mine: searchEntries(mine(), q()) }));
-  /** What shows, in order: a search's matches alone, or the tab's sections. */
+  const search = createMemo(() => ({ built: searchEntries(builtins(), q()), community: searchEntries(shared(), q()), mine: searchEntries(mine(), q()) }));
+  const everything = () => [...builtins(), ...shared(), ...mine().filter((m) => !shared().some((s) => s.id === m.id))];
+  const here = (e: Listed) => (e.layer ? !hidden().includes(e.id) && !removed().includes(e.id) : on(e.id).length > 0);
+  /** What a side holds, the search's matches of it while one is on. */
+  const held = (t: Tab): Listed[] => {
+    const s = search();
+    const found = (list: Listed[]) => (q() ? searchEntries(list, q()) : list);
+    switch (t) {
+      case 'built-in':
+        return s.built;
+      case 'community':
+        return s.community;
+      case 'mine':
+        return s.mine;
+      case 'favourites':
+        return found(starred().items);
+      case 'recent':
+        return found(recent().flatMap((id) => everything().find((e) => e.id === id) ?? []));
+      case 'chart':
+        return found(everything().filter(here));
+      default:
+        return s.built.filter((e) => e.category === t);
+    }
+  };
+  const SIDES: Tab[] = ['built-in', 'favourites', 'recent', 'chart'];
+  const sides = createMemo(() => [
+    ...SIDES.map((id) => ({ id, head: undefined as string | undefined })),
+    ...filed().map((f, i) => ({ id: f.title as Tab, head: i === 0 ? tl('By kind') : undefined })),
+    { id: 'community' as Tab, head: 'Frost Script' },
+    { id: 'mine' as Tab, head: undefined },
+  ]);
+  /** The side showing: all of it while a search looks through everything. */
+  const view = (): Tab => (q() && !narrowed() ? 'built-in' : tab());
+  /** What shows, in order: a search's matches alone, or the side's sections. */
   const sections = createMemo((): { title: string; items: Listed[]; showcase?: boolean }[] => {
-    const t = tab();
-    if (q()) return [{ title: '', items: found()[t] }];
-    if (t === 'built-in') return [starred(), ...filed()];
-    if (t === 'community') return shared().length > 0 ? [{ title: 'The last changed first', items: shared(), showcase: true }] : [];
-    return mine().length > 0 ? [{ title: '', items: mine() }] : [];
+    const t = view();
+    if (q() && !narrowed()) {
+      const s = search();
+      return [
+        { title: '', items: s.built },
+        { title: 'Community', items: s.community },
+        { title: 'My scripts', items: s.mine },
+      ].filter((x) => x.items.length);
+    }
+    if (t === 'built-in' && !q()) return [starred(), ...filed()];
+    if (t === 'community' && !q()) return shared().length > 0 ? [{ title: 'The last changed first', items: shared(), showcase: true }] : [];
+    const items = held(t);
+    return items.length ? [{ title: '', items }] : [];
   });
   const flat = createMemo(() => sections().flatMap((s) => s.items));
   const current = () => flat()[cur()];
   createEffect(() => {
-    void query();
-    void tab();
+    if (!query().trim()) setNarrowed(false);
+    void view();
     setCur(0);
   });
   /** What the footer says with nothing highlighted. */
   const blurb = () =>
-    tab() === 'community'
+    view() === 'community'
       ? 'Frost Scripts their authors made public, under their usernames. Read one’s source before you trade on it.'
-      : tab() === 'mine'
+      : view() === 'mine'
         ? 'Your own Frost Scripts. Each is private until you make it public in the editor.'
         : defs.loading
           ? 'Loading…'
@@ -171,12 +228,18 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
     props.onClose();
     setStudyEditing({ panelId: props.panel.id, id });
   };
+  const used = (id: string) => {
+    usedNow(RECENT, id);
+    // The list under the pointer keeps its order while it is the one showing.
+    if (view() !== 'recent') setRecent(recentOf(RECENT));
+  };
   const add = (id: string, studyStyles?: StudyStyles): boolean => {
     if (active().length >= MOST_STUDIES) {
       toast({ tone: 'warn', title: tlf('A chart holds {0} indicators', MOST_STUDIES), body: 'Remove one from the chart’s legend first.' });
       return false;
     }
     patchPanel(props.panel.id, { studies: [...active(), id].join(','), ...(studyStyles && { studyStyles }) });
+    used(id.split(':')[0]!);
     return true;
   };
   /** One more on the chart, with what was saved as its default or its usual inputs; `another` beside one there already. */
@@ -196,7 +259,10 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
   const pick = (e: Entry | undefined) => {
     if (!e) return;
     if (e.layer) {
-      if (removed().includes(e.id)) patchPanel(props.panel.id, { ...withLayer(props.panel, e.id), ...(e.id === INFO_BOX && infoSet(true, stock())) });
+      if (removed().includes(e.id)) {
+        patchPanel(props.panel.id, { ...withLayer(props.panel, e.id), ...(e.id === INFO_BOX && infoSet(true, stock())) });
+        used(e.id);
+      }
       else if (hidden().includes(e.id)) toggleLayer(e.id);
       else settings(e.id);
     } else if (on(e.id).length > 0) settings(on(e.id).at(-1)!);
@@ -228,7 +294,7 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
             input.focus();
           }}
         >
-          <Icon name="star" size={13} fill={starred()} />
+          <Icon name="star" size={15} fill={starred()} />
         </button>
         <span class="iname">{e.name}</span>
         <Show when={e.by}>
@@ -284,10 +350,11 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
                     settings(id);
                   }}
                 >
+                  <Icon name="check" size={13} stroke={2.4} />
                   {/* Two alike in name are told apart by their place. */}
                   {instanceLabel(id)}
                   {instanceLabel(id) === 'On chart' && on(e.id).length > 1 ? ` ${i() + 1}` : ''}
-                  <Icon name="settings" size={11} />
+                  <Icon name="settings" size={13} />
                 </button>
               )}
             </For>
@@ -302,8 +369,9 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
                 settings(e.id);
               }}
             >
+              <Icon name="check" size={13} stroke={2.4} />
               {tl('On chart')}
-              <Icon name="settings" size={11} />
+              <Icon name="settings" size={13} />
             </button>
           </Show>
         </Show>
@@ -319,26 +387,31 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
               else pick(e);
             }}
           >
-            <Icon name="plus" size={12} />
+            <Icon name="plus" size={16} />
           </button>
         </Show>
       </div>
     );
   };
 
-  /** A tab with nothing to show: what it would hold, and where a search matches instead. */
+  const name = (t: Tab) => tl(t === 'built-in' ? 'Built-in' : (LABELS[t] ?? t));
+  /** A side with nothing to show: what it would hold, and where a search matches instead. */
   const Empty = () => {
-    const elsewhere = () => TABS.filter((t) => t.id !== tab() && found()[t.id].length > 0);
+    const elsewhere = () => (['built-in', 'community', 'mine'] as const).filter((t) => t !== view() && held(t).length > 0);
+    const none = () =>
+      ({ favourites: 'Star an indicator to keep it here', recent: 'The indicators you add are kept here, the last one first.', chart: 'Nothing on this chart yet.' })[view() as string];
     return (
       <div class="empty ind-empty">
         <Show
           when={q()}
           fallback={
             <Show
-              when={tab() === 'community'}
+              when={view() === 'community'}
               fallback={
+                <Show when={!none()} fallback={<p>{tl(none())}</p>}>
                 <Show when={session()} fallback={<SignIn text="Sign in with Telegram to write Frost Scripts of your own, and to make them public." />}>
                   <p>{tl('None yet. Write one with New Frost Script below, or open a copy of a built-in’s or a Community script’s.')}</p>
+                </Show>
                 </Show>
               }
             >
@@ -353,12 +426,12 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
           }
         >
           <p>
-            {tl('Nothing in')} {tl(TABS.find((t) => t.id === tab())!.label)} {tl('matches “')}{q()}”.
+            {narrowed() ? `${tl('Nothing in')} ${name(view())} ${tl('matches “')}` : tl('Nothing matches “')}{q()}”.
           </p>
           <For each={elsewhere()}>
             {(t) => (
-              <button class="ind-hint" onClick={() => choose(t.id)}>
-                {tl(t.label)} {tl('has')} {found()[t.id].length} →
+              <button class="ind-hint" onClick={() => choose(t)}>
+                {name(t)} {tl('has')} {held(t).length} →
               </button>
             )}
           </For>
@@ -383,48 +456,26 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
 
   return (
     <Dialog
-      class="medium picker"
-      head={
-        <>
-          <Icon name="search" size={12} />
-          <input ref={input} class="q" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} placeholder={tl('Search indicators')} aria-label={tl('Search indicators')} />
-        </>
-      }
+      class="picker"
+      label={tl('Indicators')}
+      head={<SearchHead ref={(el) => (input = el)} value={query()} label={tl('Search indicators')} onInput={setQuery} />}
       focus={false}
       onKey={(e) => {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
           move(e.key === 'ArrowDown' ? 1 : -1);
-        } else if (e.key === 'Enter') {
+        } else if (e.key === 'Enter' && !(e.target as Element).closest('button')) {
           e.preventDefault();
           pick(current());
         }
       }}
       onClose={() => props.onClose()}
     >
-      <Tabs
-        class="ind-tabs"
-        label={tl('Which indicators')}
-        items={TABS.map((t) => ({
-          id: t.id,
-          label: (
-            <>
-              <Show when={t.id !== 'built-in'}>
-                <Icon name="ice" size={11} />
-              </Show>
-              {tl(t.label)}
-              <Show when={q()}>
-                <span class="n">{found()[t.id].length}</span>
-              </Show>
-            </>
-          ),
-        }))}
-        value={tab()}
-        onChange={choose}
-      />
+      <div class="set">
+        <SideTabs label={tl('Which indicators')} items={sides().map((t) => ({ id: t.id, label: tl(LABELS[t.id] ?? t.id), icon: ICONS[t.id], head: t.head, n: q() ? held(t.id).length : t.id === 'chart' ? held('chart').length : undefined }))} value={view()} onChange={choose} />
       <div class="list" ref={list} role="listbox">
-        <Show when={tab() !== 'built-in' || defs.state !== 'errored'} fallback={<div class="empty warn">▲ {errorText(defs.error)}</div>}>
-          <Show when={flat().length > 0 || (!q() && tab() === 'built-in')} fallback={<Empty />}>
+        <Show when={view() !== 'built-in' || defs.state !== 'errored'} fallback={<div class="empty warn">▲ {errorText(defs.error)}</div>}>
+          <Show when={flat().length > 0 || (!q() && view() === 'built-in')} fallback={<Empty />}>
             <For each={sections()}>
               {(section, s) => (
                 <>
@@ -462,10 +513,11 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
           </Show>
         </Show>
       </div>
+      </div>
       <footer class="ind-about">
         <span>{tl(current()?.about) ?? blurb()}</span>
-        <button class="dbtn fx-write" data-tip="An indicator of your own, in a few lines of Frost Script" onClick={() => write()}>
-          <Icon name="ice" size={12} /> {tl('New Frost Script')}
+        <button class="btn fx-write" data-tip="An indicator of your own, in a few lines of Frost Script" onClick={() => write()}>
+          <Icon name="ice" size={14} /> {tl('New Frost Script')}
         </button>
       </footer>
     </Dialog>

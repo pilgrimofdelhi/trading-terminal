@@ -7,6 +7,8 @@ import { createSignal, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { useDismiss } from '../lib/dismiss';
 import { tl, tlf } from '../lib/i18n';
+import { popMenu } from '../lib/pop-menu';
+import { MenuItem } from './Menu';
 import { filterOn, OFF, setSmoothFilter, smoothFilter, smoothTip, smoothTone, type Smoothness } from '../lib/smoothness';
 
 /** `72`, an arrow after a stock that fell; a dash where there is no figure. */
@@ -31,7 +33,7 @@ export function SmoothFilterButton(props: { hidden: number }) {
       <button
         class="tb sm-btn"
         classList={{ on: on() }}
-        aria-haspopup="dialog"
+        aria-haspopup="menu"
         aria-expanded={at() !== null}
         data-tip="Hide choppy stocks: keep only those rising smoothly on the daily chart (Smoothness)"
         onPointerDown={(e) => at() && e.stopPropagation()}
@@ -45,11 +47,8 @@ export function SmoothFilterButton(props: { hidden: number }) {
       <Show when={at()}>
         {(p) => (
           <Portal>
-            <div class="menu sm-menu" role="dialog" aria-label={tl('Smoothness')} style={{ position: 'fixed', right: `${p().right}px`, top: `${p().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
-              <label class="dcheck">
-                <input type="checkbox" checked={smoothFilter().hide} onChange={(e) => setSmoothFilter({ hide: e.currentTarget.checked })} />
-                {tl('Hide choppy stocks')}
-              </label>
+            <div class="menu sm-menu" ref={popMenu} role="menu" aria-label={tl('Smoothness')} style={{ position: 'fixed', right: `${p().right}px`, top: `${p().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
+              <MenuItem label={tl('Hide choppy stocks')} on={smoothFilter().hide} stay pick={() => setSmoothFilter({ hide: !smoothFilter().hide })} />
               <label class="dplot" data-tip="A stock without the figure is hidden too">
                 <span class="dplot-name">{tl('Smoothness at least')}</span>
                 <span class="spacer" />
@@ -57,7 +56,7 @@ export function SmoothFilterButton(props: { hidden: number }) {
               </label>
               <p class="dnote">{tl('Either also hides stocks that are not rising. The same choice holds in the Screener, Market Pulse and Sectors.')}</p>
               <Show when={on()}>
-                <button onClick={() => setSmoothFilter(OFF)}>{tl('Show every stock')}</button>
+                <MenuItem label={tl('Show every stock')} icon="reset" stay pick={() => setSmoothFilter(OFF)} />
               </Show>
             </div>
           </Portal>

@@ -11,6 +11,8 @@
  * orders — the trades of one time and side — not single fills.
  * In Training it also trades, on paper (see DomTrade); elsewhere it only reads.
  */
+import { Menu, MenuGroup, MenuItem } from '../components/Menu';
+import { popMenu } from '../lib/pop-menu';
 import { createEffect, createMemo, createRoot, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { exchangeOfVenue } from '../lib/exchanges';
 import { useDismiss } from '../lib/dismiss';
@@ -612,19 +614,16 @@ export function DomPanel(props: { panel: DomPanelState; trade?: DomTrade; patch?
         </button>
       </div>
       <Show when={clearOpen()}>
-        <div class="menu dom-menu" onPointerDown={(e) => e.stopPropagation()}>
-          <For each={PARTS}>{(p) => <button onClick={() => clear(p.part)}>{tl(p.label)}</button>}</For>
+        <div class="menu dom-menu" ref={popMenu} role="menu" aria-label={tl('Clear')} onPointerDown={(e) => e.stopPropagation()}>
+          <For each={PARTS}>{(p) => <MenuItem icon="eraser" label={tl(p.label)} pick={() => clear(p.part)} />}</For>
         </div>
       </Show>
       <Show when={columnsOpen()}>
-        <div class="menu dom-menu" onPointerDown={(e) => e.stopPropagation()}>
-          <div class="cap">{tl('Columns')}</div>
+        <div class="menu dom-menu" ref={popMenu} role="menu" aria-label={tl('DOM options')} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="menu-head">{tl('Columns')}</div>
           <For each={OPTIONAL}>
             {(o) => (
-              <button data-tip={o.tip} classList={{ cur: !hidden().has(o.key) }} onClick={() => toggleColumn(o.key)}>
-                <span>{tl(o.label)}</span>
-                <span>{tl(hidden().has(o.key) ? 'Off' : 'On')}</span>
-              </button>
+              <MenuItem stay label={tl(o.label)} tip={o.tip} on={!hidden().has(o.key)} pick={() => toggleColumn(o.key)} />
             )}
           </For>
           <Resets label="Volume profile starts again" tip="On the clock: 1h at the top of each hour, 4h at 00:00, 04:00… UTC, Day at 00:00 UTC" choices={RESET_PROFILE} value={props.panel.resetProfile} pick={(v) => patch({ resetProfile: v })} />
@@ -690,29 +689,27 @@ export function DomPanel(props: { panel: DomPanelState; trade?: DomTrade; patch?
           const r = rowAt(e);
           if (r < 0 || top === null || layout.step === 0) return;
           e.preventDefault();
-          const rect = host.getBoundingClientRect();
-          setMenu({ x: Math.min(e.clientX - rect.left, rect.width - 200), y: e.clientY - rect.top, price: (top - r) * layout.step, decimals: layout.decimals });
+          setMenu({ x: e.clientX, y: e.clientY, price: (top - r) * layout.step, decimals: layout.decimals });
         }}
       >
         <canvas ref={canvas} />
-        <Show when={menu()}>
+        <Show when={menu()} keyed>
           {(m) => (
-            <div class="menu" style={{ left: `${Math.max(0, m().x)}px`, top: `${m().y}px` }} onPointerDown={(e) => e.stopPropagation()}>
-              <button onClick={center}>{tl('Center on the last price')}</button>
-              <button onClick={() => clear('all', 'above', m().price)}>{tl('Clear above')} {formatPrice(m().price, m().decimals)}</button>
-              <button onClick={() => clear('all', 'below', m().price)}>{tl('Clear below')} {formatPrice(m().price, m().decimals)}</button>
-              {/* The toolbar's Clear, which a narrow DOM folds away. */}
-              <For each={PARTS}>{(p) => <button onClick={() => clear(p.part)}>{tl('Clear')} {p.label.toLowerCase()}</button>}</For>
+            <Menu x={m.x} y={m.y} label={tl('Order book')} onClose={() => setMenu(null)}>
+              <MenuGroup>
+                <MenuItem icon="horizontal" label={tl('Center on the last price')} pick={center} />
+              </MenuGroup>
+              <MenuGroup title={tl('Clear')}>
+                <MenuItem icon="up" label={`${tl('Clear above')} ${formatPrice(m.price, m.decimals)}`} pick={() => clear('all', 'above', m.price)} />
+                <MenuItem icon="down" label={`${tl('Clear below')} ${formatPrice(m.price, m.decimals)}`} pick={() => clear('all', 'below', m.price)} />
+                {/* The toolbar's Clear, which a narrow DOM folds away. */}
+                <For each={PARTS}>{(p) => <MenuItem icon="eraser" label={`${tl('Clear')} ${p.label.toLowerCase()}`} pick={() => clear(p.part)} />}</For>
+              </MenuGroup>
               {/* The toolbar's column switches, which a narrow DOM folds away. */}
-              <For each={OPTIONAL}>
-                {(o) => (
-                  <button onClick={() => toggleColumn(o.key)}>
-                    <span>{tl(o.label)} {tl('column')}</span>
-                    <span class="dim">{tl(hidden().has(o.key) ? 'Off' : 'On')}</span>
-                  </button>
-                )}
-              </For>
-            </div>
+              <MenuGroup title={tl('Columns')}>
+                <For each={OPTIONAL}>{(o) => <MenuItem label={`${tl(o.label)} ${tl('column')}`} on={!hidden().has(o.key)} pick={() => toggleColumn(o.key)} />}</For>
+              </MenuGroup>
+            </Menu>
           )}
         </Show>
       </div>

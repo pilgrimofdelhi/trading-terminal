@@ -11,7 +11,7 @@
 .mypos-b:disabled { opacity: .45; cursor: default; }
 .mypos-b.primary { color: var(--surface); background: var(--text); border-color: var(--text); }
 :root .legend .mypos-b.primary:is(:hover, :active) { color: var(--surface); background: var(--text); border-color: var(--text); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--surface) 35%, transparent); }
-.mypos-box { position: absolute; top: calc(100% + 4px); left: 0; z-index: 8; display: flex; flex-direction: column; gap: 8px; width: min(310px, 86vw); padding: 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 8px 28px var(--shade, #000a); }
+.mypos-box { position: absolute; top: calc(100% + 4px); left: 0; z-index: 8; display: flex; flex-direction: column; gap: 10px; width: min(330px, 86vw); padding: 14px; color: var(--text); }
 /* Over the lower panes' own legends, which it may reach. */
 .legend:has(.mypos-box) { z-index: 9; }
 .mypos-box { overflow-y: auto; overscroll-behavior: contain; }
@@ -29,7 +29,10 @@
 .mypos-after { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
 .mypos-after dt { color: var(--muted); }
 .mypos-after dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.mypos-kind { display: grid; grid-template-columns: 2fr 3fr; gap: 6px; }
+.mypos-kind { display: grid; grid-template-columns: 2fr 3fr; gap: 8px; }
+.mypos-box .box { height: 28px; padding: 0 8px; border-radius: 6px; }
+.mypos-box .mypos-b { min-height: 28px; padding: 0 10px; border-radius: 6px; }
+.mypos-box .mypos-b.primary { color: var(--bg); background: var(--info); border-color: var(--info); }
 .mypos-kind button { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; color: var(--muted); font: inherit; text-align: left; background: var(--surface-2); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
 .mypos-kind button b { color: var(--text); font-weight: 600; }
 .mypos-kind button span { font-size: .625rem; line-height: 1.35; }

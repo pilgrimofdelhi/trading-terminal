@@ -552,7 +552,7 @@ export default function Markup(props: { onClose(): void }) {
     // Another window's in front — a dialog, an order ticket, the messenger, a colour picker — or a field in one: its keys are its own.
     if (!ours && !layer.parentElement!.contains(to) && (overlay() || isTypingTarget(to) || to.closest('[role="dialog"], .dialog, .tk-pop, .cpop, .msgr, .menu'))) return;
     // A menu of the top bar, or a colour picker, takes the Esc that closes it.
-    if (e.key === 'Escape' && document.querySelector('.cpop, .topbar .menu, .bk-pop')) return;
+    if (e.key === 'Escape' && document.querySelector(':is(.cpop, .topbar .menu, .bk-pop):not([data-leaving])')) return;
     // Nothing past here: a letter is not the symbol search, nor a trading key an order.
     e.stopPropagation();
     if (e.isComposing) return;

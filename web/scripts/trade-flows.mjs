@@ -223,6 +223,14 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
   if (!ok) failures.push(name);
 };
+/** The app's own question (components/Ask) answered, yes or no: what it said. */
+async function answered(page, yes) {
+  const box = page.locator('.dialog.ask:not([data-leaving] *)');
+  await box.waitFor({ timeout: 5000 });
+  const said = `${await box.locator('.title').innerText()} ${await box.locator('.ask-body').innerText()}`;
+  await box.locator('.ask-foot button').nth(yes ? 1 : 0).click();
+  return said;
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -1024,13 +1032,13 @@ async function winnerStudy(browser) {
   check('winner study: one Show button in place of a row of them', (await page.locator('.ws-head .ws-chip').allInnerTexts()).map((t) => t.replace('▾', '').trim()).join() === 'Show,List,Facts,Table');
   await page.locator('.ws-pop > button').click();
   await picture(page, 'show-menu');
-  check('winner study: its menu has a tick a part', (await page.locator('.ws-show input:checked').count()) === 5 && (await page.locator('.ws-show input').count()) === 6);
-  await page.locator('.ws-show label', { hasText: 'growth' }).click();
+  check('winner study: its menu has a tick a part', (await page.locator('.ws-show [role=menuitemcheckbox][aria-checked=true]').count()) === 5 && (await page.locator('.ws-show [role=menuitemcheckbox]').count()) === 6);
+  await page.locator('.ws-show button', { hasText: 'growth' }).click();
   await page.waitForTimeout(500);
   check('winner study: a strip switched off leaves the chart', (await page.locator('.ws-chart .pane-legend').count()) === 1);
   await page.locator('.ws-show button', { hasText: 'All settings' }).click();
   await page.waitForSelector('.cs-dialog', { timeout: 6000 });
-  check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1 && (await page.locator('.ws-show').count()) === 0);
+  check('winner study: its settings are the chart’s own', (await page.locator('.cs-dialog .set-nav button.on').innerText()).trim() === 'Trends' && (await page.locator('.cs-dialog [data-row="Start line"] .swatchbtn').count()) === 1 && (await page.locator('.ws-show:not([data-leaving])').count()) === 0);
   const row = await page.locator('.cs-dialog [data-row="Start line"]').evaluate((e) => [...e.querySelectorAll('.label, input, .swatchbtn, select')].map((x) => { const b = x.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }));
   check('winner study: a part’s name, switch, colour, width and line on one row', row.length === 5 && Math.max(...row) - Math.min(...row) <= 3, row.join(' '));
   await picture(page, 'settings');
@@ -1326,8 +1334,8 @@ async function tracking(browser) {
   const [file] = await Promise.all([page.waitForEvent('download', { timeout: 6000 }), page.locator('.tk .el-btn', { hasText: 'Export' }).click()]);
   const text = await file.createReadStream().then(async (s) => { let out = ''; for await (const c of s) out += c; return out; });
   check('tracking: the file', file.suggestedFilename() === `stonky-tracking-${MOCK_TRACK.day}.md` && ['open', 'own_plan_open', 'tomorrow', 'sold', 'days'].every((n) => text.includes(`csv ${n}\n`)), file.suggestedFilename());
-  page.once('dialog', (d) => void d.accept());
   await page.locator('.tk .el-head .el-btn', { hasText: 'End' }).click();
+  await answered(page, true);
   await page.waitForSelector('.tk-start', { timeout: 8000 });
   check('tracking: ended, still read, and another may begin', calls.at(-1)[0] === `/tracks/${MOCK_TRACK.id}/end` && (await page.locator('.tk .el-head').innerText()).includes('ended') && (await page.locator('.tk-open tbody tr').count()) > 0);
   check('tracking: no page errors', errors.length === 0, errors.join(' | '));
@@ -2436,17 +2444,17 @@ async function settingsWindows(browser) {
     check(`${at}: RSI's name without its length`, (await row('RSI').locator('.name').innerText()).trim() === 'RSI');
     const menu = async (label) => {
       await page.mouse.click(chart.x + 60, chart.y + chart.height * 0.5, { button: 'right' });
-      await page.locator('.chartcol .menu button', { hasText: label }).click({ timeout: 4000 });
+      await page.locator('.menu button', { hasText: label }).click({ timeout: 4000 });
       await page.waitForTimeout(1200);
     };
-    await menu('Hide indicator values');
+    await menu('Indicator values');
     check(`${at}: the chart's menu hides every indicator's values`, (await page.locator('.chartcol .legend .layer .val').count()) === 0 && (await page.locator('.chartcol .legend .ohlc').innerText()).length > 5);
     await page.reload();
     // (At 700 px the page comes back as a phone's, without the tabs.)
     await page.waitForSelector('.chartcol .legend .layer', { timeout: 15_000 });
     await page.waitForTimeout(3000);
     check(`${at}: still hidden after a reload`, (await row('EMA Ribbon').count()) === 1 && (await page.locator('.chartcol .legend .layer .val').count()) === 0);
-    await menu('Show indicator values');
+    await menu('Indicator values');
     check(`${at}: shown again, but for the one turned off by itself`, (await vals('RSI')) > 0 && (await vals('EMA Ribbon')) === 0);
     check(`${at}: no page errors`, errors.length === 0, errors.join(' | '));
     await context.close();
@@ -2464,6 +2472,8 @@ async function settingsWindows(browser) {
     const settings = async () => {
       await page.mouse.dblclick(x + 120, y);
       await page.waitForSelector('.dsettings', { timeout: 4000 });
+      // Come in, and still.
+      await page.waitForTimeout(200);
     };
     await settings();
     const head = page.locator('.dsettings > header');
@@ -2613,7 +2623,8 @@ async function railFlow(browser) {
   const store = drawingStore();
   const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
   const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
-  const list = page.locator('.rflyout');
+  // Shut, a list's picture fades a moment, its keys and clicks gone already: `:not([data-leaving])` is one still open.
+  const list = page.locator('.rflyout:not([data-leaving])');
   await page.waitForTimeout(1200);
   await page.locator('[aria-label="Every tool in Fibonacci, Gann and pitchforks"]').click();
   await list.waitFor({ timeout: 4000 });
@@ -3906,7 +3917,7 @@ async function smoothnessFlow(browser) {
   const btn = page.locator('.sc .sm-btn');
   await btn.click();
   if (shotDir) await page.screenshot({ path: `${shotDir}/screener-mock.png` });
-  await page.locator('.sm-menu').getByLabel('Hide choppy stocks').check();
+  await page.locator('.sm-menu').getByRole('menuitemcheckbox', { name: 'Hide choppy stocks' }).click();
   const kept = await column(5);
   check('smoothness: hidden, the choppy, the falling and the hard to trade; the rest and the new stay', kept.join(' ') === '88 88 48 48 – –' && /^8 choppy hidden/.test(await btn.innerText()), `${kept.join(' ')} · ${await btn.innerText()}`);
   await page.locator('.sm-menu').getByLabel('Smoothness at least').fill('60');
@@ -6020,7 +6031,7 @@ async function tradeMarks(browser) {
     await page.mouse.click(box.x + 200, box.y + box.height * 0.3, { button: 'right' });
     await page.locator('.menu button', { hasText: item }).click({ timeout: 4000 });
   };
-  await menu('Show my trades');
+  await menu('My trades');
   const again = await ink();
   check('trade marks: Show my trades in the right-click menu brings them back', again[0] > 300 && again[1] > 300, again.join(' / '));
   await page.waitForTimeout(800);
@@ -6119,10 +6130,10 @@ async function tradeMarks(browser) {
     await p.reload({ waitUntil: 'load' });
     await p.waitForTimeout(3000);
     check('trade marks: signed out, from this browser after a reload', (await pricePixels(p, [BUY, SELL])).every((n) => n > 300));
-    p.on('dialog', (d) => d.accept());
     await p.locator('.chartcol .cs-gear').click();
     await p.locator('.cs-dialog .set-nav button', { hasText: 'My trades' }).click();
     await p.locator('.trs button', { hasText: 'Forget' }).click();
+    await answered(p, true);
     await p.waitForTimeout(500);
     check('trade marks: Forget, asked first, takes them all', /No trades yet/.test(await p.locator('.trs-kept').innerText()) && (await p.evaluate(() => localStorage.getItem('tradoor:tradebook'))) === null);
     check('trade marks: no page errors signed out', mine.errors.length === 0, mine.errors.join(' | '));
@@ -6293,7 +6304,7 @@ async function myPosition(browser) {
   check('my position: the stop has a line of its own', stopNow.rows.length === 1 && stopNow.rows[0] > avgNow.rows[0], JSON.stringify(stopNow.rows));
 
   // Picked, with an alert.
-  const box = page.locator('.mypos-box');
+  const box = page.locator('.mypos-box:not([data-leaving])');
   const openStop = async () => {
     await strip.locator('button', { hasText: /My stop|Set a stop/ }).click();
     await box.waitFor({ timeout: 4000 });
@@ -6387,11 +6398,11 @@ async function myPosition(browser) {
   // The right-click menu's.
   const b = first.box;
   await page.mouse.click(b.x + 200, b.y + b.height * 0.75, { button: 'right' });
-  await page.locator('.menu button', { hasText: 'Hide my position' }).click();
+  await page.locator('.menu button', { hasText: 'My position' }).click();
   await page.waitForTimeout(500);
   check('my position: hidden from the right-click menu, strip and lines', (await strip.count()) === 0 && (await lineRows(page, AVG)).rows.length === 0);
   await page.mouse.click(b.x + 200, b.y + b.height * 0.75, { button: 'right' });
-  await page.locator('.menu button', { hasText: 'Show my position' }).click();
+  await page.locator('.menu button', { hasText: 'My position' }).click();
   await strip.waitFor({ timeout: 4000 });
 
   // A split's ex-date, 1:5: stop and alert carried by the server, the chart still at yesterday's price.
@@ -6551,7 +6562,7 @@ async function trailingStop(browser) {
   const STOP = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--warn').trim());
   const strip = page.locator('.mypos');
   await strip.waitFor({ timeout: 10_000 });
-  const box = page.locator('.mypos-box');
+  const box = page.locator('.mypos-box:not([data-leaving])');
   const openStop = async () => {
     await strip.locator('button', { hasText: /My stop|Set a stop/ }).click();
     await box.waitFor({ timeout: 4000 });
@@ -6597,12 +6608,12 @@ async function trailingStop(browser) {
   await shot('chart');
   const drag = async (accept) => {
     let asked = '';
-    page.once('dialog', (d) => ((asked = d.message()), accept ? d.accept() : d.dismiss()));
     const at = await lineRows(page, STOP);
     await page.mouse.move(at.xs[0] + 24, at.rows[0]);
     await page.mouse.down();
     for (let k = 1; k <= 6; k++) await page.mouse.move(at.xs[0] + 24, at.rows[0] + 6 * k);
     await page.mouse.up();
+    asked = await answered(page, accept);
     await page.waitForTimeout(900);
     return asked;
   };
@@ -6845,10 +6856,12 @@ async function chartSettings(browser) {
   });
   await page.locator('.mypos').waitFor({ timeout: 10_000 });
   await page.waitForTimeout(1500);
-  const dialog = page.locator('.dialog.cs-dialog');
+  // Shut, its picture fades a moment (lib/leave), its keys and clicks the page's already: not a dialog any more.
+  const dialog = page.locator('.dialog.cs-dialog:not([data-leaving] *)');
   const settings = async () => {
     await page.locator('.chartcol .cs-gear').click();
     await dialog.waitFor({ timeout: 6000 });
+    await page.waitForTimeout(250);
   };
   const close = async () => {
     await dialog.locator('button', { hasText: /^Close$/ }).click();
@@ -6959,8 +6972,8 @@ async function chartSettings(browser) {
   await page.waitForTimeout(600);
   const after = await state();
   check('chart settings: resetting Scales leaves Look’s', !/axisLeft/.test(after) && /"crossStyle":"0"/.test(after), after);
-  page.once('dialog', (d) => d.accept());
   await dialog.locator('button', { hasText: 'Reset all' }).click();
+  await answered(page, true);
   await page.waitForTimeout(600);
   check('chart settings: Reset all, asked first, takes the rest', !/chartTheme/.test(await state()), await state());
 
@@ -7694,12 +7707,16 @@ async function splitAlerts(browser) {
   await context.close();
 }
 
+/** `--shard 1/3`: every third flow from the first, to run the set in parts side by side. */
+const [PART, PARTS] = (args.includes('--shard') ? args[args.indexOf('--shard') + 1] : '1/1').split('/').map(Number);
+let turn = 0;
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
   for (const [name, flow] of [['winner study module', winnerStudy], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
+    if (turn++ % PARTS !== PART - 1) continue;
     try {
       await flow(browser);
     } catch (e) {

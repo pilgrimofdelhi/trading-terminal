@@ -145,7 +145,7 @@ export default function ChartTyping(props: {
   const typeOn = () => box.focus({ preventScroll: true });
 
   const key = (e: KeyboardEvent) => {
-    if (!mine(e.target) || (e.target as Element).closest('.cpop') || document.querySelector('.cpop')) return;
+    if (!mine(e.target) || (e.target as Element).closest('.cpop') || document.querySelector('.cpop:not([data-leaving])')) return;
     // Nothing past here: a letter is not a timeframe, Delete not the drawing's, Ctrl+Z not the chart's, nor a trading key an order.
     e.stopPropagation();
     if (e.isComposing || e.keyCode === 229) return;

@@ -4,6 +4,9 @@
  * from the chart's price axis (the clock by the crosshair's price) or here,
  * where it may also be a rule on the chart's indicators (components/RuleAlertForm).
  */
+import { MenuGroup, MenuItem } from '../components/Menu';
+import { popMenu } from '../lib/pop-menu';
+import { ask } from '../lib/ask';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { setOverlay } from '../app/ui';
 import { lastPrice } from '../engine/client';
@@ -248,13 +251,17 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
   const triggered = (n: number) => tlf(n === 1 ? '{0} triggered alert' : '{0} triggered alerts', n);
   const entries = (n: number) => `${n} log ${n === 1 ? 'entry' : 'entries'}`;
   const restartTriggered = run(restartAllAlerts, 'Alerts not restarted');
-  const deleteTriggered = () => {
-    if (confirm(tlf('Delete {0}?', triggered(stopped())))) run(() => clearAlerts('stopped'), 'Alerts not deleted')();
-    else setMenu(false);
+  const deleteTriggered = async () => {
+    setMenu(false);
+    if (await ask(tlf('Delete {0}?', triggered(stopped())), tl('Delete'), true)) run(() => clearAlerts('stopped'), 'Alerts not deleted')();
   };
-  const clearLog = () => {
-    if (confirm(`Clear ${entries(alertState.log.length)}?`)) run(clearAlertLog, 'Log not cleared')();
-    else setMenu(false);
+  const deleteAll = async () => {
+    setMenu(false);
+    if (await ask(tlf('Delete all {0} alerts?', alertState.alerts.length), tl('Delete all'), true)) run(() => clearAlerts('all'), 'Alerts not deleted')();
+  };
+  const clearLog = async () => {
+    setMenu(false);
+    if (await ask(`Clear ${entries(alertState.log.length)}?`, tl('Clear'), true)) run(clearAlertLog, 'Log not cleared')();
   };
 
   return (
@@ -315,26 +322,15 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
             <Icon name="more" size={14} stroke={3} />
           </button>
           <Show when={menu()}>
-            <div class="menu" style={{ right: '0', top: '24px' }} onPointerDown={(e) => e.stopPropagation()}>
-              <button disabled={!stopped()} onClick={restartTriggered}>
-                {tl('Restart all triggered')}
-              </button>
-              <button disabled={!stopped()} onClick={deleteTriggered}>
-                {tl('Delete all triggered')}
-              </button>
-              <button disabled={!alertState.log.length} onClick={clearLog}>
-                {tl('Clear log')}
-              </button>
-              <hr />
-              <button
-                disabled={!alertState.alerts.length}
-                onClick={() => {
-                  if (!confirm(tlf('Delete all {0} alerts?', alertState.alerts.length))) return;
-                  run(() => clearAlerts('all'), 'Alerts not deleted')();
-                }}
-              >
-                {tl('Delete all alerts')}
-              </button>
+            <div class="menu" ref={popMenu} role="menu" aria-label={tl('More')} style={{ right: '0', top: '26px' }} onPointerDown={(e) => e.stopPropagation()}>
+              <MenuGroup>
+                <MenuItem icon="reset" label={tl('Restart all triggered')} disabled={!stopped()} pick={restartTriggered} />
+                <MenuItem icon="trash" label={tl('Delete all triggered')} disabled={!stopped()} danger pick={() => void deleteTriggered()} />
+                <MenuItem icon="eraser" label={tl('Clear log')} disabled={!alertState.log.length} danger pick={() => void clearLog()} />
+              </MenuGroup>
+              <MenuGroup>
+                <MenuItem icon="trash" label={tl('Delete all alerts')} disabled={!alertState.alerts.length} danger pick={() => void deleteAll()} />
+              </MenuGroup>
             </div>
           </Show>
         </span>
@@ -344,7 +340,7 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
       <Show when={tab() === 'log' && alertState.log.length > 0}>
         <div class="al-bulk">
           <span>{alertState.log.length === 1 ? tl('1 entry') : tlf('{0} entries', alertState.log.length)}</span>
-          <button class="del" onClick={clearLog}>
+          <button class="del" onClick={() => void clearLog()}>
             <Icon name="trash" size={12} />
             <span>{tl('Clear log')}</span>
           </button>

@@ -11,6 +11,7 @@
  * the source switch picks, Dhan by default where the account answers; Both puts
  * the two in one table, a stock a row (lib/holdings mergeHoldings).
  */
+import { ask } from '../lib/ask';
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show, Suspense } from 'solid-js';
 import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
 import { Segmented } from '../components/controls';
@@ -181,7 +182,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     tradeFiles.value = '';
   };
   const clearTrades = async () => {
-    if (!confirm(`Forget all ${tradebookFacts().trades.toLocaleString('en-IN')} trades of your tradebook? You would have to import every file again.`)) return;
+    if (!(await ask(`Forget all ${tradebookFacts().trades.toLocaleString('en-IN')} trades of your tradebook? You would have to import every file again.`, tl('Forget them'), true))) return;
     const wrong = await forgetTradebook();
     if (wrong) toast({ tone: 'warn', title: 'Tradebook not forgotten', body: wrong });
   };
@@ -196,8 +197,8 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     const next = pending ? `${Number(pending.date.slice(0, 4)) + 1}${pending.date.slice(4)}` : null;
     return { since: o.lots[0]!.date, long, qty: o.qty, next };
   };
-  const clear = () => {
-    if (!confirm(source() === 'both' ? 'Forget the Zerodha CSV holdings kept in this browser? Dhan’s stay.' : 'Forget the holdings kept in this browser?')) return;
+  const clear = async () => {
+    if (!(await ask(source() === 'both' ? 'Forget the Zerodha CSV holdings kept in this browser? Dhan’s stay.' : 'Forget the holdings kept in this browser?', tl('Forget them'), true))) return;
     saveHoldings([]);
     setList([]);
   };

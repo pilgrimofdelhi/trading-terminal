@@ -3,6 +3,8 @@
  * as a drawing's are set. The chart shows each change as it is made; Ok, or a
  * click anywhere else, keeps it, and Cancel or Escape puts the line back.
  */
+import { leaving } from '../lib/leave';
+import { FloatActs, FloatHead } from './FloatPanel';
 import { createSignal, For, onMount, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import type { AlertStyle } from '../lib/api';
@@ -33,8 +35,10 @@ export function AlertStyleSettings(props: { anchor: HTMLElement; title: string; 
   return (
     <Portal>
     <div
-      ref={panel}
+      ref={(el) => leaving((panel = el))}
       class="dsettings al-style"
+      role="dialog"
+      aria-label={tl('Alert line')}
       tabIndex={-1}
       style={win.style()}
       onPointerDown={(e) => e.stopPropagation()}
@@ -45,13 +49,7 @@ export function AlertStyleSettings(props: { anchor: HTMLElement; title: string; 
         else if (e.key === 'Enter') ok();
       }}
     >
-      <header onPointerDown={win.drag}>
-        <span class="title">{tl('Alert line')}</span>
-        <span class="spacer" />
-        <button class="x" data-tip="Cancel (esc)" onClick={() => props.onCancel()}>
-          ✕
-        </button>
-      </header>
+      <FloatHead title={tl('Alert line')} drag={win.drag} onCancel={() => props.onCancel()} />
       <div class="dbody">
         <p class="dnote">{tl(props.title)}</p>
         <SettingRow label="Colour">
@@ -72,13 +70,7 @@ export function AlertStyleSettings(props: { anchor: HTMLElement; title: string; 
         <button class="dbtn" data-tip="The chart's own: green, dashed, a pixel" onClick={() => set({})}>
           {tl('Defaults')}
         </button>
-        <span class="spacer" />
-        <button class="dbtn" onClick={() => props.onCancel()}>
-          {tl('Cancel')}
-        </button>
-        <button class="dbtn primary" onClick={ok}>
-          {tl('Ok')}
-        </button>
+        <FloatActs onCancel={() => props.onCancel()} onOk={ok} />
       </footer>
     </div>
     </Portal>

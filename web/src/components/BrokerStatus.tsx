@@ -5,6 +5,7 @@
  * a box to paste the day's new token. Settings → Broker shows the same panel.
  * Hidden while no broker is set up on the server. See lib/broker.ts.
  */
+import { leaving } from '../lib/leave';
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { setOverlay, setSettingsSection } from '../app/ui';
 import { backfillText, broker, feedText, lightOf, loaded, needsToken, now, nse, pasteOpen, renewText, sessionText, setToken, tokenExpired, tokenLine, watchBroker, wall } from '../lib/broker';
@@ -35,7 +36,7 @@ export function BrokerStatus() {
             </Show>
           </button>
           <Show when={open()}>
-            <div class="bk-pop" onPointerDown={(e) => e.stopPropagation()}>
+            <div class="bk-pop" ref={(el) => leaving(el, 90)} role="group" aria-label="Broker" onPointerDown={(e) => e.stopPropagation()}>
               <BrokerPanel />
               <div class="bk-foot">
                 <button

@@ -9,6 +9,7 @@
  * With no account yet, or from the toolbar's Accounts, it shows the accounts:
  * adding one, naming, removing, and how their keys are kept.
  */
+import { popMenu } from '../lib/pop-menu';
 import { setOverlay, setSettingsSection } from '../app/ui';
 import { session } from '../lib/owner';
 import { useDismiss } from '../lib/dismiss';
@@ -108,7 +109,7 @@ function AccountSwitcher(props: { value: AccountRef | undefined; onPick(id: stri
         <Icon name="chevron" size={10} />
       </button>
       <Show when={open()}>
-        <div class="menu om-switch-menu" role="listbox" onPointerDown={(e) => e.stopPropagation()}>
+        <div class="menu om-switch-menu" ref={popMenu} role="listbox" onPointerDown={(e) => e.stopPropagation()}>
           <For each={venues()}>
             {(v) => (
               <div class="om-switch-group">

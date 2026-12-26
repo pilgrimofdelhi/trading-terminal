@@ -72,8 +72,8 @@
 .ws-was { padding: 8px 10px; border-left: 3px solid var(--info); background: var(--surface-2); line-height: 1.5; }
 
 /* Export */
-.wsx { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; }
-.wsx fieldset { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 8px 12px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.wsx { display: flex; flex-direction: column; gap: 14px; padding: 20px 24px 24px; overflow-y: auto; }
+.wsx fieldset { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 10px 14px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
 .wsx legend { padding: 0 4px; color: var(--muted); font-size: .6875rem; }
 .wsx .row { display: flex; flex-wrap: wrap; gap: 8px; }
 
@@ -110,10 +110,7 @@
 .ws-trends tr.on th { background: var(--raise); }
 /* What is drawn: ticks under one button. */
 .ws-pop { position: relative; }
-.ws-show { top: calc(100% + 4px); right: 0; z-index: 60; min-width: 230px; padding: 4px 0; border-radius: 6px; }
-.ws-show label { display: flex; align-items: center; gap: 9px; min-height: 30px; padding: 0 12px; color: var(--text); cursor: pointer; }
-.ws-show label:hover { background: var(--surface-3); }
-.ws-show button { min-height: 32px; padding: 0 12px; border: 0; border-top: 1px solid var(--border); font: inherit; }
+.ws-show { top: calc(100% + 4px); right: 0; z-index: 60; min-width: 270px; }
 .ws-write { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .ws-write:disabled { opacity: .55; }
-@container (max-width: 620px) { .ws-show { right: auto; left: 0; } .ws-show label { min-height: 40px; } }
+@container (max-width: 620px) { .ws-show { right: auto; left: 0; } }

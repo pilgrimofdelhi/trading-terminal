@@ -12,6 +12,7 @@
  * Home and End to a row's ends, Enter or Space applies, Delete removes a saved
  * colour, Escape closes and hands the focus back to the swatch it opened from.
  */
+import { leaving } from '../lib/leave';
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { tl, tlf } from '../lib/i18n';
 import { addSavedColour, colourKey, removeSavedColour } from '../lib/saved-colours';
@@ -194,7 +195,7 @@ export default function ColorPopover(props: ColorPopoverProps) {
 
   return (
     <div
-      ref={box}
+      ref={(el) => leaving((box = el), 90)}
       class="cpop"
       role="dialog"
       aria-label={props.title}

@@ -8,6 +8,8 @@
  * Other exchanges' trades of the same coin can print here too, each row
  * wearing its exchange's mark (lib/tape-merge, loaded when first asked for).
  */
+import { Icon } from '../lib/icons';
+import { popMenu } from '../lib/pop-menu';
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { catalog } from '../lib/api';
 import { useDismiss } from '../lib/dismiss';
@@ -274,7 +276,7 @@ export function TapePanel(props: { panel: TapePanelState }) {
         </button>
       </div>
       <Show when={picking()}>
-        <div class="menu tp-menu" onPointerDown={(e) => e.stopPropagation()}>
+        <div class="menu tp-menu" ref={popMenu} role="group" aria-label={tl('Print trades from')} onPointerDown={(e) => e.stopPropagation()}>
           <div class="cap">{tl('Print trades from')}</div>
           <div class="tp-quick">
             <button class="tb" onClick={() => pickAll('')}>{tl('All')}</button>
@@ -287,12 +289,12 @@ export function TapePanel(props: { panel: TapePanelState }) {
               const own = () => venue === parseMarket(market())?.venue;
               const Logo = exchangeOfVenue(venue).Logo;
               return (
-                <button classList={{ cur: own() || others().includes(venue) }} disabled={own()} onClick={() => toggle(venue)}>
+                <button aria-pressed={own() || others().includes(venue)} disabled={own()} onClick={() => toggle(venue)}>
                   <span class="sym">
                     <Logo size={12} />
                     {venueLabel(m)}
                   </span>
-                  <span>{own() ? tl('This tape') : others().includes(venue) ? '✓' : ''}</span>
+                  <span>{own() ? tl('This tape') : others().includes(venue) && <Icon name="check" size={16} stroke={2.2} />}</span>
                 </button>
               );
             }}

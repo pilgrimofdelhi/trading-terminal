@@ -492,7 +492,8 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         Err(_) => false,
     };
     let status = if db { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
-    (status, Json(json!({ "ok": db, "db": db, "local": state.local.is_some() })))
+    // `crypto`: whether the crypto exchanges are followed here (`TRADOOR_CRYPTO`), as the net flow always is when they are.
+    (status, Json(json!({ "ok": db, "db": db, "local": state.local.is_some(), "crypto": state.flow.is_some() })))
 }
 
 async fn markets(State(state): State<AppState>) -> Response {

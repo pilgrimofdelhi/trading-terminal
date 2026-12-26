@@ -11,6 +11,8 @@
  * months of history, the live patterns since the screener began, and the
  * latest of those one by one — as trades with three take-profits and a stop.
  */
+import { MenuItem } from '../components/Menu';
+import { popMenu } from '../lib/pop-menu';
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { panelSteps, shownPattern } from '../app/ui';
 import { api, errorText, type Signal, type SignalCut, type SignalGroup, type SignalLimit, type SignalOutcome, type SignalPlanRow, type SignalPush, type SignalsState, type SignalStats, type SignalTouchGroup } from '../lib/api';
@@ -225,23 +227,16 @@ export function SignalsPanel(props: { panel: SignalsPanelState }) {
         </Show>
       </div>
       <Show when={telegramMenu()}>
-        <div class="menu sig-tg" onPointerDown={(e) => e.stopPropagation()}>
-          <button classList={{ cur: state()?.notify }} data-tip="Once per scan, the patterns scoring 70 or more whose Stochastic RSI turned" onClick={() => void setNotify({ notify: !state()?.notify })}>
-            <span>{tl('When a pattern scoring 70+ turns')}</span>
-            <span class="num">{tl(state()?.notify ? 'on' : 'off')}</span>
-          </button>
-          <button classList={{ cur: state()?.notifyTouch }} data-tip="At once, when live price reaches the line of two drives — before the bars confirm a third" onClick={() => void setNotify({ touch: !state()?.notifyTouch })}>
-            <span>{tl('When price reaches the line')}</span>
-            <span class="num">{tl(state()?.notifyTouch ? 'on' : 'off')}</span>
-          </button>
-          <button
-            classList={{ cur: state()?.notifyLimits }}
-            data-tip="Once per scan, the limit entry for each bearish pattern first seen scoring 55 or more before the turn, with delta divergence — the entry the replay bore out best"
-            onClick={() => void setNotify({ limits: !state()?.notifyLimits })}
-          >
-            <span>{tl('Limit entry for a bearish 55+ with Δ div')}</span>
-            <span class="num">{tl(state()?.notifyLimits ? 'on' : 'off')}</span>
-          </button>
+        <div class="menu sig-tg" ref={popMenu} role="menu" aria-label={tl('Telegram')} onPointerDown={(e) => e.stopPropagation()}>
+          <MenuItem stay label={tl('When a pattern scoring 70+ turns')} on={!!state()?.notify} tip="Once per scan, the patterns scoring 70 or more whose Stochastic RSI turned" pick={() => void setNotify({ notify: !state()?.notify })} />
+          <MenuItem stay label={tl('When price reaches the line')} on={!!state()?.notifyTouch} tip="At once, when live price reaches the line of two drives — before the bars confirm a third" pick={() => void setNotify({ touch: !state()?.notifyTouch })} />
+          <MenuItem
+            stay
+            label={tl('Limit entry for a bearish 55+ with Δ div')}
+            on={!!state()?.notifyLimits}
+            tip="Once per scan, the limit entry for each bearish pattern first seen scoring 55 or more before the turn, with delta divergence — the entry the replay bore out best"
+            pick={() => void setNotify({ limits: !state()?.notifyLimits })}
+          />
         </div>
       </Show>
       <Show when={props.panel.view === 'record'}>

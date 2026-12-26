@@ -1,17 +1,16 @@
 /* A chart's object tree (LayersPanel): beside the rail on a wide screen, a sheet on a phone. */
-.layers { position: fixed; top: 64px; left: 46px; z-index: 45; display: flex; flex-direction: column; width: 300px; max-height: calc(100vh - 96px); max-height: calc(100dvh - 96px); border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 10px 30px var(--shade, #000a); color: var(--text); font-size: .75rem; }
-.layers > header { display: flex; align-items: center; gap: 8px; flex: none; height: 38px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--border); }
-.layers .ltitle { font-weight: 700; }
+.layers { position: fixed; top: 64px; left: 46px; z-index: 45; display: flex; flex-direction: column; width: 330px; max-height: calc(100vh - 96px); max-height: calc(100dvh - 96px); color: var(--text); font-size: .75rem; }
+.layers > header { display: flex; align-items: center; gap: 8px; flex: none; height: 48px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); }
+.layers .ltitle { font-size: .9375rem; font-weight: 600; }
 .layers .lcount { color: var(--dim); font-size: .6875rem; }
-.layers .lx { margin-left: auto; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--muted); }
 .layers .ltools { display: flex; align-items: center; gap: 2px; flex: none; padding: 4px 6px; border-bottom: 1px solid var(--border); }
-.layers .ltools button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 4px; color: var(--muted); font-size: .6875rem; }
+.layers .ltools button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: .6875rem; }
 .layers .ltools button:hover:not(:disabled) { background: var(--surface-3); color: var(--primary); }
 .layers .ltools button:disabled { opacity: 0.35; }
 .layers .ltools button.del:hover:not(:disabled) { color: var(--bear); }
-.layers .lbody { flex: 1 1 auto; min-height: 0; padding: 4px 0; overflow-y: auto; }
+.layers .lbody { flex: 1 1 auto; min-height: 0; padding: 6px; overflow-y: auto; }
 .layers .lnone { margin: 0; padding: 14px 12px; color: var(--dim); }
-.layers .lrow { display: flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 6px 0 8px; }
+.layers .lrow { display: flex; align-items: center; gap: 4px; min-height: 34px; padding: 0 4px 0 8px; border-radius: 8px; }
 .layers .lrow:hover, .layers .lrow.on { background: var(--raise); }
 .layers .lrow.sub { padding-left: 26px; }
 .layers .lrow.off .lname { opacity: 0.45; }
@@ -22,7 +21,7 @@
 .layers .group .lname { font-weight: 600; }
 .layers .lfold { display: flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 28px; color: var(--dim); }
 .layers .lfold[aria-expanded='false'] svg { transform: rotate(-90deg); }
-.layers .lact { display: flex; align-items: center; justify-content: center; flex: none; width: 26px; height: 26px; border-radius: 4px; color: var(--dim); }
+.layers .lact { display: flex; align-items: center; justify-content: center; flex: none; width: 26px; height: 26px; border-radius: 6px; color: var(--dim); }
 .layers .lact:hover { background: var(--surface-3); color: var(--primary); }
 .layers .lact.del:hover { color: var(--bear); }
 .layers .lact.lon { color: var(--primary); }

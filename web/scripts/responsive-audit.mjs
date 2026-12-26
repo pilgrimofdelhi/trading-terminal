@@ -408,6 +408,21 @@ const SCENES = [
     await page.locator('.sdr .tp-btn', { hasText: /order/i }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }],
+  ['symbol-search', '.dialog.ss', async (page) => {
+    await page.keyboard.press('Control+k');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(900);
+  }],
+  ['indicators', '.dialog.picker', async (page) => {
+    await page.keyboard.press('/');
+    await page.waitForTimeout(900);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-menu', '.menu.at-point', async (page) => {
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
+    await page.waitForTimeout(500);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
   // The Screener's Export menu, under its button, on the screen whatever its width.
   // Smoothness's filter, and the Screener with its six months' column.
@@ -453,7 +468,7 @@ const SCENES = [
     await page.waitForTimeout(500);
   }, { doc: workspaceWith({ type: 'edgelab', tab: 'results', runId: '20261225-211500-d4e5f6' }) }],
   ['winnerstudy-export', '.wsx', click('.ws-head .el-btn'), { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
-  ['winnerstudy-settings', '.cs-dialog', async (page) => { await click('.ws-pop > button')(page); await click('.ws-show button:last-child')(page); }, { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
+  ['winnerstudy-settings', '.cs-dialog', async (page) => { await click('.ws-pop > button')(page); await page.locator('.ws-show button', { hasText: 'All settings' }).click(); await page.waitForTimeout(1200); }, { doc: workspaceWith({ type: 'winnerstudy', market: 'index:CO16_NS' }) }],
   ['edgelab-winners-story', '.wn-strips', async (page) => {
     await page.locator('.wn-cases .pick').first().click({ timeout: 6000 });
     await page.waitForSelector('.wn-strips', { timeout: 6000 });
@@ -570,7 +585,7 @@ const SCENES = [
     const box = await page.locator('.chartcol canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(800);
-    await page.locator('.chartcol .menu button', { hasText: 'Sell limit at' }).first().click({ timeout: 4000 });
+    await page.locator('.menu.at-point button', { hasText: 'Sell limit at' }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-advanced', '.ct-dock', async (page) => {

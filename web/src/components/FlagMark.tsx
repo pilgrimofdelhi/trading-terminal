@@ -5,6 +5,8 @@
  * The flags are the workspace's, one per symbol (lib/watch-store). FlagMenu, the
  * colour picker, is also the one a watchlist row's flag slot opens.
  */
+import { Icon } from '../lib/icons';
+import { leaving } from '../lib/leave';
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { useDismiss } from '../lib/dismiss';
 import { tl } from '../lib/i18n';
@@ -31,7 +33,7 @@ export function FlagMenu(props: { at: { x: number; y: number }; flag: string | u
   });
   return (
     <div
-      ref={box}
+      ref={(el) => leaving((box = el), 90)}
       class="menu wl-fm-menu"
       role="menu"
       aria-label={tl('Flag')}
@@ -63,6 +65,9 @@ export function FlagMenu(props: { at: { x: number; y: number }; flag: string | u
               <i class="wl-dot" style={{ '--flag': FLAG_COLORS[c] }} />
               {flagName(c)}
             </span>
+            <Show when={props.flag === c}>
+              <Icon name="check" size={16} stroke={2.2} />
+            </Show>
           </button>
         )}
       </For>

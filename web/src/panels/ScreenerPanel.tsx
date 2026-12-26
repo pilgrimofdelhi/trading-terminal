@@ -28,6 +28,8 @@ import { useDismiss } from '../lib/dismiss';
 import { errorText } from '../lib/api';
 import { csvQuality, hiddenNote, qualityOfScreen, qualityShown } from '../lib/quality';
 import { HowQuality, QualityCell } from '../components/QualityParts';
+import { MenuItem } from '../components/Menu';
+import { popMenu } from '../lib/pop-menu';
 import { SmoothCell, SmoothFilterButton } from '../components/Smoothness';
 import { keeps, smoothFilter, type Smoothness } from '../lib/smoothness';
 
@@ -257,14 +259,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         <Show when={exportAt()}>
           {(at) => (
             <Portal>
-              <div class="menu sc-exp-menu" role="menu" style={{ position: 'fixed', right: `${at().right}px`, top: `${at().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
-                <button role="menuitem" onClick={() => void exportAs('png')}>
-                  {tl('Picture (PNG)')}
-                  <span class="dim">{!feed.live() && hits().length > 25 ? `${Math.ceil(hits().length / 25)} ${tl('pages')}` : ''}</span>
-                </button>
-                <button role="menuitem" onClick={() => void exportAs('csv')}>
-                  {tl('Spreadsheet (CSV)')}
-                </button>
+              <div class="menu sc-exp-menu" ref={popMenu} role="menu" aria-label={tl('Export')} style={{ position: 'fixed', right: `${at().right}px`, top: `${at().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
+                <MenuItem label={tl('Picture (PNG)')} icon="camera" note={!feed.live() && hits().length > 25 ? `${Math.ceil(hits().length / 25)} ${tl('pages')}` : undefined} pick={() => void exportAs('png')} />
+                <MenuItem label={tl('Spreadsheet (CSV)')} icon="columns" pick={() => void exportAs('csv')} />
               </div>
             </Portal>
           )}
