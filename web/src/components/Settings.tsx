@@ -1,5 +1,4 @@
 import { openChartSettings, setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
-import './settings-look.css';
 import { createMemo, createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { api, type DiscordStatus, errorText, json, type PushStatus, type TelegramStatus } from '../lib/api';
 import { authHeaders, OWNER_PATTERN, ownerId, session, switchOwner } from '../lib/owner';
@@ -28,6 +27,9 @@ import { loadMtf, uploadMtf, type MtfUpload } from '../lib/mtf';
 import { BrokerPanel } from './BrokerStatus';
 import { DepthRecordings } from './DepthRecordings';
 import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, paperResetNotice, paperResetOffer, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
+import { Dialog } from './Dialog';
+import { FindSetting, FoundSettings, goToRow, SideTabs } from './SettingsShell';
+import { findSettings, type SettingsOption } from '../lib/settings-options';
 import { PaperResetButton } from './PaperReset';
 import { ColorField } from './ColorField';
 import { avatar, handle, setAvatar, setHandle, squareAvatar } from '../lib/sheet-identity';
@@ -1665,13 +1667,13 @@ function TradingRulesSection() {
   );
 }
 
-const SECTIONS: { id: string; label: string; icon: IconName; short?: string }[] = [
+const SECTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: 'account', label: 'Account', icon: 'user' },
-  { id: 'telegram', label: 'Notifications', icon: 'alarm', short: 'Notify' },
+  { id: 'telegram', label: 'Notifications', icon: 'alarm' },
   // Signed in with Telegram only: an account to keep the trading accounts with.
-  { id: 'trading', label: 'Trading accounts', icon: 'layers', short: 'Trading' },
-  { id: 'broker', label: 'Broker (Dhan)', icon: 'link', short: 'Broker' },
-  { id: 'rules', label: 'Trading rules', icon: 'candles', short: 'Rules' },
+  { id: 'trading', label: 'Trading accounts', icon: 'layers' },
+  { id: 'broker', label: 'Broker (Dhan)', icon: 'link' },
+  { id: 'rules', label: 'Trading rules', icon: 'candles' },
   { id: 'general', label: 'General', icon: 'settings' },
   { id: 'themes', label: 'Themes', icon: 'droplet' },
   { id: 'layouts', label: 'Layouts', icon: 'layout' },
@@ -1692,10 +1694,9 @@ const [moved, setMoved] = createSignal({ x: 0, y: 0 });
 const PHONE = '(max-width: 760px), (max-height: 500px) and (pointer: coarse)';
 
 export function Settings(props: { onClose(): void }) {
-  let box!: HTMLDivElement;
   // Dragged by its title bar; its bar never leaves the window, so it can always be found again.
-  const drag = (e: PointerEvent) => {
-    if (e.button !== 0 || (e.target as Element).closest('button') || matchMedia(PHONE).matches) return;
+  const drag = (e: PointerEvent, box: HTMLElement) => {
+    if (e.button !== 0 || matchMedia(PHONE).matches) return;
     e.preventDefault();
     const from = { x: e.clientX - moved().x, y: e.clientY - moved().y };
     const r = box.getBoundingClientRect();
@@ -1708,43 +1709,38 @@ export function Settings(props: { onClose(): void }) {
   };
   let stopDrag: (() => void) | undefined;
   onCleanup(() => stopDrag?.());
+  let body!: HTMLDivElement;
+  const [text, setText] = createSignal('');
+  const shown = () => SECTIONS.filter((s) => s.id !== 'trading' || tradingOpen());
+  const found = createMemo(() => findSettings(text(), tl, (id) => shown().some((s) => s.id === id)));
+  const open = (id: string) => {
+    setText('');
+    setSection(id);
+    body.scrollTop = 0;
+  };
+  /** To the row or heading that says it: a section that first asks the server has it a moment later. */
+  const go = (o: SettingsOption, tries = 20) => {
+    if (tries === 20) open(o.section);
+    const el = [...body.querySelectorAll<HTMLElement>('.label, .tr-label, .name, h2, h3, h4')].find((e) => e.textContent?.trim() === tl(o.label));
+    if (el) goToRow(/^H/.test(el.tagName) ? el : (el.closest<HTMLElement>('.set-row, .tr-row, .notify-card, .set-card') ?? el), body);
+    else if (tries && body.isConnected && section() === o.section) setTimeout(() => go(o, tries - 1), 100);
+  };
   return (
-    <div class="backdrop" onPointerDown={() => props.onClose()}>
-      <div
-        class="dialog settings"
-        style={{ translate: matchMedia(PHONE).matches ? undefined : `${moved().x}px ${moved().y}px` }}
-        tabIndex={-1}
-        ref={(el) => {
-          box = el;
-          queueMicrotask(() => el.focus());
-        }}
-        onPointerDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key !== 'Escape') return;
-          e.stopPropagation();
-          props.onClose();
-        }}
-      >
-        <header class="grab" onPointerDown={drag} onDblClick={(e) => !(e.target as Element).closest('button') && setMoved({ x: 0, y: 0 })}>
-          <span class="title caps">{tl('Settings')}</span>
-          <span class="spacer" />
-          <button class="x" aria-label={tl('Close')} onClick={() => props.onClose()}>
-            <Icon name="close" size={16} />
-          </button>
-        </header>
-        <div class="set">
-          <nav class="set-nav">
-            <For each={SECTIONS.filter((s) => s.id !== 'trading' || tradingOpen())}>
-              {(s) => (
-                <button classList={{ on: section() === s.id }} onClick={() => setSection(s.id)}>
-                  <Icon name={s.icon} size={14} />
-                  <span class="full">{tl(s.label)}</span>
-                  <Show when={s.short}>{(short) => <span class="short">{tl(short())}</span>}</Show>
-                </button>
-              )}
-            </For>
-          </nav>
-          <div class="set-body">
+    <Dialog
+      class="settings"
+      title={tl('Settings')}
+      grab={{ down: drag, home: () => setMoved({ x: 0, y: 0 }), at: () => (matchMedia(PHONE).matches ? undefined : `${moved().x}px ${moved().y}px`) }}
+      head={<FindSetting value={text()} onInput={setText} onEnter={() => found()[0] && go(found()[0]!)} onClose={() => props.onClose()} />}
+      onClose={() => props.onClose()}
+    >
+      <div class="set">
+        <SideTabs label={tl('Settings')} items={shown().map((s) => ({ id: s.id, label: tl(s.label), icon: s.icon }))} value={section()} onChange={open} />
+        <div class="set-body" role="tabpanel" tabIndex={-1} ref={body}>
+          <Show when={text().trim()}>
+            <FoundSettings found={found()} where={(o) => SECTIONS.find((s) => s.id === o.section)!.label} go={go} />
+          </Show>
+          {/* Hidden, not taken down, while a search is on: what was typed in a field stays. */}
+          <div class="set-page" hidden={text().trim() !== ''}>
             <Show when={section() === 'account'}>
               <AccountSection />
             </Show>
@@ -1782,6 +1778,6 @@ export function Settings(props: { onClose(): void }) {
           </div>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }
