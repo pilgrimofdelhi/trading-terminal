@@ -18,6 +18,8 @@ export interface LayerInput {
   time: Float64Array;
   high: Float64Array;
   low: Float64Array;
+  close: Float64Array;
+  volume: Float64Array;
   look: Look;
   /** A colour of the chart's by name. */
   theme(name: string): string;
@@ -125,6 +127,17 @@ export function ribbonWords(s: Stretch, tl: (s: string) => string): string[] {
   return [`${tl('TREND')} ${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}  ${wks}`, `${s.trend!.n}  ${rise}`, `${s.trend!.n}`, ''];
 }
 
+/** The chart's own bars that are pocket pivots, 1 each, as the Pocket Pivot Volume indicator counts them as it comes
+ *  (crates/frost-script/sources/ppv.frost): closed up, on more volume than any bar that closed down of the ten before. */
+export function pocketPivots(close: Float64Array, volume: Float64Array): Float64Array {
+  return close.map((c, i) => {
+    if (i < 11 || !(c > close[i - 1]!)) return 0;
+    let most = 0;
+    for (let k = i - 10; k < i; k += 1) if (close[k]! < close[k - 1]!) most = Math.max(most, volume[k]!);
+    return volume[i]! > most ? 1 : 0;
+  });
+}
+
 export function drawTrends(o: LayerInput): StrategyDrawing[] {
   const { time, look, theme, tl } = o;
   const n = time.length;
@@ -214,12 +227,7 @@ if (words) {
     main.plot('line', rgba(q.colour), q.width, q.line, tl('30-week average'), joined(time, o.history.weeks.map((w) => [w.day, w.average] as const)));
   }
   if (on('trPivot')) {
-    const dots = new Float64Array(n);
-    for (const d of o.history.pivots) {
-      const i = at(d);
-      if (seen(i)) dots[i] = 1;
-    }
-    main.dots(ink('trPivot'), dots);
+    main.dots(ink('trPivot'), pocketPivots(o.close, o.volume));
   }
   for (const t of read.trends) {
     if (t.kind === 'false') continue;

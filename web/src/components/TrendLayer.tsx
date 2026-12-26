@@ -73,10 +73,10 @@ export default function TrendLayer(props: { sid: string; market: string; bars: C
       read(now);
     }),
   );
-  const theme = (name: string) => props.look[name] || themeDefault(name) || UI_THEME.find((t) => t.name === name)?.value || '#808080';
+  const theme = (name: string) => props.look[name] || themeDefault(name) || UI_THEME.find((t) => t.name === name)?.value || (name.startsWith('ink') ? '' : '#808080');
   createEffect(() => {
     const [g, b] = [got(), bars()];
-    const list = g && b && g.market === b.market ? drawTrends({ history: g.history, market: g.days, time: b.time, high: b.high, low: b.low, look: props.look, theme, tl }) : [];
+    const list = g && b && g.market === b.market ? drawTrends({ history: g.history, market: g.days, time: b.time, high: b.high, low: b.low, close: b.close, volume: b.volume, look: props.look, theme, tl }) : [];
     send({ t: 'pageDrawing', id: props.sid, list });
     if (list.length && b) setDrawnOn({ sid: props.sid, market: b.market, timeframe: b.timeframe, from: b.time[0]!, to: b.time.at(-1)!, bars: b.time.length });
   });

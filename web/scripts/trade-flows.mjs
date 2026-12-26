@@ -988,6 +988,50 @@ const hearEngine = (ctx) =>
     };
   });
 
+/** The Winner Study's pocket pivots are the Pocket Pivot Volume indicator's: a dot over each of its blue bars and no other, by the day and by the week. */
+async function winnerPivots(browser) {
+  const start = MOCK_WSTUDY.stocks[WS_STOCK].history.trends.filter((t) => t.rise >= 20)[1].start;
+  for (const timeframe of ['1d', '1w']) {
+    // His dots magenta, and of the rest of the layer nothing: any magenta over the volume is a dot.
+    const off = Object.fromEntries(['trStart', 'trEnd', 'trFalse', 'trAvg', 'trSetup', 'trTop', 'trRests', 'trRibbon', 'trOver', 'trUnder', 'trBreadth', 'trMovers', 'trGrowth'].map((k) => [k, '0']));
+    const ws = { mode: 'trend', market: `index:${WS_STOCK}`, pick: start, list: false, facts: false, table: false, chart: { timeframe, studies: 'fx-tradoor.ppv', chartTheme: { ...off, trPivotC: '#ff00ff', inkSignal: '#00ffff' } } };
+    const { context, page, errors } = await open(browser, { type: 'winnerstudy', link: null, market: `index:${WS_STOCK}`, ws }, async () => null, {}, winnerStudyRoutes({}).route);
+    await page.waitForSelector('.ws-chart .pane-legend', { timeout: 15_000 });
+    await page.waitForTimeout(3500);
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(300);
+    const box = await page.locator('.ws-chart .canvasbox').boundingBox();
+    const png = (await page.screenshot({ clip: box })).toString('base64');
+    const { dots, bars } = await page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${src}`;
+      await img.decode();
+      const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
+      c.drawImage(img, 0, 0);
+      const { data, width, height } = c.getImageData(0, 0, img.width, img.height);
+      // The middle of each run of columns with that colour in it, left of the price scale.
+      const runs = (is) => {
+        const out = [];
+        let from = -1;
+        for (let x = 0; x < width - 70; x += 1) {
+          let any = false;
+          for (let y = 0; y < height && !any; y += 1) any = is(data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3));
+          if (any && from < 0) from = x;
+          if (!any && from >= 0) out.push([from, x - 1]), (from = -1);
+        }
+        if (from >= 0) out.push([from, width]);
+        return out;
+      };
+      return { dots: runs(([r, g, b]) => r > 200 && g < 60 && b > 200), bars: runs(([r, g, b]) => r < 60 && g > 200 && b > 200) };
+    }, png);
+    const within = (a, b) => a.every(([x, y]) => b.some(([p, q]) => p <= y + 1 && q >= x - 1));
+    check(`winner pivots: a dot over each of the indicator’s, ${timeframe}`, bars.length > 2 && within(dots, bars) && within(bars, dots), `${dots.length} dots ${bars.length} bars · ${JSON.stringify(dots)} · ${JSON.stringify(bars)}`);
+    if (args.includes('--wstudy-shot')) await page.screenshot({ path: `${args[args.indexOf('--wstudy-shot') + 1]}/pivots-${timeframe}.png` });
+    check(`winner pivots: no page errors, ${timeframe}`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
 /** The Winner Study: the list, a stock searched by hand, the table's zoom, what is switched off, notes, and what goes out (--wstudy-shot DIR). */
 async function winnerStudy(browser) {
   const dir = args.includes('--wstudy-shot') ? args[args.indexOf('--wstudy-shot') + 1] : null;
@@ -7756,7 +7800,7 @@ let turn = 0;
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['winner study module', winnerStudy], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['winner study module', winnerStudy], ['winner pivots', winnerPivots], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     if (turn++ % PARTS !== PART - 1) continue;
     try {

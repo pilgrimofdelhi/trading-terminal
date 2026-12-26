@@ -1,8 +1,9 @@
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
 import mock from '../../scripts/mock-winner-study.json' with { type: 'json' };
 import { DEFAULTS, keysOf } from './chart-options.ts';
-import { barOf, drawTrends, growthsOf, rgba, ribbonWords } from './trend-layer.ts';
-import { limitOf, penOf, restOf, TREND_ITEMS, TREND_KEYS } from './trend-options.ts';
+import { themeInks, themeReader } from './inks.ts';
+import { barOf, drawTrends, growthsOf, pocketPivots, rgba, ribbonWords } from './trend-layer.ts';
+import { limitOf, penOf, restOf, TREND_ITEMS, TREND_KEYS, trendColour } from './trend-options.ts';
 import { studyCsv, studyFileName, studyText } from './winner-study-export.ts';
 import { TRAIT_IDS, type TraitId } from './winners.ts';
 import { behaviour, chartOf, lastFinished, type History, type ListedCase, marketRows, middle, NO_FILTER, readStudy, readTrends, type StockWeek, stocksOf, trendName, type TrendRow, weeksBetween } from './winner-study.ts';
@@ -87,7 +88,7 @@ function parts(d: { meta: string; values: Float64Array }, n: number): { row: str
 }
 const daily = Float64Array.from({ length: C.length * 5 }, (_, i) => FIRST - 4 * DAY + (Math.floor(i / 5) * 7 + (i % 5)) * DAY);
 const theme = (n: string) => (n === 'background' ? '#ffffff' : '#112233');
-const input = (look: Record<string, string>, time = daily, history = H) => ({ history: { ...history, pivots: [friday(9)], quarters: [{ day: friday(12), end: '2021-03-31', sales: 20, profit: 2_500, source: 'real' as const }], years: [{ day: friday(5), end: '2020-03-31', sales: -8, profit: null, source: 'lag' as const }, { day: friday(13), end: '2021-03-31', sales: 1, profit: 1, source: 'lag' as const }] }, market: H.weeks.map((w, i) => ({ day: w.day, above20: 10 + i, above50: 20 + i, above200: null, up4: 30, down4: 12 })), time, high: time.map(() => 150), low: time.map(() => 90), look, theme, tl: (s: string) => s });
+const input = (look: Record<string, string>, time = daily, history = H) => ({ history: { ...history, quarters: [{ day: friday(12), end: '2021-03-31', sales: 20, profit: 2_500, source: 'real' as const }], years: [{ day: friday(5), end: '2020-03-31', sales: -8, profit: null, source: 'lag' as const }, { day: friday(13), end: '2021-03-31', sales: 1, profit: 1, source: 'lag' as const }] }, market: H.weeks.map((w, i) => ({ day: w.day, above20: 10 + i, above50: 20 + i, above200: null, up4: 30, down4: 12 })), time, high: time.map(() => 150), low: time.map(() => 90), close: time.map((_, i) => 100 + (i === 49 ? 1 : 0)), volume: time.map(() => 1), look, theme, tl: (s: string) => s });
 
 Deno.test('a day falls in the bar it was in, on daily and weekly bars', () => {
   assertEquals([barOf(daily, friday(0)), barOf(daily, friday(1)), barOf(daily, '2020-12-01'), barOf(daily, '2030-01-01')], [4, 9, -1, daily.length - 1]);
@@ -130,6 +131,22 @@ Deno.test('lines, words and strips stand on their bars, each part off when it is
   assertEquals(drawTrends(input(off)).map((d) => [d.id, d.meta, d.values.length]), [['ws', 'pane\t0\n', 0]]);
   // Without words the marks stay.
   assertEquals(parts(drawTrends(input({ trWords: '0' }))[0]!, daily.length).filter((p) => p.row[0] === 'label').map((p) => p.row[6]), ['▾']);
+});
+
+Deno.test('pocket pivots are the Pocket Pivot Volume indicator’s, on whatever bars the chart has', () => {
+  // Down on 50, up on 40, over and over; then up on just as much, and on more.
+  const close = Float64Array.from({ length: 24 }, (_, i) => 100 + (i % 2));
+  const volume = close.map((_, i) => (i % 2 ? 40 : 50));
+  [volume[5], volume[13], volume[17], volume[20]] = [60, 50, 51, 90];
+  const marked = () => [...pocketPivots(close, volume)].flatMap((v, i) => (v ? [i] : []));
+  // Bar 5 has too few before it; 21 and 23 come after a fall on 90.
+  assertEquals(marked(), [17]);
+  volume[20] = 50;
+  volume[21] = 51;
+  assertEquals(marked(), [17, 21]);
+  // No bar of the ten fell: any that rose on volume.
+  assertEquals([...pocketPivots(Float64Array.from({ length: 13 }, (_, i) => i), new Float64Array(13).fill(1))].slice(-2), [1, 1]);
+  assertEquals(trendColour({}, TREND_ITEMS.find((i) => i.key === 'trPivot')!, themeReader({ background: '#ffffff', up: '#2962ff', down: '#f23645' })), themeInks(themeReader({ background: '#ffffff', up: '#2962ff', down: '#f23645' }))[19]);
 });
 
 Deno.test('bars that begin after a trend did, or end before it, draw what is in them alone', () => {
@@ -201,7 +218,7 @@ Deno.test('a card’s figures of a setup’s day are the strips’ on that day',
   for (const { history, bars } of Object.values(mock.stocks)) {
     const h = history as unknown as History;
     const time = Float64Array.from(bars, (b) => b[0]!);
-    const strips = drawTrends({ history: h, market: days, time, high: time, low: time, look: { tr20: '1', tr200: '1' }, theme, tl: (s) => s });
+    const strips = drawTrends({ history: h, market: days, time, high: time, low: time, close: time, volume: time, look: { tr20: '1', tr200: '1' }, theme, tl: (s) => s });
     const plots = (id: string) => parts(strips.find((s) => s.id === id)!, time.length).filter((p) => p.row[0] === 'plot');
     const [breadth, growth] = [plots('ws-trBreadth'), plots('ws-trGrowth')];
     for (const t of h.trends.filter((t) => t.setup)) {

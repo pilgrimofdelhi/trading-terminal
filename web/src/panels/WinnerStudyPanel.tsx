@@ -171,7 +171,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   };
   const put = (f: Partial<ReturnType<typeof filter>>) => (setFilter({ ...filter(), ...f }), setMost(PAGE));
 
-  const swatch = (key: string) => trendColour(look(), TREND_ITEMS.find((i) => i.key === key)!, (n) => look()[n] || themeDefault(n) || '#808080').slice(0, 7);
+  const swatch = (key: string) => trendColour(look(), TREND_ITEMS.find((i) => i.key === key)!, (n) => look()[n] || themeDefault(n) || (n.startsWith('ink') ? '' : '#808080')).slice(0, 7);
   const trouble = () => (history.error ? errorText(history.error) : '');
   const Host = props.chart;
 
@@ -337,7 +337,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
               <span><i style={{ background: swatch('trEnd') }} />{tl('Under it')}</span>
               <Show when={on_('trFalse')}><span><b>×</b> {tlf('False start: rose under {0}%', limitOf(look()))}</span></Show>
               <Show when={on_('trRests')}><span><i class="dash" style={{ 'border-color': swatch('trRests') }} />{tlf('Rest: {0} weeks or more without a new high', restOf(look()))}</span></Show>
-              <Show when={on_('trPivot')}><span><i class="dot" style={{ background: swatch('trPivot') }} />{tl('Pocket pivot day')}</span></Show>
+              <Show when={on_('trPivot')}><span><i class="dot" style={{ background: swatch('trPivot') }} />{tl('Pocket pivot')}</span></Show>
             </p>
             <div class="ws-chart" ref={host}>
               <Show when={market()} fallback={<p class="el-empty">{tl('Search a stock to see its trends.')}</p>}>

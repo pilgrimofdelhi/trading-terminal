@@ -10,7 +10,7 @@ The same as in the [Winners study](winners-study.md), from the same code (`crate
 - **Setup**: the first day in the trend that the Trend template, Flat base or VCP list had the stock, at most 30% under its 52-week high, with ₹10 crore a day traded.
 - **Rise**: in the table and the ribbon, from the start's close to the top. In the list, and in what Train my eye tells, from the open after the setup, as the Winners study counts it: the two are not the same figure.
 - **Top**: the highest close from the start to the end. Known only afterwards; one still going has none.
-- **Pocket pivot**: the Screener's rule. The chart's own indicator does not ask for the 50-day average, so it can mark more.
+- **Pocket pivot**: on the chart, its own bars by the rule and in the colour of the Pocket Pivot Volume indicator: a bar that closed up on more volume than any down bar of the ten before, so a weekly chart marks weeks. In the table, the days, by the same rule. A setup's figure (Facts) is the Winners study's, by the Screener's rule, which also asks for a close over the 50-day average: it can be lower.
 
 Two limits are the owner's (Chart settings → Trends), so the page applies them, not the server:
 

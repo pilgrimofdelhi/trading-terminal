@@ -3,6 +3,9 @@
  * the chart's own look, over the workspace's (Chart settings → Trends). A colour
  * nobody chose is the theme's, by the name here. Pure.
  */
+import { themeInks } from './inks';
+import { INK_THEME } from './theme';
+
 type Look = Record<string, string | undefined>;
 
 export interface TrendItem {
@@ -43,7 +46,7 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
     items: [
       { key: 'trSetup', name: 'Setup', tip: 'The first day in the trend that the Trend template, Flat base or VCP list had the stock', on: true, ink: 'study1' },
       { key: 'trTop', name: 'Top', tip: 'The highest close of the trend. It is known only afterwards', on: true, ink: 'study3' },
-      { key: 'trPivot', name: 'Pocket pivots', tip: 'By the Screener’s rule: an up day over the 50-day average, on more volume than any down day of the ten before', on: true, ink: 'study0' },
+      { key: 'trPivot', name: 'Pocket pivots', tip: 'On the chart’s own bars, as the Pocket Pivot Volume indicator’s: a bar that closed up on more volume than any down bar of the ten before', on: true, ink: 'inkSignal' },
       { key: 'trRests', name: 'Rests', tip: 'Weeks on end without a new high on the way to the top, with their length and depth', on: true, ink: 'ema200', width: 1, line: 1 },
     ],
   },
@@ -94,7 +97,9 @@ export const restOf = (look: Look): number => Math.round(within(look[REST], 2, 5
 export function trendColour(look: Look, item: TrendItem, theme: (name: string) => string): string {
   const own = look[`${item.key}C`];
   if (own) return own;
-  const c = theme(item.ink ?? 'text').slice(0, 7);
+  const name = item.ink ?? 'text';
+  // An indicator colour the theme does not set is worked out from those it does.
+  const c = (name.startsWith('ink') ? themeInks(theme)[INK_THEME.indexOf(name)]! : theme(name)).slice(0, 7);
   return item.alpha === undefined ? c : c + Math.round(item.alpha * 2.55).toString(16).padStart(2, '0');
 }
 export interface Pen {
