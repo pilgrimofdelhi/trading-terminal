@@ -487,7 +487,7 @@ pub fn router<S>(api: WinnerStudyApi) -> Router<S> {
 
 async fn owner(api: &WinnerStudyApi, headers: HeaderMap) -> ApiResult<()> {
     let (caller, account) = (api.auth)(headers).await;
-    owner_only(caller, account.as_deref(), "use the Winner Study").map(|_| ())
+    owner_only(caller, account.as_deref(), "use Deep Dive").map(|_| ())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
@@ -513,7 +513,7 @@ struct Ask {
 
 async fn stock_get(State(api): State<WinnerStudyApi>, headers: HeaderMap, Query(ask): Query<Ask>) -> ApiResult<Response> {
     owner(&api, headers).await?;
-    let symbol = symbol_of(&ask.market).ok_or_else(|| ApiError::bad_request("the Winner Study reads Indian stocks"))?.to_string();
+    let symbol = symbol_of(&ask.market).ok_or_else(|| ApiError::bad_request("Deep Dive reads Indian stocks"))?.to_string();
     let until = ask.until.as_deref().map(|d| parse_day(d).ok_or_else(|| ApiError::bad_request("until is a day, 2024-05-31"))).transpose()?;
     let study = api.study.clone();
     match blocking(move || study.stock(&symbol, until)).await? {

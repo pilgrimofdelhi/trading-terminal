@@ -978,7 +978,7 @@ pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(as
     // A chart of Train my eye, by its false name: to the owner alone (winner_study.rs).
     if ask.symbol.starts_with(crate::winner_study::EYE) {
         let (caller, who) = crate::brokers::caller_of(&state, &headers).await;
-        crate::brokers::owner_only(caller, who.as_deref(), "use the Winner Study")?;
+        crate::brokers::owner_only(caller, who.as_deref(), "use Deep Dive")?;
         let study = state.winner_study.clone();
         let (symbol, interval, start, end, limit) = (ask.symbol.clone(), ask.interval.clone(), ask.start, ask.end, ask.limit.unwrap_or(500));
         let bars = tokio::task::spawn_blocking(move || study.eye_bars(&symbol, &interval, start, end, limit as usize)).await.map_err(|e| ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

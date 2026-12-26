@@ -42,7 +42,7 @@ export const TREND_GROUPS: readonly TrendGroup[] = [
       { key: 'trStart', name: 'Start line', tip: 'The week the price closed back above its 30-week average', on: true, ink: 'bull', width: 2, line: 0 },
       { key: 'trEnd', name: 'End line', tip: 'The week the price closed below its 30-week average again', on: true, ink: 'bear', width: 2, line: 0 },
       { key: 'trFalse', name: 'False start', tip: 'A move above the average that ended before it gained enough to count as a trend', on: true, ink: 'text', width: 1, line: 2 },
-      { key: 'trAvg', name: '30-week average', tip: 'The average of the last 30 weekly closes. Winner Study uses it to tell trends apart', on: true, ink: 'ema200', width: 2, line: 0 },
+      { key: 'trAvg', name: '30-week average', tip: 'The average of the last 30 weekly closes. Deep Dive uses it to tell trends apart', on: true, ink: 'ema200', width: 2, line: 0 },
     ],
   },
   {

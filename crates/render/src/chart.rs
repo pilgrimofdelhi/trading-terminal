@@ -1412,7 +1412,7 @@ impl Chart {
         for row in meta.lines() {
             let f: Vec<&str> = row.split('\t').collect();
             match f.as_slice() {
-                ["pane", own] => study.group = if *own == "1" { Group::Formula((place % FORMULA_PANES.len()) as u8) } else { Group::Price },
+                ["pane", own] => study.group = if *own == "1" { self.own_pane(id, place) } else { Group::Price },
                 ["plot", kind, color, width, style, offset, per_bar, title] => {
                     let Some(series) = take(n) else { return };
                     let series = series.to_vec();
@@ -1511,7 +1511,7 @@ impl Chart {
                     let (Ok(a), Ok(b)) = (upper.parse::<usize>(), lower.parse::<usize>()) else { continue };
                     let (Some(a), Some(b)) = (FORMULA_LINES.get(a), FORMULA_LINES.get(b)) else { continue };
                     let key = FORMULA_FILLS[study.fills.len() % FORMULA_FILLS.len()];
-                    study.fills.push(StudyFill { upper: a, lower: b, key, color: "#2962ff1f", crossed_key: key, crossed_color: "#2962ff1f", rgba: int(color), bar_rgba });
+                    study.fills.push(StudyFill { upper: a, lower: b, key, color: "", crossed_key: key, crossed_color: "", rgba: int(color), bar_rgba });
                 }
                 ["mark", above, color, text] => {
                     let Some(hits) = take(n) else { return };
@@ -1583,6 +1583,15 @@ impl Chart {
             self.formulas.push(study);
         }
         self.touch();
+    }
+
+    /// The pane of its own a formula at `place` stands in: the one it has, else its place's, or the first no other has.
+    /// Those before it may have gone since the others took theirs.
+    fn own_pane(&self, id: &str, place: usize) -> Group {
+        let most = tradoor_core::studies::FORMULA_PANES.len();
+        let taken = |g: Group| self.formulas.iter().any(|s| s.id != id && s.group == g);
+        let had = self.formulas.iter().find(|s| s.id == id).map(|s| s.group).filter(|g| matches!(g, Group::Formula(_)) && !taken(*g));
+        had.or_else(|| std::iter::once(place % most).chain(0..most).map(|k| Group::Formula(k as u8)).find(|g| !taken(*g))).unwrap_or(Group::Formula((place % most) as u8))
     }
 
     /// The formulas still on the chart, by id: the rest are let go.
@@ -8674,6 +8683,42 @@ mod tests {
         }
         let groups: std::collections::BTreeSet<_> = c.formulas.iter().map(|s| format!("{:?}", s.group)).collect();
         assert_eq!((c.formulas.len(), groups.len()), (FORMULA_PANES.len(), FORMULA_PANES.len()));
+    }
+
+    #[test]
+    fn a_script_set_anew_beside_others_keeps_to_a_pane_no_other_has() {
+        let mut c = chart();
+        let own = |c: &mut Chart, id: &str| c.set_formula(id, id, "pane\t1\n", &[], false);
+        for id in ["rsi:14", "ws-a", "ws-b"] {
+            own(&mut c, id);
+        }
+        // Its settings changed: a new id in place of the old, as the page has it.
+        for id in ["rsi:21", "rsi:9"] {
+            c.keep_formulas(&format!("{id},ws-a,ws-b"));
+            own(&mut c, id);
+            let groups: std::collections::BTreeSet<_> = c.formulas.iter().map(|s| format!("{:?}", s.group)).collect();
+            assert_eq!((c.formulas.len(), groups.len()), (3, 3), "{groups:?}");
+        }
+        let was = c.formulas.iter().find(|s| s.id == "ws-b").unwrap().group;
+        c.keep_formulas("ws-b");
+        own(&mut c, "ws-b");
+        assert_eq!(c.formulas[0].group, was, "drawn again, it stays where it is");
+    }
+
+    #[test]
+    fn a_fill_of_no_colour_shades_nothing() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let low = c.candles().iter().map(|b| b.low).fold(f64::MAX, f64::min);
+        let values: Vec<f64> = std::iter::repeat_n(low, n).chain(std::iter::repeat_n(low * 1.05, n)).collect();
+        let draw = |c: &mut Chart, colour: u32| {
+            c.set_formula("fx-r", "Ribbon", &format!("pane\t0\nplot\tline\t0\t10\t0\t0\t0\tA\nplot\tline\t0\t10\t0\t0\t0\tB\nfill\t0\t1\t{colour}\t0\n"), &values, false);
+            c.render(1_800_000_000_000).colors.len()
+        };
+        c.set_formula("fx-r", "Ribbon", "pane\t0\nplot\tline\t0\t10\t0\t0\t0\tA\nplot\tline\t0\t10\t0\t0\t0\tB\n", &values, false);
+        let bare = c.render(1_800_000_000_000).colors.len();
+        assert_eq!(draw(&mut c, 0), bare, "na: not the usual blue");
+        assert!(draw(&mut c, 0x0899_8133) > bare);
     }
 
     #[test]

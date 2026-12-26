@@ -4,6 +4,7 @@
  * code), read with the owner's two limits — what rise makes a trend and not a
  * false start, how many weeks without a new high make a rest. Pure.
  */
+import { isTimeframe } from './timeframes';
 import type { CaseRow, Growth, MarketWeek as MarketDay, Outcome, SetupKind } from './winners';
 
 export interface StockWeek {
@@ -266,10 +267,11 @@ export interface StudyPrefs {
   /** Its chart's own settings, as a chart in the layout has them. */
   chart: Record<string, unknown>;
 }
-const CHART_FIELDS = { timeframe: 'string', studies: 'string', hidden: 'string', removed: 'string', paneWeights: 'string', log: 'boolean', legendShut: 'boolean', infoShut: 'boolean', line: 'boolean', bars: 'boolean', volCandles: 'boolean', axisLeft: 'boolean', pct: 'boolean' } as const;
+const CHART_FIELDS = { timeframe: 'string', studies: 'string', hidden: 'string', removed: 'string', paneWeights: 'string', log: 'boolean', legendShut: 'boolean', infoShut: 'boolean', line: 'boolean', bars: 'boolean', volCandles: 'boolean', barHlc: 'boolean', barVol: 'boolean', axisLeft: 'boolean', pct: 'boolean', invert: 'boolean', pctApart: 'boolean', paneShut: 'string', paneMax: 'string' } as const;
 /** What a chart opened here begins with: candles, volume and the trends. */
 export const CHART_START = { timeframe: '1d', studies: '', hidden: 'ribbon,ema200,liquidations,@info', removed: 'ribbon,ema200,liquidations,@info', log: true, legendShut: false, infoShut: true, chartTheme: { trends: '1', trades: '0', mine: '0', events: '0' } };
-const STOCK = /^index:[A-Z0-9&_.-]+_(NS|BO)$/;
+/** A stock whose trends can be read: NSE's and BSE's. */
+export const STOCK = /^index:[A-Z0-9&_.-]+_(NS|BO)$/;
 /** What was kept, every value checked; `from` the stock in use elsewhere. */
 export function readStudy(raw: unknown, from: string): StudyPrefs {
   const r = isObj(raw) ? raw : {};
@@ -281,7 +283,7 @@ export function readStudy(raw: unknown, from: string): StudyPrefs {
   if (isObj(c.studyStyles)) chart.studyStyles = c.studyStyles;
   if (isObj(c.chartTheme)) chart.chartTheme = Object.fromEntries(Object.entries(c.chartTheme).filter(([, v]) => typeof v === 'string' && v.length <= 40));
   chart.chartTheme = { ...(chart.chartTheme as object), trends: '1' };
-  if (chart.timeframe !== '1w') chart.timeframe = '1d';
+  if (!isTimeframe(chart.timeframe)) chart.timeframe = CHART_START.timeframe;
   return {
     mode: r.mode === 'trend' || r.mode === 'eye' ? r.mode : 'whole',
     market: typeof r.market === 'string' && STOCK.test(r.market) ? r.market : STOCK.test(from) ? from : '',

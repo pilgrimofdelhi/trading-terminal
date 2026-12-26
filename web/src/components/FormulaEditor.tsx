@@ -16,7 +16,7 @@ import { UsernameClaim } from './Username';
 import { splitList } from '../lib/study-style';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/toasts';
-import { doc, marketOf, patchPanel, timeframeOf } from '../workspace/store';
+import { detached, doc, marketOf, patchPanel, timeframeOf } from '../workspace/store';
 import { mendable, mendPaste, mendScript, type Mended } from '../lib/mend';
 import { tl, tlf } from '../lib/i18n';
 
@@ -43,7 +43,7 @@ export function FormulaEditor(props: { id?: string; seed?: { name: string; sourc
    * was opened from, its market and timeframe, and the script's settings there.
    */
   const preview = () => {
-    const panel = props.panelId ? doc.panels[props.panelId] : undefined;
+    const panel = props.panelId ? (doc.panels[props.panelId] ?? detached[props.panelId]) : undefined;
     if (panel?.type !== 'chart') return undefined;
     const kind = id() ? kindOf({ id: id()! }) : '';
     const on = splitList(panel.studies).find((s) => kind && s.split(':')[0] === kind);
@@ -123,7 +123,7 @@ export function FormulaEditor(props: { id?: string; seed?: { name: string; sourc
       return;
     }
     const kept = await save();
-    const panel = props.panelId ? doc.panels[props.panelId] : undefined;
+    const panel = props.panelId ? (doc.panels[props.panelId] ?? detached[props.panelId]) : undefined;
     if (!kept || panel?.type !== 'chart') return;
     const kind = kindOf({ id: kept });
     const studies = splitList(panel.studies);

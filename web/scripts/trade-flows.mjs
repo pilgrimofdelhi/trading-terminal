@@ -1106,6 +1106,102 @@ async function winnerStyles(browser) {
   }));
 }
 
+/** Indicators on the study's chart are the ordinary chart's: the same figures, a pane each beside its own strips, after their settings change too; and a fill turned off is gone. */
+async function winnerIndicators(browser) {
+  const ALL = ['fx-tradoor.emaribbon,ema:50,bb:20,rsi:14,macd', 'fx-tradoor.rsiribbon,fx-tradoor.trendstrength,atr:14,fx-tradoor.ppv', 'stochrsi,supertrend,ema:21'];
+  const both = async (studies, timeframe, act) => Promise.all([false, true].map(async (study) => {
+    const chart = { timeframe, studies, hidden: 'ribbon,ema200,liquidations,@info', removed: 'ribbon,ema200,liquidations,@info' };
+    const at = `index:${WS_STOCK}`;
+    const { context, page, errors } = await open(browser, study ? { type: 'winnerstudy', link: null, market: at, ws: { mode: 'whole', market: at, list: false, facts: false, table: false, chart } } : { type: 'chart', link: null, market: at, buySell: false, ...chart }, async () => null, {}, winnerStudyRoutes({}).route);
+    await page.waitForSelector(study ? '.ws-chart .pane-legend' : '.chartcol .legend .layer', { timeout: 15_000 });
+    // Every indicator there, its figures in: the bars and the scripts' module come when they come.
+    await page.waitForFunction((n) => { const rows = [...document.querySelectorAll('.chartcol .legend .layer')].map((e) => e.innerText).filter((t) => !/^\s*(Volume|Trends|Market breadth|Sales and profit)/.test(t)); return rows.length >= n && rows.every((t) => /\d\.\d/.test(t)); }, studies.split(',').length, { timeout: 25_000 }).catch(() => undefined);
+    await page.waitForTimeout(800);
+    await page.mouse.move(4, 4);
+    const read = async () => {
+      const rows = await page.locator('.chartcol .legend .layer').allInnerTexts();
+      return rows.map((r) => r.replace(/\s+/g, ' ').trim()).filter((r) => !/^(Volume|Trends|Market breadth|Sales and profit)/.test(r)).sort();
+    };
+    const tops = async () => page.locator('.chartcol .pane-legend').evaluateAll((l) => l.map((e) => Math.round(e.getBoundingClientRect().top)));
+    const out = act ? await act(page, read, tops) : { rows: await read() };
+    if (args.includes('--wstudy-shot')) await page.screenshot({ path: `${args[args.indexOf('--wstudy-shot') + 1]}/ind-${study ? 'study' : 'main'}-${studies.length}-${timeframe}.png` });
+    out.errors = errors;
+    await context.close();
+    return out;
+  }));
+  const runs = [];
+  for (const s of ALL) for (const tf of ['1d', '1w']) runs.push([s, tf, await both(s, tf)]);
+  for (const [s, tf, [main, study]] of runs) check(`study indicators: as on the chart, ${tf}, ${s.split(',')[0]} and more`, main.rows.length >= 3 && JSON.stringify(main.rows) === JSON.stringify(study.rows) && !main.errors.length && !study.errors.length, `${JSON.stringify(study.rows)} · ${JSON.stringify(main.rows)}`);
+  // The EMA Ribbon worked out on weeks; RSI's length changed, twice; then the ribbon's fill off.
+  const act = async (page, read, tops) => {
+    const box = page.locator('.ind-settings');
+    const settings = async (name) => {
+      await page.locator('.chartcol .legend .layer', { hasText: name }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+      await box.locator('.drow').first().waitFor({ timeout: 6000 });
+    };
+    const ok = async () => (await box.locator('button', { hasText: /^Ok$/ }).click(), await page.waitForTimeout(700));
+    await settings('EMA Ribbon');
+    await box.locator('input[type=checkbox]').first().check();
+    await box.locator('select').first().selectOption('2000001');
+    await page.waitForTimeout(1500);
+    const weekly = (await read()).find((r) => /^EMA Ribbon/.test(r));
+    await ok();
+    for (const len of ['21', '9']) {
+      await settings('RSI Ribbon');
+      await box.locator('input:not([type=checkbox])').first().fill(len);
+      await page.keyboard.press('Tab');
+      await page.waitForTimeout(900);
+      await ok();
+    }
+    const at = await tops();
+    return { weekly, panes: at.length, apart: new Set(at).size, rows: await read() };
+  };
+  const [main, study] = await both('fx-tradoor.emaribbon,fx-tradoor.rsiribbon', '1d', act);
+  check('study indicators: the ribbon on weeks, as on the chart', /· W/.test(study.weekly) && study.weekly === main.weekly, `${study.weekly} · ${main.weekly}`);
+  check('study indicators: after new settings each has a pane of its own still', study.panes === main.panes + 2 && study.apart === study.panes && JSON.stringify(study.rows) === JSON.stringify(main.rows), JSON.stringify([study, main]));
+}
+
+/** The Winner Study in a link group: a stock clicked in the Screener is studied, one picked in the study goes to the group's chart, and unlinked neither. */
+async function winnerLinked(browser) {
+  const doc = workspace({ type: 'chart' });
+  const at = `index:${WS_STOCK}`;
+  doc.links.green = { market: at, timeframe: '1d' };
+  doc.root = { kind: 'split', id: 's', dir: 'row', sizes: [0.25, 0.25, 0.5], children: ['p-flow', 'p-scr', 'p-ws'].map((p) => ({ kind: 'tabs', id: `t-${p}`, panels: [p], active: p })) };
+  doc.panels['p-flow'] = { ...doc.panels['p-flow'], link: 'green', market: at, timeframe: '1d' };
+  doc.panels['p-scr'] = { id: 'p-scr', type: 'screener', exchange: 'nse', screen: 'minervini', link: 'green', market: at, timeframe: '1d' };
+  // Kept on another stock, as it was before it was linked.
+  doc.panels['p-ws'] = { id: 'p-ws', type: 'winnerstudy', link: 'green', market: at, timeframe: '1d', ws: { mode: 'whole', market: `index:${WS_OTHER}`, pick: null, list: true, facts: false, table: true, chart: {} } };
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null, { 'tradoor:workspace': JSON.stringify(doc) }, winnerStudyRoutes({}).route);
+  await page.waitForSelector('.ws .ws-name', { timeout: 15_000 });
+  await page.waitForSelector('.sc-row', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  const study = async () => (await page.locator('.ws-name b').innerText()).trim();
+  const main = async () => (await page.locator('.chartcol .toolbar .symbol').first().innerText()).trim();
+  const name = (m) => m.replace(/^index:|_(NS|BO)$/g, '');
+  check('winner linked: opens on its group’s stock', (await study()) === name(at), await study());
+  const row = page.locator('.sc-row').nth(1);
+  const ticker = (await row.locator('.sym, b').first().innerText()).trim();
+  await row.click();
+  await page.waitForTimeout(900);
+  check('winner linked: a stock clicked in the Screener is studied, and on the chart', (await study()) === ticker && (await main()).includes(ticker), `${ticker}: ${await study()} · ${await main()}`);
+  await page.locator('.ws-steps button').nth(1).click();
+  await page.waitForTimeout(900);
+  const next = await study();
+  check('winner linked: one picked in the study goes to the chart', next !== ticker && (await main()).includes(next), `${next} · ${await main()}`);
+  await row.click();
+  await page.waitForTimeout(900);
+  check('winner linked: the same row clicked again brings it back', (await study()) === ticker, await study());
+  // Out of the group: through its colours to none.
+  for (let k = 0; k < 8 && (await page.locator('.tabs', { has: page.locator('.ws') }).locator('.linkbtn.linked').count()); k += 1) await page.locator('.tabs', { has: page.locator('.ws') }).locator('.linkbtn').click();
+  await page.waitForTimeout(500);
+  const alone = await study();
+  await page.locator('.sc-row').nth(3).click();
+  await page.waitForTimeout(900);
+  check('winner linked: unlinked, it stays where it is', (await study()) === alone && !(await main()).includes(alone), `${alone} · ${await study()} · ${await main()}`);
+  check('winner linked: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** The Winner Study: the list, a stock searched by hand, the table's zoom, what is switched off, notes, and what goes out (--wstudy-shot DIR). */
 async function winnerStudy(browser) {
   const dir = args.includes('--wstudy-shot') ? args[args.indexOf('--wstudy-shot') + 1] : null;
@@ -1339,7 +1435,7 @@ async function winnerStudy(browser) {
   // Over the workspace, a name typed is for its stock, not for the chart behind it.
   const typed = await open(browser, { type: 'chart', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, winnerStudyRoutes().route);
   await typed.page.locator('button[aria-label="More sections"]').click();
-  await typed.page.locator('.tsb-menu button', { hasText: 'Winner Study' }).click();
+  await typed.page.locator('.tsb-menu button', { hasText: 'Deep Dive' }).click();
   await typed.page.waitForSelector('.sdr .ws-chart .pane-legend', { timeout: 15_000 });
   // The favourite tools are there for its chart, and draw on it; none in "Train my eye".
   check('winner study: the favourites bar is over it', (await typed.page.locator('.favbar').count()) === 1);
@@ -1368,7 +1464,7 @@ async function winnerStudy(browser) {
   const fromMenu = winnerStudyRoutes();
   const m = await open(browser, { type: 'chart', link: null, market: `index:${WS_STOCK}` }, async () => null, {}, fromMenu.route);
   await m.page.locator('button[aria-label="More sections"]').click();
-  await m.page.locator('.tsb-menu button', { hasText: 'Winner Study' }).click();
+  await m.page.locator('.tsb-menu button', { hasText: 'Deep Dive' }).click();
   await m.page.waitForSelector('.sdr .ws-chart .pane-legend', { timeout: 15_000 });
   check('winner study: from the More menu, on the stock of the chart in use', (await m.page.locator('.sdr .ws-name').innerText()).includes(WS_STOCK.replace('_NS', '')));
   await m.page.locator('.sdr button', { hasText: 'Pin' }).click();
@@ -7932,7 +8028,7 @@ let turn = 0;
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['winner study module', winnerStudy], ['winner pivots', winnerPivots], ['winner styles', winnerStyles], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
+  for (const [name, flow] of [['winner study module', winnerStudy], ['winner pivots', winnerPivots], ['winner styles', winnerStyles], ['winner linked', winnerLinked], ['study indicators', winnerIndicators], ['train my eye', trainMyEye], ['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['tool rail', railFlow], ['note settings', noteSettings], ['clean pictures', cleanPictures], ['note fonts', noteFonts], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['smoothness', smoothnessFlow], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['plan day', planDay], ['favourites bar', favouritesBar], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['volume candles', volumeCandles], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks], ['tradebook analytics', tradebookAnalytics], ['keep strongest', keepStrongest], ['exit test', exitTest], ['realised gains', realisedGains], ['type on chart', typeOnChart], ['split alerts', splitAlerts], ['my position', myPosition], ['chart settings', chartSettings], ['apply charts', applyCharts], ['my entry and exit', myEntryAndExit], ['frames', frames], ['tracking', tracking], ['buying in parts', buyingInParts], ['winners study', winnersStudy], ['trailing stop', trailingStop], ['breadth charts', breadthCharts], ['markup clicks', markupClicks], ['markup fonts', markupFonts]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     if (turn++ % PARTS !== PART - 1) continue;
     try {

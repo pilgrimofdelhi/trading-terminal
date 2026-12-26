@@ -740,7 +740,7 @@ function Overlays() {
       {(o) => {
         switch (o.kind) {
           case 'symbol': {
-            const panel = o.panelId ? doc.panels[o.panelId] : undefined;
+            const panel = o.panelId ? (doc.panels[o.panelId] ?? detached[o.panelId]) : undefined;
             return (
               <SymbolSearch
                 initial={o.initial}
@@ -763,7 +763,7 @@ function Overlays() {
             return <IndicatorPicker panel={panel} onClose={closeOverlay} />;
           }
           case 'tpoSettings': {
-            const panel = doc.panels[o.panelId];
+            const panel = doc.panels[o.panelId] ?? detached[o.panelId];
             return panel?.type === 'chart' ? <TpoSettings panel={panel} onClose={closeOverlay} /> : null;
           }
           case 'palette':

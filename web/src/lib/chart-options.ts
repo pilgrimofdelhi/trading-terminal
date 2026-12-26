@@ -95,7 +95,7 @@ export const FINDS: readonly { label: string; tab: Tab; words?: string }[] = [
   { label: 'In pictures', tab: 'trades', words: 'screenshot save copy private' },
   { label: 'Buy/sell buttons', tab: 'trades', words: 'order paper ticket' },
   { label: 'Zerodha tradebook', tab: 'trades', words: 'import csv files forget' },
-  { label: 'Trends over the 30-week average', tab: 'trends', words: 'winner study start end line stage weinstein ribbon' },
+  { label: 'Trends over the 30-week average', tab: 'trends', words: 'deep dive winner study start end line stage weinstein ribbon' },
   { label: 'A trend is a rise of', tab: 'trends', words: 'limit false start percent' },
   { label: 'A rest is', tab: 'trends', words: 'weeks consolidation base without a new high' },
   { label: 'Words', tab: 'trends', words: 'labels tags' },

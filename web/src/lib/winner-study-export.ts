@@ -13,7 +13,7 @@ export interface Given {
   rest: number;
   notes: { tags: string[]; note: string; trends?: Record<string, { tags: string[]; note: string }> } | null;
 }
-export const studyFileName = (h: History, kind: string): string => `stonky-winner-study-${h.symbol.replace(/[^A-Za-z0-9_-]/g, '_')}-${h.to}.${kind}`;
+export const studyFileName = (h: History, kind: string): string => `stonky-deep-dive-${h.symbol.replace(/[^A-Za-z0-9_-]/g, '_')}-${h.to}.${kind}`;
 
 const one = (v: number | null | undefined) => (v === null || v === undefined ? null : Math.round(v * 100) / 100);
 const COLS: [name: string, about: string, get: (t: Trend) => Cell][] = [

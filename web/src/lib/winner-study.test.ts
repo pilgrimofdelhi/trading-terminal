@@ -256,7 +256,8 @@ Deno.test('what the panel kept is read with every value checked', () => {
   assertEquals(readStudy({}, 'index:AAA_NS').market, 'index:AAA_NS');
   const odd = readStudy({ mode: 'x', market: 'index:EYE_12_NSEI', pick: 'soon', list: false, filter: { outcome: 'rich', kind: 'vcp', text: 7, year: '2021' }, chart: { timeframe: '5m', studies: 4, log: false, chartTheme: { trends: '0', trStartC: '#ff0000', x: 5 } } }, 'index:AAA_NS');
   assertEquals([odd.mode, odd.market, odd.pick, odd.list, odd.filter], ['whole', 'index:AAA_NS', null, false, { text: '', outcome: 'both', kind: 'vcp', year: '2021', sector: '' }]);
-  assertEquals([odd.chart.timeframe, odd.chart.studies, odd.chart.log, odd.chart.chartTheme], ['1d', '', false, { trends: '1', trStartC: '#ff0000' }]);
+  assertEquals([odd.chart.timeframe, odd.chart.studies, odd.chart.log, odd.chart.chartTheme], ['5m', '', false, { trends: '1', trStartC: '#ff0000' }]);
+  assertEquals(['1w', '3d', '1M', 'soon', 7].map((timeframe) => readStudy({ chart: { timeframe } }, '').chart.timeframe), ['1w', '3d', '1M', '1d', '1d']);
   const again = readStudy(JSON.parse(JSON.stringify({ ...odd, chart: chartOf({ ...odd.chart, id: 'x', market: 'y' }) })), '');
   assertEquals(again, odd);
 });
@@ -279,7 +280,7 @@ Deno.test('the server’s own answer reads whole, and its file has every trend, 
     const mine = studyText({ ...given, notes: { tags: ['leader'], note: 'one\ntwo', trends: { '2020-01-03': { tags: [], note: 'late' } } } }, '', '');
     assert(mine.includes('- The stock: leader. one / two') && mine.includes('- Trend begun 2020-01-03: late'));
   }
-  assertEquals(studyFileName({ symbol: 'M&M', to: '2026-12-24' } as History, 'csv'), 'stonky-winner-study-M_M-2026-12-24.csv');
+  assertEquals(studyFileName({ symbol: 'M&M', to: '2026-12-24' } as History, 'csv'), 'stonky-deep-dive-M_M-2026-12-24.csv');
 });
 
 Deno.test('a card’s figures of a setup’s day are the strips’ on that day', () => {

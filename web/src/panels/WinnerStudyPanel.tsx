@@ -1,5 +1,5 @@
 /**
- * Winner Study: any stock's trends over its 30-week average, all the years
+ * Deep Dive (once Winner Study): any stock's trends over its 30-week average, all the years
  * kept, on the app's own chart (ChartPanel, with its trends layer on), and
  * beside it how the stock behaves, a trend's setup day, every trend in a table
  * and the owner's own tags and notes. The list is the newest Winners study's;
@@ -22,12 +22,12 @@ import { symbolOf } from '../lib/markets';
 import { dayWords } from '../lib/studies';
 import { themeDefault } from '../lib/themes';
 import { limitOf, restOf, styleOf, TREND_ITEMS, trendColour, trendOn } from '../lib/trend-options';
-import { chartOf, type ListedStock, type Mode, NO_FILTER, readStudy, readTrends, stocksOf, type Trend } from '../lib/winner-study';
+import { chartOf, type ListedStock, type Mode, NO_FILTER, readStudy, readTrends, STOCK, stocksOf, type Trend } from '../lib/winner-study';
 import { caseList, drawnOn, errorText, Refused, stockHistory, waiting } from '../lib/winner-study-live';
 import { KINDS, num, signed0 } from '../lib/winners';
 import type { ChartPanelState, WinnerStudyPanelState } from '../workspace/model';
 import { newPanel } from '../workspace/model';
-import { detached, doc, dropDetached, holdDetached, marketOf, patchPanel, setPanelMarket, setPanelTimeframe } from '../workspace/store';
+import { detached, doc, dropDetached, holdDetached, marketOf, patchPanel, setLinkMarket, setPanelMarket, setPanelTimeframe } from '../workspace/store';
 import { behaviourFacts, Facts, MyNotes, type ReadNotes, TrendCard, TrendTable } from './winner-study-parts';
 import './edgelab.css';
 import './winner-study.css';
@@ -52,7 +52,11 @@ const SHOWN: readonly [key: string, name: string][] = [['trRests', 'Rests'], ['t
 export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; chart: typeof ChartPanel }) {
   const id = props.panel.id;
   const chartId = `${id}-chart`;
-  const first = readStudy(unwrap(props.panel).ws, marketOf(props.panel));
+  /** The stock of the link group it is in; none where it is in none, or the group is on an index or a coin. */
+  const linked = () => (props.panel.link && STOCK.test(marketOf(props.panel)) ? marketOf(props.panel) : null);
+  const kept0 = readStudy(unwrap(props.panel).ws, marketOf(props.panel));
+  const group = untrack(linked);
+  const first = group && group !== kept0.market ? { ...kept0, market: group, pick: null } : kept0;
   const [mode, setMode] = createSignal<Mode>(first.mode);
   const [pick, setPick] = createSignal(first.pick);
   const [filter, setFilter] = createSignal(first.filter);
@@ -165,6 +169,9 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
     });
   // Another stock searched for on the chart itself: the last one's trend is not its.
   createEffect(on(market, (m, was) => was && m !== was && !untrack(() => list()?.cases.some((c) => `index:${c.market}` === m && c.start === pick())) && setPick(null), { defer: true }));
+  // One stock for the whole link group: picked anywhere in it, it is studied here; picked here, the group goes to it.
+  createEffect(on(linked, (m) => m && m !== untrack(market) && setPanelMarket(chartId, m), { defer: true }));
+  createEffect(on(market, (m, was) => m && was && m !== was && props.panel.link && m !== marketOf(props.panel) && setLinkMarket(props.panel.link, m), { defer: true }));
   const search = () => setOverlay({ kind: 'symbol', panelId: chartId, initial: '' });
 
   // ---------------------------------------------------------------- the list
@@ -336,7 +343,7 @@ export default function WinnerStudyPanel(props: { panel: WinnerStudyPanelState; 
   return (
     <div class="el ws" classList={{ 'no-list': !parts().list || mode() === 'eye', 'no-facts': !parts().facts && mode() !== 'eye' }}>
       <Head />
-      <Show when={mode() !== 'eye'} fallback={<WinnerEye panelId={id} chart={props.chart} look={{ ...chart().chartTheme }} timeframe={chart().timeframe} open={(m, start) => batch(() => { setPick(start); setPanelMarket(chartId, m); setMode('trend'); })} />}>
+      <Show when={mode() !== 'eye'} fallback={<WinnerEye panelId={id} chart={props.chart} look={{ ...chart().chartTheme }} timeframe={chart().timeframe === '1w' ? '1w' : '1d'} open={(m, start) => batch(() => { setPick(start); setPanelMarket(chartId, m); setMode('trend'); })} />}>
         <div class="ws-body">
           <Show when={parts().list}>
             <List />

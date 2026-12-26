@@ -31,7 +31,7 @@ export async function ask<T>(path: string, parse: (r: unknown) => T | null, init
     }
     setWaiting(false);
     const raw = await res.json().catch(() => null);
-    if (!res.ok || res.status === 202) throw new Refused(res.status, res.status === 401 ? 'Sign in as this server’s owner to use the Winner Study.' : ((raw as { error?: string } | null)?.error ?? `The server answered ${res.status}.`));
+    if (!res.ok || res.status === 202) throw new Refused(res.status, res.status === 401 ? 'Sign in as this server’s owner to use Deep Dive.' : ((raw as { error?: string } | null)?.error ?? `The server answered ${res.status}.`));
     const got = parse(raw);
     if (got === null) throw new Error('The server’s answer could not be read.');
     return got;

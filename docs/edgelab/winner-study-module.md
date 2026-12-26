@@ -1,6 +1,6 @@
-# Winner Study
+# Deep Dive (once Winner Study)
 
-More → Winner Study. Any NSE or BSE stock's trends over its 30-week average, on the app's own chart, over all the years kept.
+More → Deep Dive. Any NSE or BSE stock's trends over its 30-week average, on the app's own chart, over all the years kept.
 
 ## What the words mean
 
@@ -31,6 +31,10 @@ Growth is drawn as **Heat rows** (usual), a cell a report with its figure in it,
 
 Breadth and 4% movers are drawn by the day, the very figures a setup's day is read with, so a card and its strip agree; on a weekly chart the breadth is the week's last day's, and the movers its average. Words that do not fit their stretch are left out: the table has every rest, and a closer look every figure.
 
+## In a link group
+
+Its panel shares the group's stock as any other: one picked in the Screener or a watchlist of the group is studied, one picked in the study goes to the group's chart. A group on an index or a coin leaves the study on its last stock. Unlinked, it keeps its own.
+
 ## On any chart
 
 Chart settings → Show → Trends (off until switched on). Every part has its own switch, colour, width and line, kept as the chart's other settings are: with the chart, over the theme. In a bar replay the server is asked for the stock as it stood on the last day that was over (`until=`): in the middle of a day or a week, the day before. In the module the facts and the table are put away meanwhile, for they know what came after.
@@ -52,3 +56,7 @@ The set is 50 winners and failures of the newest Winners study in an order of ch
 `web/scripts/mock-winner-study.json` is the server's own answer on an invented market:
 
     WSTUDY_JSON=$PWD/web/scripts/mock-winner-study.json cargo test -p tradoor-server write_the_page_s_answers -- --ignored
+
+## Its chart
+
+An ordinary chart in all but this: no order from it, and nothing of the reader's in its pictures. Indicators, their settings and custom timeframes, its own timeframe, scale and panes are kept with the panel; a flow (`study indicators`) holds its figures to the ordinary chart's.
