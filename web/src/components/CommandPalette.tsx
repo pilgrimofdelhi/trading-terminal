@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, on, onMount } from 'solid-js';
 import { tl } from '../lib/i18n';
 import { tradeOn } from '../trade/present';
+import { Dialog, SearchHead } from './Dialog';
 
 export interface Command {
   group: string;
@@ -48,29 +49,23 @@ export function CommandPalette(props: { commands: Command[]; onClose(): void }) 
   };
 
   return (
-    <div class="backdrop" onPointerDown={() => props.onClose()}>
-      <div
-        class="dialog medium"
-        onPointerDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          const n = matches().length;
-          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-            e.preventDefault();
-            if (n > 0) setCursor((c) => (c + (e.key === 'ArrowDown' ? 1 : -1) + n) % n);
-          } else if (e.key === 'Enter') {
-            e.preventDefault();
-            run(matches()[cursor()]);
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            props.onClose();
-          }
-        }}
-      >
-        <header>
-          <span class="title caps">{tl('Command')}</span>
-          <input ref={input} class="q" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} placeholder={tradeOn() ? tl('new chart, 4 hours… or trade: buy 0.01 btc, chase sell $500…') : tl('new chart, 4 hours, log scale, link blue…')} />
-        </header>
+    <Dialog
+      class="medium palette"
+      label={tl('Command')}
+      focus={() => input}
+      onClose={() => props.onClose()}
+      onKey={(e) => {
+        const n = matches().length;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (n > 0) setCursor((c) => (c + (e.key === 'ArrowDown' ? 1 : -1) + n) % n);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          run(matches()[cursor()]);
+        }
+      }}
+      head={<SearchHead ref={(el) => (input = el)} value={query()} label={tradeOn() ? tl('new chart, 4 hours… or trade: buy 0.01 btc, chase sell $500…') : tl('new chart, 4 hours, log scale, link blue…')} onInput={setQuery} />}
+    >
         <div ref={list} class="list">
           <For each={matches()} fallback={<div class="empty">{tl('No command matches “')}{query()}”.</div>}>
             {(c, i) => (
@@ -88,7 +83,6 @@ export function CommandPalette(props: { commands: Command[]; onClose(): void }) 
           <span>{matches().length} {tl('commands')}</span>
           <span>{tl('↑↓ move · ↵ run · esc close')}</span>
         </footer>
-      </div>
-    </div>
+    </Dialog>
   );
 }
