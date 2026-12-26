@@ -346,7 +346,7 @@ impl GroupIndices {
 
 /// Raised whenever a rebuild would work out something new; a screen added or
 /// reworded needs no raise (`built_with`).
-const BUILT_WITH: u32 = 17;
+const BUILT_WITH: u32 = 18;
 
 /// `BUILT_WITH` and the screens' ids, names and rules as one number (FNV-1a, the
 /// same in every build): a new screen has the stocks built again when the server

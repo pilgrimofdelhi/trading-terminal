@@ -19,6 +19,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+mod smooth;
+pub use smooth::{Smoothness, Way, Word, smoothness};
+
 /// Bars kept a stock: a year of trading days and a little more.
 pub const KEPT: usize = 260;
 /// A trading year.
@@ -58,6 +61,9 @@ pub struct Hit {
     pub vol_ratio: f64,
     /// Relative strength, 1 to 99: the year's weighted performance ranked among all.
     pub rs: Option<u8>,
+    /// How smoothly it moved over the year (smooth.rs): shown and filtered by, no screen reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<Smoothness>,
     /// What the screen measured: "RSI 27.4", "pivot 1,234.50".
     pub note: String,
     /// The stock's sector, for the page to filter by.
@@ -781,7 +787,7 @@ pub fn evaluate(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Eva
     Evaluated { usable, rs, lists, picks }
 }
 
-fn hit_of(s: &Listed<'_>, rs: Option<u8>, note: String, pick: Option<Pick>) -> Hit {
+fn hit_of(s: &Listed<'_>, rs: Option<u8>, smooth: Option<Smoothness>, note: String, pick: Option<Pick>) -> Hit {
     let c = Ctx { s: s.bars, rs, bench: None, delivery: s.delivery, fin: s.fin };
     let last = c.last();
     Hit {
@@ -793,6 +799,7 @@ fn hit_of(s: &Listed<'_>, rs: Option<u8>, note: String, pick: Option<Pick>) -> H
         volume: last.volume,
         vol_ratio: c.vol_ratio(50).unwrap_or(0.0),
         rs,
+        smooth,
         note,
         sector: s.sector.clone(),
         pick,
@@ -826,10 +833,13 @@ pub const TOP_PICKS_ABOUT: &str = "The best 15 of the day: liquid NSE stocks in 
 /// Picks first, then [`RULES`] in order, each cut as the live page shows it.
 pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Screen> {
     let ev = evaluate(stocks, bench);
-    let screens = RULES.iter().zip(ev.lists).map(|(&(id, group, name, about, _), list)| {
-        let hits = list.into_iter().take(most_of(id)).map(|f| hit_of(&stocks[f.stock], ev.rs[f.stock], f.note, None)).collect();
+    // Worked out once a stock, however many screens it is in.
+    let mut known: HashMap<usize, Option<Smoothness>> = HashMap::new();
+    let mut smooth = |i: usize| known.entry(i).or_insert_with(|| smoothness(stocks[i].bars)).clone();
+    let screens: Vec<Screen> = RULES.iter().zip(ev.lists).map(|(&(id, group, name, about, _), list)| {
+        let hits = list.into_iter().take(most_of(id)).map(|f| hit_of(&stocks[f.stock], ev.rs[f.stock], smooth(f.stock), f.note, None)).collect();
         Screen { id, group, name, about, hits, market: None }
-    });
+    }).collect();
     let picks = Screen {
         id: "top-picks",
         group: "Best",
@@ -841,7 +851,7 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
             .take(TOP_PICKS)
             .map(|(i, score, p)| {
                 let note = format!("Score {:.0}{}", score, if p.tags.is_empty() { String::new() } else { format!(" · {}", p.tags.join(", ")) });
-                hit_of(&stocks[i], ev.rs[i], note, Some(p))
+                hit_of(&stocks[i], ev.rs[i], smooth(i), note, Some(p))
             })
             .collect(),
         market: bench.and_then(market_word),

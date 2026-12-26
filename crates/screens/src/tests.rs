@@ -294,7 +294,11 @@ fn the_live_output_is_what_it_was_before_the_move() {
         .collect();
     // Screens added since are left out: the ones that moved must not have changed.
     let added = ["bull-snort", "bull-snort-quiet"];
-    let out: Vec<Screen> = run(&stocks, Some(&bench)).into_iter().filter(|s| !added.contains(&s.id)).collect();
+    let mut out: Vec<Screen> = run(&stocks, Some(&bench)).into_iter().filter(|s| !added.contains(&s.id)).collect();
+    // Smoothness, added since, is beside each hit: it neither drops nor moves one.
+    for hit in out.iter_mut().flat_map(|s| &mut s.hits) {
+        assert!(hit.smooth.take().is_some(), "{} has none", hit.ticker);
+    }
     let json = serde_json::to_string_pretty(&out).unwrap();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in json.bytes() {
