@@ -72,7 +72,12 @@ export function FindSetting(props: { value: string; onInput(text: string): void;
       onKeyDown={(e) => {
         if (e.key === 'Tab') return;
         e.stopPropagation();
-        if (e.key === 'Enter') props.onEnter();
+        if (e.key === 'Enter') {
+          // Not given to what it goes to as well, which it would press; nor the Enter that ends a word being composed.
+          if (e.isComposing) return;
+          e.preventDefault();
+          props.onEnter();
+        }
         if (e.key === 'Escape') props.value ? props.onInput('') : props.onClose();
       }}
     />
@@ -98,10 +103,10 @@ export function FoundSettings<F extends { label: string }>(props: { found: reado
   );
 }
 
-/** To a row, lit for a moment, its first control focused. */
+/** To a row, lit for a moment, its first box to type or choose in focused: never a button or a switch, which a held Enter would press. */
 export function goToRow(el: HTMLElement, fallback?: HTMLElement | null): void {
   el.scrollIntoView({ block: 'start' });
   el.classList.add('cs-found');
   setTimeout(() => el.classList.remove('cs-found'), 1_400);
-  (el.querySelector<HTMLElement>(':is(input, button, select):not(:disabled)') ?? fallback)?.focus({ preventScroll: true });
+  (el.querySelector<HTMLElement>(':is(input, select):not(:disabled, [type=button], [type=submit])') ?? fallback)?.focus({ preventScroll: true });
 }

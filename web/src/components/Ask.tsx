@@ -23,7 +23,7 @@ export default function Ask(props: { q: Question }) {
       onKey={(e) => {
         // Its keys are its own: none reaches the chart under it.
         e.stopPropagation();
-        if (e.key !== 'Enter' || e.target !== line) return;
+        if (e.key !== 'Enter' || e.isComposing || e.target !== line) return;
         e.preventDefault();
         yes();
       }}

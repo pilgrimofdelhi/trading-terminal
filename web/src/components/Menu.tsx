@@ -14,6 +14,8 @@ import { leaving, returning } from '../lib/leave';
 
 const Closing = createContext<() => void>(() => {});
 const MARGIN = 6;
+/** Keys as the rows write them. */
+const NAMES: Record<string, string> = { Delete: 'Del', Backspace: 'Del', Insert: 'Ins' };
 
 /** Open at a point of the window, over everything. */
 export function Menu(props: { x: number; y: number; label: string; class?: string; onClose(): void; children: JSX.Element }) {
@@ -36,6 +38,13 @@ export function Menu(props: { x: number; y: number; label: string; class?: strin
   });
   const onKeyDown = (e: KeyboardEvent) => {
     if (stepRows(e, box, '[role^=menuitem]:not(:disabled)')) return;
+    // A row's own key does that row: `N`, `Del`. One with Alt or Ctrl closes the menu and is the page's.
+    const own = !e.ctrlKey && !e.metaKey && !e.altKey && box.querySelector<HTMLElement>(`[aria-keyshortcuts="${CSS.escape(NAMES[e.key] ?? e.key.toUpperCase())}"]:not(:disabled)`);
+    if (own) {
+      e.preventDefault();
+      e.stopPropagation();
+      return e.repeat ? undefined : own.click();
+    }
     // Enter and Space are the row's own click.
     if (e.key === 'Enter' || e.key === ' ') return e.stopPropagation();
     if (e.key !== 'Tab') {
@@ -105,6 +114,7 @@ export function MenuItem(props: MenuRow) {
       role={props.on === undefined ? 'menuitem' : props.one ? 'menuitemradio' : 'menuitemcheckbox'}
       aria-checked={props.on}
       aria-expanded={props.open}
+      aria-keyshortcuts={props.keys}
       tabIndex={-1}
       disabled={props.disabled}
       class="mrow"

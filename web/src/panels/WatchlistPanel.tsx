@@ -1153,6 +1153,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                           class="swatch"
                           role="menuitemcheckbox"
                           aria-checked={flagHere() === c}
+                          aria-keyshortcuts={`${i() + 1}`}
                           tabIndex={-1}
                           classList={{ on: flagHere() === c }}
                           style={{ '--flag': FLAG_COLORS[c] }}

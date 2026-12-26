@@ -84,7 +84,8 @@ const LOCK_KEY = 'tradoor:searchExchange';
 function lockedExchange(): ExchangeId | null {
   try {
     const id = localStorage.getItem(LOCK_KEY) as ExchangeId | null;
-    return id && EXCHANGE_IDS.includes(id) ? id : null;
+    // With crypto off, one of its exchanges would open every search on an empty list.
+    return id && EXCHANGE_IDS.includes(id) && (cryptoOn() || id === 'index') ? id : null;
   } catch {
     return null;
   }
@@ -344,7 +345,7 @@ export function SymbolSearch(props: {
                 {(p) => (
                   <div class="row ratio" role="option" aria-selected={cursor() === 0} classList={{ cur: cursor() === 0 }} data-cur={cursor() === 0 ? '' : undefined} onMouseMove={() => setCursor(0)} onClick={() => choose(ratioOf(p()[0].market, p()[1].market))}>
                     <span class="sym">
-                      {p()[0].symbol} / {p()[1].symbol}
+                      {symbolOf(p()[0].market)} / {symbolOf(p()[1].market)}
                     </span>
                     <span class="dim grow">
                       {venueLabel(p()[0].market)} / {venueLabel(p()[1].market)}

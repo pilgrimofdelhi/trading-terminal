@@ -65,10 +65,10 @@ async function menus(browser) {
   }
   await menuAt(300, 200);
   const rows = await page.locator('.menu [role^=menuitem]').allInnerTexts();
-  check('menu: paper orders first, the chart’s settings last', /^Buy limit at [\d,.]+\s+paper/.test(rows[0]) && /^Sell limit/.test(rows[1]) && /^Buy stop/.test(rows[2]) && /^Chart settings/.test(rows.at(-1)), rows.join(' | ').replaceAll('\n', ' '));
+  check('menu: reset first, then paper orders, the chart’s settings last', /^Reset chart view/.test(rows[0]) && /^Buy limit at [\d,.]+\s+paper/.test(rows[1]) && /^Sell limit/.test(rows[2]) && /^Buy stop/.test(rows[3]) && /^Chart settings/.test(rows.at(-1)), rows.join(' | ').replaceAll('\n', ' '));
   check('menu: nothing picked as it opens', (await focus()) === 'Chart');
   await page.keyboard.press('ArrowDown');
-  check('menu: Down goes to the first row', /^Buy limit/.test(await focus()));
+  check('menu: Down goes to the first row', /^Reset chart view/.test(await focus()));
   await page.keyboard.press('ArrowUp');
   check('menu: Up from it to the last', /^Chart settings/.test(await focus()));
   await page.keyboard.press('Home');
@@ -180,6 +180,24 @@ async function settings(browser) {
   }
   check(`settings: each of the ${all.size} found goes to its row`, all.size > 30 && lost.length === 0, lost.join(' | '));
   check('settings: one height on every tab', !jumped);
+  // Enter only goes there: what it lands on (a chat's Mute, Turn on for this device) is not pressed.
+  const sent = [];
+  // Opening Notifications asks for a link code by itself.
+  const heard = (r) => r.method() !== 'GET' && !/workspace|presence|telegram\/link$/.test(r.url()) && sent.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  page.on('request', heard);
+  const pressed = [];
+  for (const label of all.values()) {
+    const words = label.replace(/\s+(Account|Notifications|Broker \(Dhan\)|Trading rules|General|Themes|Layouts|Export|Advanced)$/, '');
+    await find.fill(words);
+    await page.evaluate(() => (window.clicks = 0, window.hearing ??= (addEventListener('click', () => window.clicks++, true), 1)));
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(60);
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    if (await page.evaluate(() => window.clicks)) pressed.push(words);
+  }
+  page.off('request', heard);
+  check('settings: Enter in the search presses nothing and sends nothing', pressed.length === 0 && sent.length === 0, [...pressed, ...sent].join(' | '));
   await page.locator('.settings .set-nav button', { hasText: 'General' }).click();
   await page.keyboard.press('ArrowDown');
   check('settings: the arrows move along the tabs', (await focus()) === 'Themes');
@@ -259,6 +277,25 @@ async function questions(browser) {
 
   const lists = [{ id: 'one', name: 'Swing', items: ['#Metals', 'index:TATASTEEL_NS', '#Power', 'index:TATAPOWER_NS'] }, { id: 'two', name: 'Later', items: ['index:KAYNES_NS'] }];
   const w = await open(browser, {}, { type: 'watchlist', listId: 'one' }, { doc: { watch: { lists, flags: {}, names: {}, notes: {} } } }, watch);
+  // The keys its right-click rows show do those rows.
+  const rowMenu = async () => {
+    await w.page.getByText('TATAPOWER', { exact: true }).first().click({ button: 'right' });
+    await w.page.waitForSelector('.menu.at-point:not([data-leaving])', { timeout: 4000 });
+  };
+  await rowMenu();
+  await w.page.keyboard.press('2');
+  await w.page.waitForTimeout(300);
+  check('watchlist menu: 2 flags the row', (await saved(w.page, 'Object.values(w.watch.flags).length')) === '1' && (await gone(w.page, '.menu')) === 0);
+  await rowMenu();
+  await w.page.keyboard.press('0');
+  await w.page.waitForTimeout(300);
+  check('watchlist menu: 0 takes the flag off', (await saved(w.page, 'Object.values(w.watch.flags).filter(Boolean).length')) === '0');
+  await rowMenu();
+  await w.page.keyboard.press('n');
+  await w.page.waitForTimeout(400);
+  const typed = await w.page.evaluate(() => !!document.activeElement?.closest('.wl-note, .notebox, .popover, .wl, .menu, .at-point') && /TEXTAREA|INPUT/.test(document.activeElement.tagName));
+  check('watchlist menu: N is the note, not the symbol search', typed && (await w.page.locator('.dialog.ss').count()) === 0, await w.page.evaluate(() => document.activeElement?.outerHTML.slice(0, 200)));
+  await w.page.keyboard.press('Escape');
   const items = () => saved(w.page, "w.watch.lists.map((l) => l.name + ':' + l.items.join()).join(' ')");
   await question(w.page, 'a section of a watchlist deleted', async () => {
     await w.page.locator('.wl-list', { hasText: 'Power' }).getByText('Power', { exact: true }).click({ button: 'right' });
